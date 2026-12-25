@@ -709,7 +709,7 @@ function createMainWindow() {
     icon: fs.existsSync(ICON_PNG) ? ICON_PNG : undefined,
     autoHideMenuBar: !isMac,
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
-    trafficLightPosition: isMac ? { x: 14, y: 14 } : undefined,
+    trafficLightPosition: isMac ? { x: 14, y: 12 } : undefined,
     webPreferences: {
       preload: PRELOAD_PATH,
       contextIsolation: true,

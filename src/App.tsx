@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Loader2, RotateCw, X } from 'lucide-react';
 import { AgentChatPanel } from './components/AgentChatPanel';
 import { CanvasWorkspace } from './components/CanvasWorkspace';
@@ -15,6 +15,13 @@ export function App() {
   const initialize = useCanvasStore((s) => s.initialize);
   const initialized = useCanvasStore((s) => s.initialized);
   const view = useCanvasStore((s) => s.view);
+  const isFullscreen = useCanvasStore((s) => s.isFullscreen);
+  const breadcrumbs = useCanvasStore((s) => s.breadcrumbs);
+  const activeBoard = useCanvasStore((s) => s.activeBoard);
+  const canvasName = useCanvasStore((s) => s.canvasName);
+  const loading = useCanvasStore((s) => s.loading);
+  const loadingLabel = useCanvasStore((s) => s.loadingLabel);
+  const loadingHint = useCanvasStore((s) => s.loadingHint);
   const serviceState = useCanvasStore((s) => s.serviceState);
   const serverChangedHint = useCanvasStore((s) => s.serverChangedHint);
   const restartService = useCanvasStore((s) => s.restartService);
@@ -41,86 +48,138 @@ export function App() {
     };
   }, []);
 
+  const windowTitle = useMemo(() => {
+    if (view === 'canvas') {
+      const boardTitle = activeBoard?.name || canvasName;
+      return boardTitle && boardTitle !== 'Meon Canvas'
+        ? `${boardTitle} — Meon Canvas`
+        : 'Meon Canvas';
+    }
+    if (view === 'projects' && breadcrumbs.length > 1) {
+      const currentFolder = breadcrumbs[breadcrumbs.length - 1]?.name;
+      if (currentFolder) return `${currentFolder} — Meon Canvas`;
+    }
+    return 'Meon Canvas';
+  }, [view, activeBoard?.name, canvasName, breadcrumbs]);
+
+  useEffect(() => {
+    document.title = windowTitle;
+  }, [windowTitle]);
+
+  const showMacTitlebar =
+    desktopClient.isElectron && desktopClient.platform === 'darwin' && !isFullscreen;
   const showLiveBanner =
     Boolean(serverChangedHint) && view !== 'launcher' && dismissedHint !== serverChangedHint;
   const isRestarting = view !== 'launcher' && serviceState === 'starting';
+  const isBoardLoading = view !== 'launcher' && loading && !isRestarting;
 
   if (!initialized) {
     return (
-      <div className="nc-shell mc-boot-loading">
-        <Loader2 size={20} className="nc-spin" style={{ color: 'var(--nc-text-muted)' }} />
+      <div className="nc-shell">
+        {showMacTitlebar && (
+          <div className="mc-window-titlebar" aria-hidden="true">
+            <span className="mc-window-titlebar-text">Meon Canvas</span>
+          </div>
+        )}
+        <div className="mc-shell-body mc-boot-loading">
+          <Loader2 size={20} className="nc-spin" style={{ color: 'var(--nc-text-muted)' }} />
+        </div>
       </div>
     );
   }
 
   return (
     <div className="nc-shell">
-      {view === 'launcher' && <ServiceLauncher />}
-
-      {view === 'projects' && <ProjectHub />}
-
-      {view === 'canvas' && (
-        <>
-          <CanvasWorkspace />
-          <Toolbar />
-          <AgentChatPanel />
-          <ShortcutsModal />
-          <LightboxModal />
-        </>
-      )}
-
-      {view !== 'launcher' && <SettingsModal />}
-
-      {showLiveBanner && (
-        <div className="mc-live-banner nc-glass">
-          <span className="mc-live-banner-text">本地服务代码已更新（{serverChangedHint}）</span>
-          <button
-            type="button"
-            className="nc-btn nc-btn-cta"
-            style={{ height: 24, fontSize: 11, flexShrink: 0 }}
-            onClick={() => void restartService()}
-          >
-            <RotateCw size={11} /> 热重启生效
-          </button>
-          <button
-            type="button"
-            className="nc-tool-btn"
-            style={{ width: 22, height: 22, flexShrink: 0 }}
-            onClick={() => setDismissedHint(serverChangedHint)}
-            aria-label="关闭更新提示"
-          >
-            <X size={12} />
-          </button>
+      {showMacTitlebar && (
+        <div className="mc-window-titlebar">
+          <span className="mc-window-titlebar-text" title={windowTitle}>
+            {windowTitle}
+          </span>
         </div>
       )}
 
-      {isRestarting && (
-        <div className="mc-restart-overlay" role="status" aria-live="polite">
-          <div className="mc-restart-card nc-glass">
-            <Loader2 size={18} className="nc-spin" />
-            <span>{desktopClient.isElectron ? '正在热重启本地服务…' : '正在重新连接本地服务…'}</span>
+      <div className="mc-shell-body">
+        {view === 'launcher' && <ServiceLauncher />}
+
+        {view === 'projects' && <ProjectHub />}
+
+        {view === 'canvas' && (
+          <>
+            <CanvasWorkspace />
+            <Toolbar />
+            <AgentChatPanel />
+            <ShortcutsModal />
+            <LightboxModal />
+          </>
+        )}
+
+        {view !== 'launcher' && <SettingsModal />}
+
+        {showLiveBanner && (
+          <div className="mc-live-banner nc-glass">
+            <span className="mc-live-banner-text">本地服务代码已更新（{serverChangedHint}）</span>
+            <button
+              type="button"
+              className="nc-btn nc-btn-cta"
+              style={{ height: 24, fontSize: 11, flexShrink: 0 }}
+              onClick={() => void restartService()}
+            >
+              <RotateCw size={11} /> 热重启生效
+            </button>
+            <button
+              type="button"
+              className="nc-tool-btn"
+              style={{ width: 22, height: 22, flexShrink: 0 }}
+              onClick={() => setDismissedHint(serverChangedHint)}
+              aria-label="关闭更新提示"
+            >
+              <X size={12} />
+            </button>
           </div>
-        </div>
-      )}
+        )}
 
-      {toasts.length > 0 && (
-        <div className="nc-toasts">
-          {toasts.map((t) => (
-            <div key={t.id} className={`nc-toast nc-glass nc-toast-${t.type}`}>
-              <span>{t.text}</span>
-              <button
-                type="button"
-                className="nc-tool-btn"
-                style={{ width: 20, height: 20 }}
-                onClick={() => dismissToast(t.id)}
-                aria-label="关闭提示"
-              >
-                <X size={12} />
-              </button>
+        {isBoardLoading && (
+          <div className="mc-board-loading-overlay" role="status" aria-live="polite" aria-busy="true">
+            <div className="mc-board-loading-card nc-glass">
+              <Loader2 size={20} className="nc-spin" style={{ color: 'var(--nc-text)', flexShrink: 0 }} />
+              <div className="mc-board-loading-text">
+                <div className="mc-board-loading-title">{loadingLabel || '正在读取画板…'}</div>
+                <div className="mc-board-loading-hint">
+                  {loadingHint || '正在加载 canvas.json 节点数据与同步目录图片…'}
+                </div>
+              </div>
             </div>
-          ))}
-        </div>
-      )}
+          </div>
+        )}
+
+        {isRestarting && (
+          <div className="mc-restart-overlay" role="status" aria-live="polite">
+            <div className="mc-restart-card nc-glass">
+              <Loader2 size={18} className="nc-spin" />
+              <span>{desktopClient.isElectron ? '正在热重启本地服务…' : '正在重新连接本地服务…'}</span>
+            </div>
+          </div>
+        )}
+
+        {toasts.length > 0 && (
+          <div className="nc-toasts">
+            {toasts.map((t) => (
+              <div key={t.id} className={`nc-toast nc-glass nc-toast-${t.type}`}>
+                <span>{t.text}</span>
+                <button
+                  type="button"
+                  className="nc-tool-btn"
+                  style={{ width: 20, height: 20 }}
+                  onClick={() => dismissToast(t.id)}
+                  aria-label="关闭提示"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

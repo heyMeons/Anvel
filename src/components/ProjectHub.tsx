@@ -16,7 +16,6 @@ import {
   Plus,
   RefreshCw,
   Settings,
-  SlidersHorizontal,
   Sun,
   Trash2,
   X,
@@ -536,16 +535,6 @@ export function ProjectHub() {
             </span>
           </button>
 
-          <button
-            type="button"
-            className="mc-cli-pill"
-            onClick={() => openSettingsTab('models')}
-            aria-label="模型配置"
-          >
-            <SlidersHorizontal size={12} />
-            <span>模型配置</span>
-          </button>
-
           {hasItems && (
             <>
               {isRoot ? (
@@ -615,7 +604,7 @@ export function ProjectHub() {
             <button
               type="button"
               className="nc-tool-btn nc-tip nc-tip-bottom-right"
-              data-tip={`设置与本机 CLI (${settingsShortcut})`}
+              data-tip={`设置 · 模型与 CLI (${settingsShortcut})`}
               onClick={toggleSettings}
               aria-label="设置"
             >

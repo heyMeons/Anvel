@@ -1,5 +1,20 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 13:41 — Meon Canvas 1.3：方案一画板加载过渡、双层桌面端标题栏规范与精简折叠版设置页
+- **改动步骤**：
+  1. **落地「方案一」进入画板前轻量 Loading 过渡**：`canvas-store.ts` 扩展 `loadingLabel`/`loadingHint` 与单调递增防竞态序列 `boardTransitionSeq`，在 `openBoard` / `createBoard` / `convertFolderToBoard` 期间拉起毛玻璃 Loading 遮罩，等待 `canvas.json` 读取与目录图片同步完成且至少经过双 `requestAnimationFrame` 首帧对齐后再自动收起；切目录、返回、停止服务或删画板时同步清理状态防卡死。
+  2. **升级为桌面端双层标题栏规范（macOS & Windows）**：`desktop/main.mjs` 调整 macOS 红绿灯位置为 `{ x: 14, y: 12 }` 垂直居中于 `36px` 系统栏；`App.tsx` 将 `.nc-shell` 改为纵向弹性布局，顶部独立一行 `36px` `.mc-window-titlebar`（仅承接系统窗口按钮 + 居中动态标题，全屏时自动收起），同时同步 `document.title` 供 Windows 原生标题栏显示；下方 `.mc-shell-body` 承接全部产品栏，移除旧 `padding-left: 88px` / `left: 84px` 避让补丁及冗余 `.mc-drag-bar`。
+  3. **精简统一设置页交互（减字 + 多级默认折叠）**：收拢右上角为单一「设置」入口（移除顶栏重复独立模型按钮）；`SettingsModal` 重构为极简三 Tab（`模型设置` / `CLI 接入` / `目录与服务`）；`CLI 接入` 改为 4 条默认折叠的手风琴行，展开后内嵌路径/测试与两个默认折叠的子节点（`模型设置` 按功能分别选模型 + `可选模型 (N)` 展开查看）；`目录与服务` 精简文案并将 `本机热更新` 默认收起。
+- **涉及范围**：`desktop/main.mjs`、`src/App.tsx`、`src/store/canvas-store.ts`、`src/components/SettingsModal.tsx`、`src/components/Toolbar.tsx`、`src/components/ProjectHub.tsx`、`src/components/ServiceLauncher.tsx`、`src/components/CanvasWorkspace.tsx`、`src/styles/app.css`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `a11823e`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `730.01 kB` / gzip `206.23 kB`）；`npm test` **25/25** 通过。
+  - 浏览器实测（隔离 `os.tmpdir()`，0 控制台报错）：
+    - 画板 Loading 遮罩：延迟 `/api/board/open` 模拟下，深色（进入 `大型画板测试`）与浅色（切换 `空白对照画板`）均立即出现毛玻璃 Loading 卡并在加载后自动收起。
+    - 双层桌面标题栏：macOS 模式下 `.mc-window-titlebar` 稳定在 `y=0, h=36` 居中显示动态标题；`.mc-hub-header` 位于 `y=36`、`.nc-hud-top-left` 位于 `x=16, y=50`、`.nc-hud-top-right` 位于 `y=50`（仅 3 按钮），零避让偏移。
+    - 精简折叠设置页：`CLI 接入` 4 行默认全部收起，一级展开后 `模型设置` 与 `可选模型（23）` 均默认收起、点击正常展开；`本机热更新` 默认收起。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`。
+
 ## 2026-12-25 13:25 — Meon Canvas 1.2：图片原比例去黑边与分场景模型配置入口
 - **改动步骤**：
   1. **修复图片卡片黑边（原比例自适应高度）**：移除 `GenerateNode` 对加载完成图片的 20px 网格向上取整（`snapHeightToGrid`）与 `640px` 高度上限钳制，保留宽度 `360px` 与空卡 `240px` 高度；`.nc-board-media.has-image` / `.nc-board-ref.has-image` / `.nc-media-stage.has-image` 改为 `height: auto; display: block; line-height: 0; background: transparent;`，`img` 改为 `width: 100%; height: auto; max-height: none; display: block;` 并补 `decoding="async"`。

@@ -177,6 +177,8 @@ interface CanvasStoreState {
   // Canvas session state
   ready: boolean;
   loading: boolean;
+  loadingLabel: string | null;
+  loadingHint: string | null;
   savingState: 'idle' | 'saving' | 'saved' | 'error';
   httpOrigin: string;
   token: string;
@@ -245,7 +247,10 @@ interface CanvasStoreState {
 
   // Canvas actions
   applyFsListPayload: (payload: FsListPayload) => void;
-  applyBoardBootstrap: (payload: BoardBootstrapPayload) => void;
+  applyBoardBootstrap: (
+    payload: BoardBootstrapPayload,
+    options?: { keepLoading?: boolean }
+  ) => void;
   handleSseCanvasUpdated: (canvas: CanvasDocument, source?: string) => void;
   handleSseJobUpdated: (job: GenerationJob) => void;
   handleSseChatUpdated: (session: ChatSession) => void;
@@ -335,6 +340,27 @@ interface CanvasStoreState {
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let eventSource: EventSource | null = null;
 let unsubs: Array<() => void> = [];
+let boardTransitionSeq = 0;
+
+function waitForCanvasReadyFrame(minDurationMs: number, startedAt: number): Promise<void> {
+  const remaining = Math.max(0, minDurationMs - (Date.now() - startedAt));
+  return new Promise((resolve) => {
+    const finishAfterPaint = () => {
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(() => resolve());
+        });
+      } else {
+        resolve();
+      }
+    };
+    if (remaining > 0) {
+      setTimeout(finishAfterPaint, remaining);
+    } else {
+      finishAfterPaint();
+    }
+  });
+}
 
 const ANALYSIS_COLUMN_GAP = 450;
 
@@ -740,6 +766,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   ready: false,
   loading: false,
+  loadingLabel: null,
+  loadingHint: null,
   savingState: 'idle',
   httpOrigin: '',
   token: '',
@@ -839,6 +867,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     );
 
     document.documentElement.setAttribute('data-platform', desktopClient.platform);
+    document.documentElement.setAttribute('data-electron', desktopClient.isElectron ? 'true' : 'false');
     const fsNow = await desktopClient.getFullscreen();
     document.documentElement.setAttribute('data-fullscreen', fsNow ? 'true' : 'false');
     set({ isFullscreen: fsNow });
@@ -903,6 +932,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   stopService: async () => {
+    boardTransitionSeq += 1;
     await flushSaveNow(get()).catch(() => {});
     clearPendingSave();
     disconnectSse();
@@ -913,6 +943,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       view: 'launcher',
       settingsOpen: false,
       ready: false,
+      loading: false,
+      loadingLabel: null,
+      loadingHint: null,
       httpOrigin: '',
       token: '',
       activeBoard: null,
@@ -1038,25 +1071,39 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           ? parentPathOf(get().activeBoard!.path)
           : get().currentDirPath;
     const cleanBase = baseDir?.trim();
+    const displayName = name.trim() || '新画板';
+    const seq = ++boardTransitionSeq;
+    const startedAt = Date.now();
     await flushSaveNow(get()).catch(() => {});
-    set({ loading: true });
+    set({
+      loading: true,
+      loadingLabel: `正在创建画板「${displayName}」`,
+      loadingHint: '正在初始化画板目录与空白画布…',
+    });
     try {
       const payload = await desktopClient.request<BoardBootstrapPayload>(
         'POST',
         '/api/fs/create-board',
         {
           parentPath: targetParent,
-          name: name.trim(),
+          name: displayName,
           ...(targetParent === '' && cleanBase ? { baseDir: cleanBase } : {}),
         }
       );
-      get().applyBoardBootstrap(payload);
+      if (seq !== boardTransitionSeq) return { ok: true };
+      get().applyBoardBootstrap(payload, { keepLoading: true });
       set({ view: 'canvas' });
+      await waitForCanvasReadyFrame(160, startedAt);
+      if (seq === boardTransitionSeq) {
+        set({ loading: false, loadingLabel: null, loadingHint: null });
+      }
       get().pushToast('success', `已创建画板「${payload.board.name}」`);
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      set({ loading: false });
+      if (seq === boardTransitionSeq) {
+        set({ loading: false, loadingLabel: null, loadingHint: null });
+      }
       get().pushToast('error', `新建画板失败: ${msg}`);
       return { ok: false, error: msg };
     }
@@ -1098,15 +1145,26 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   convertFolderToBoard: async (dirPath) => {
     const target = dirPath ?? get().currentDirPath;
-    set({ loading: true });
+    const seq = ++boardTransitionSeq;
+    const startedAt = Date.now();
+    set({
+      loading: true,
+      loadingLabel: '正在将文件夹转为画板',
+      loadingHint: '正在扫描目录图片并生成画板数据…',
+    });
     try {
       const payload = await desktopClient.request<BoardBootstrapPayload>(
         'POST',
         '/api/fs/convert-to-board',
         { path: target }
       );
-      get().applyBoardBootstrap(payload);
+      if (seq !== boardTransitionSeq) return { ok: true };
+      get().applyBoardBootstrap(payload, { keepLoading: true });
       set({ view: 'canvas' });
+      await waitForCanvasReadyFrame(180, startedAt);
+      if (seq === boardTransitionSeq) {
+        set({ loading: false, loadingLabel: null, loadingHint: null });
+      }
       const imported = payload.newlyImportedCount || 0;
       get().pushToast(
         'success',
@@ -1115,31 +1173,52 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       return { ok: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      set({ loading: false });
+      if (seq === boardTransitionSeq) {
+        set({ loading: false, loadingLabel: null, loadingHint: null });
+      }
       get().pushToast('error', `转换画板失败: ${msg}`);
       return { ok: false, error: msg };
     }
   },
 
   openBoard: async (boardPath) => {
-    if (get().view === 'canvas' && get().activeBoard) {
+    const state = get();
+    const matchedName =
+      state.boards.find((b) => b.path === boardPath)?.name ||
+      state.siblingBoards.find((b) => b.path === boardPath)?.name ||
+      boardPath.split('/').filter(Boolean).pop() ||
+      '画板';
+    const seq = ++boardTransitionSeq;
+    const startedAt = Date.now();
+    if (state.view === 'canvas' && state.activeBoard) {
       await flushSaveNow(get()).catch(() => {});
     }
-    set({ loading: true });
+    set({
+      loading: true,
+      loadingLabel: `正在读取画板「${matchedName}」`,
+      loadingHint: '正在加载 canvas.json 节点数据与同步目录图片…',
+    });
     try {
       const payload = await desktopClient.request<BoardBootstrapPayload>(
         'POST',
         '/api/board/open',
         { path: boardPath }
       );
-      get().applyBoardBootstrap(payload);
+      if (seq !== boardTransitionSeq) return;
+      get().applyBoardBootstrap(payload, { keepLoading: true });
       set({ view: 'canvas' });
+      await waitForCanvasReadyFrame(180, startedAt);
+      if (seq === boardTransitionSeq) {
+        set({ loading: false, loadingLabel: null, loadingHint: null });
+      }
       const imported = payload.newlyImportedCount || 0;
       if (imported > 0) {
         get().pushToast('success', `已从文件夹读取 ${imported} 张新图片`);
       }
     } catch (err) {
-      set({ loading: false });
+      if (seq === boardTransitionSeq) {
+        set({ loading: false, loadingLabel: null, loadingHint: null });
+      }
       get().pushToast('error', `打开画板失败: ${err instanceof Error ? err.message : String(err)}`);
     }
   },
@@ -1225,9 +1304,13 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       });
       get().applyFsListPayload(payload);
       if (affectsActiveBoard) {
+        boardTransitionSeq += 1;
         disconnectSse();
         set({
           ...TRANSIENT_UI_RESET,
+          loading: false,
+          loadingLabel: null,
+          loadingHint: null,
           activeBoard: null,
           activeCanvasId: null,
           siblingBoards: [],
@@ -1252,6 +1335,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   backToFolder: async () => {
+    boardTransitionSeq += 1;
     const targetParent = get().activeBoard ? parentPathOf(get().activeBoard!.path) : get().currentDirPath;
     if (get().view === 'canvas') {
       await flushSaveNow(get()).catch(() => {});
@@ -1259,6 +1343,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     disconnectSse();
     set({
       view: 'projects',
+      loading: false,
+      loadingLabel: null,
+      loadingHint: null,
       activeBoard: null,
       activeCanvasId: null,
       chatOpen: false,
@@ -1291,9 +1378,13 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       });
       const resolvedDir = res.workspaceDir || nextPath;
       const devInfo = await desktopClient.syncWorkspaceDir(resolvedDir).catch(() => null);
+      boardTransitionSeq += 1;
       disconnectSse();
       set({
         ...TRANSIENT_UI_RESET,
+        loading: false,
+        loadingLabel: null,
+        loadingHint: null,
         workspaceDir: resolvedDir,
         currentDirPath: '',
         activeBoard: null,
@@ -1329,7 +1420,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
-  applyBoardBootstrap: (payload) => {
+  applyBoardBootstrap: (payload, options) => {
     const jobsMap: Record<string, GenerationJob> = {};
     for (const j of payload.jobs || []) {
       jobsMap[j.id] = j;
@@ -1379,7 +1470,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
     set({
       ready: true,
-      loading: false,
+      loading: options?.keepLoading ? get().loading : false,
+      ...(options?.keepLoading ? {} : { loadingLabel: null, loadingHint: null }),
       httpOrigin: payload.httpOrigin,
       token: payload.token,
       activeBoard: payload.board,

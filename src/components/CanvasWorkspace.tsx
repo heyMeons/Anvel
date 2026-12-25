@@ -643,7 +643,6 @@ function FlowInner() {
         if (contextMenu) setContextMenu(null);
       }}
     >
-      <div className="mc-drag-bar" aria-hidden="true" />
       <ReactFlow
         key={activeBoardPath || 'default'}
         nodes={nodes}

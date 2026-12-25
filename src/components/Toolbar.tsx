@@ -14,7 +14,6 @@ import {
   Minimize2,
   Moon,
   Settings,
-  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -55,7 +54,6 @@ export function Toolbar() {
   const autoLayout = useCanvasStore((s) => s.autoLayout);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const toggleSettings = useCanvasStore((s) => s.toggleSettings);
-  const openSettingsTab = useCanvasStore((s) => s.openSettingsTab);
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
   const toggleFullscreen = useCanvasStore((s) => s.toggleFullscreen);
 
@@ -320,22 +318,12 @@ export function Toolbar() {
         </span>
       </div>
 
-      {/* Top-Right Minimal Controls: Models + Settings + Theme + Fullscreen */}
+      {/* Top-Right Minimal Controls: Unified Settings + Theme + Fullscreen */}
       <div className="nc-hud-top-right nc-glass">
         <button
           type="button"
-          className="nc-tool-btn nc-tip nc-tip-bottom-right"
-          data-tip="模型配置（Agent / 分析 / 生图）"
-          onClick={() => openSettingsTab('models')}
-          aria-label="模型配置"
-        >
-          <SlidersHorizontal size={15} />
-        </button>
-
-        <button
-          type="button"
           className={`nc-tool-btn nc-tip nc-tip-bottom-right ${settingsOpen ? 'is-active' : ''}`}
-          data-tip={connectedCount === 0 ? '设置与接入本机 CLI (未接入)' : `设置与本机 CLI (${settingsShortcut})`}
+          data-tip={connectedCount === 0 ? '设置 · 接入 CLI 与模型 (未接入)' : `设置 · 模型与 CLI (${settingsShortcut})`}
           onClick={toggleSettings}
           aria-label="设置"
         >

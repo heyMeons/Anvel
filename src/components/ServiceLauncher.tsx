@@ -22,8 +22,6 @@ export function ServiceLauncher() {
 
   return (
     <div className="mc-launcher">
-      <div className="mc-drag-bar" aria-hidden="true" />
-
       <div className="mc-shell-top-right nc-glass">
         <button
           type="button"
