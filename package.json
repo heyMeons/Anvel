@@ -1,0 +1,87 @@
+{
+  "name": "meon-canvas",
+  "version": "1.0.0",
+  "description": "Meon Canvas — 纯本地桌面端节点式无限画布（支持多项目管理与本地 Agent CLI 自动接入）",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.mjs",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "icons": "node scripts/generate-icons.mjs",
+    "server": "node server/desktop-server.mjs",
+    "desktop": "npm run build && electron .",
+    "dev:desktop": "npm run build && MEON_DEV=1 electron .",
+    "test": "node --test tests/*.test.mjs",
+    "dist:mac": "npm run build && electron-builder --mac dmg dir",
+    "dist:win:zip": "npm run build && electron-builder --win zip --x64",
+    "dist:win": "npm run build && electron-builder --win nsis portable zip --x64"
+  },
+  "dependencies": {
+    "@xyflow/react": "^12.6.0",
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "zustand": "^5.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "@types/react": "^19.1.0",
+    "@types/react-dom": "^19.1.0",
+    "@vitejs/plugin-react": "^4.4.0",
+    "electron": "^35.2.0",
+    "electron-builder": "^26.0.12",
+    "typescript": "^5.8.0",
+    "vite": "^6.3.0",
+    "vite-plugin-singlefile": "^2.2.0"
+  },
+  "build": {
+    "appId": "com.meon.canvas",
+    "productName": "Meon Canvas",
+    "copyright": "Copyright © 2026 Meon",
+    "directories": {
+      "output": "release",
+      "buildResources": "assets/icons"
+    },
+    "files": [
+      "desktop/**/*",
+      "dist/**/*",
+      "server/**/*",
+      "assets/icons/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "server/canvas-bridge-cli.mjs"
+    ],
+    "mac": {
+      "category": "public.app-category.graphics-design",
+      "icon": "assets/icons/icon.icns",
+      "target": [
+        "dmg",
+        "dir"
+      ],
+      "darkModeSupport": true
+    },
+    "dmg": {
+      "title": "Meon Canvas",
+      "icon": "assets/icons/icon.icns"
+    },
+    "win": {
+      "icon": "assets/icons/icon.ico",
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "shortcutName": "Meon Canvas"
+    }
+  }
+}

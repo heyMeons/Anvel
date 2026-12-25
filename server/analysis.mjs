@@ -1,0 +1,351 @@
+/**
+ * Image analysis: extract transferable, subject-agnostic reference attributes from an image
+ * (pose, art style, linework, composition, lighting, color) via local agy / codex CLI.
+ * These are auxiliary references to apply onto ANOTHER subject — never a replica description.
+ */
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { findAgyBinary } from './providers/antigravity-cli.mjs';
+import { findCodexBinary } from './providers/codex-cli.mjs';
+import { spawnCliProcess } from './providers/utils.mjs';
+
+export const ANALYSIS_DIMENSIONS = [
+  {
+    key: 'pose',
+    label: '人物动作',
+    tag: '动作参考',
+    hint: '只写姿态与动作：身体朝向、躯干与四肢位置、重心、手势、头部角度、动态趋势。统一用「人物」指代；严禁写身份、性别年龄、发型、五官、表情以外的外貌、服饰配饰、手持物品、物种与颜色。画面无人物/动物时写「无人物动作」',
+  },
+  {
+    key: 'style',
+    label: '画面风格',
+    tag: '画风参考',
+    hint: '艺术流派与媒介、渲染方式、时代感、整体质感与完成度；只写「怎么画」，不写「画了什么」',
+  },
+  {
+    key: 'linework',
+    label: '线条笔触',
+    tag: '线条参考',
+    hint: '勾线有无与粗细变化、线条质感、笔触与涂抹方式、边缘硬软、色块与渐变处理、颗粒与纹理',
+  },
+  {
+    key: 'composition',
+    label: '构图布局',
+    tag: '构图参考',
+    hint: '画幅、景别、主体在画面中的位置与占比、视角与机位高度、透视与焦段、留白、景深、视觉引导线',
+  },
+  {
+    key: 'lighting',
+    label: '光影效果',
+    tag: '光影参考',
+    hint: '光源方向、类型与软硬、明暗对比、阴影形态、高光与反光、时段与氛围光',
+  },
+  {
+    key: 'color',
+    label: '色彩基调',
+    tag: '色彩参考',
+    hint: '主色与配色关系、各色大致占比、饱和度、明度、色温；用色彩关系表达，不绑定具体物体（写「大面积朱红为主色」，不写「红色车身」）',
+  },
+];
+
+const DIMENSION_KEYS = new Set(ANALYSIS_DIMENSIONS.map((d) => d.key));
+
+export function buildAnalysisInstruction(imagePath) {
+  const dimLines = ANALYSIS_DIMENSIONS.map((d) => `- "${d.key}"（${d.label}）：${d.hint}`).join('\n');
+  return [
+    imagePath
+      ? `Open and look carefully at the image file at: ${imagePath}`
+      : 'Look carefully at the attached image.',
+    'Do NOT generate, edit, copy or write any files. Do NOT call any image generation tool. Only analyze the image.',
+    '',
+    '请从以下维度提取这张图的「可迁移参考属性」，每个维度写一条中文提示词。',
+    '这些提示词会被套用到另一张图的全新主体上（例如把这张图的画风套到一只小猫上），用途是辅助参考，不是复刻原图：',
+    dimLines,
+    '',
+    '硬性要求：',
+    '1. 主体零泄露（最重要）：所有维度都不得出现画面中的具体内容——人物身份与外貌、发型服饰、动物物种、车辆产品等物体、品牌文字、具体场景与地点。需要指代时只能写「主体」「人物」「背景」。',
+    '2. 自检：把每条提示词套到一只小猫或一个杯子上仍然成立、且不会把原图的主体带进画面，才算合格。',
+    '3. 每条 20-70 字，逗号分隔的短语，具体可视化，只描述该维度，不重复其他维度。',
+    '',
+    'Respond with ONLY one JSON object, no markdown fences, no extra text, exactly in this shape:',
+    `{"dimensions":[${ANALYSIS_DIMENSIONS.map((d) => `{"key":"${d.key}","prompt":"..."}`).join(',')}]}`,
+  ].join('\n');
+}
+
+/** Find the last balanced `{...}` JSON object in free text that contains `dimensions`. */
+function extractJsonCandidates(text) {
+  const results = [];
+  const src = String(text || '');
+  for (let start = src.indexOf('{'); start >= 0; start = src.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (let i = start; i < src.length; i++) {
+      const ch = src[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          const chunk = src.slice(start, i + 1);
+          if (chunk.includes('dimensions')) {
+            try {
+              results.push(JSON.parse(chunk));
+            } catch {
+              // not valid JSON, keep scanning
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+/**
+ * Parse model output into normalized ordered dimensions.
+ * Accepts `{dimensions:[{key,prompt}]}` or `{dimensions:{key:prompt}}`.
+ */
+export function parseAnalysisOutput(text) {
+  const candidates = extractJsonCandidates(text);
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    const raw = candidates[i]?.dimensions;
+    const byKey = new Map();
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        const key = String(item?.key || '').trim();
+        const prompt = String(item?.prompt || '').trim();
+        if (DIMENSION_KEYS.has(key) && prompt) byKey.set(key, prompt);
+      }
+    } else if (raw && typeof raw === 'object') {
+      for (const [key, value] of Object.entries(raw)) {
+        const prompt = String(value || '').trim();
+        if (DIMENSION_KEYS.has(key) && prompt) byKey.set(key, prompt);
+      }
+    }
+    if (byKey.size > 0) {
+      return ANALYSIS_DIMENSIONS.filter((d) => byKey.has(d.key)).map((d) => ({
+        key: d.key,
+        label: d.label,
+        prompt: byKey.get(d.key),
+      }));
+    }
+  }
+  return null;
+}
+
+async function runAgyAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal }) {
+  const args = [
+    '-p',
+    buildAnalysisInstruction(imagePath),
+    '--dangerously-skip-permissions',
+    '--disable-slash-commands',
+    '--output-format',
+    'stream-json',
+    '--add-dir',
+    jobDir,
+  ];
+  if (assetsDir && fs.existsSync(assetsDir)) args.push('--add-dir', assetsDir);
+  if (model) args.push('--model', model);
+
+  const deltas = [];
+  const finals = [];
+  const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
+    cwd: jobDir,
+    timeoutMs: 180_000,
+    signal,
+    onLine: (line) => {
+      try {
+        const evt = JSON.parse(line);
+        if (evt.event === 'step_update' && evt.step_update?.text_delta) {
+          deltas.push(String(evt.step_update.text_delta));
+        } else if (evt.event === 'result' && evt.result?.response) {
+          finals.push(String(evt.result.response));
+        } else if (evt.type === 'result' && evt.result) {
+          finals.push(String(evt.result));
+        } else if (evt.type === 'assistant' && Array.isArray(evt.message?.content)) {
+          for (const item of evt.message.content) {
+            if (item.type === 'text' && item.text) deltas.push(item.text);
+          }
+        }
+      } catch {
+        deltas.push(line);
+      }
+    },
+  });
+  return { code, stderr, texts: [finals.join('\n'), deltas.join(''), stdout] };
+}
+
+async function runCodexAnalysis({ bin, imagePath, jobDir, model, signal }) {
+  const lastMsgPath = path.join(jobDir, 'last_message.txt');
+  const args = ['exec', '--ephemeral', '--skip-git-repo-check', '-s', 'read-only', '--json', '-C', jobDir, '-o', lastMsgPath];
+  if (model) args.push('-m', model);
+  args.push('-i', imagePath, '--', buildAnalysisInstruction(null));
+
+  const fragments = [];
+  const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
+    cwd: jobDir,
+    timeoutMs: 180_000,
+    signal,
+    onLine: (line) => {
+      try {
+        const evt = JSON.parse(line);
+        if (evt.type === 'item.completed' && evt.item?.text) fragments.push(String(evt.item.text));
+      } catch {
+        fragments.push(line);
+      }
+    },
+  });
+  const lastMessage = fs.existsSync(lastMsgPath) ? fs.readFileSync(lastMsgPath, 'utf8') : '';
+  return { code, stderr, texts: [lastMessage, fragments.join('\n'), stdout] };
+}
+
+/**
+ * Analyze one local image file. Prefers the requested provider, falls back to the other CLI if missing.
+ */
+export async function analyzeImageFile({ imagePath, provider, model, jobDir, assetsDir, signal }) {
+  if (!imagePath || !fs.existsSync(imagePath)) throw new Error('找不到待分析的图片文件');
+  fs.mkdirSync(jobDir, { recursive: true });
+
+  const agyBin = findAgyBinary();
+  const codexBin = findCodexBinary();
+  const wantCodex = provider === 'codex-cli';
+  let engine = wantCodex ? (codexBin ? 'codex' : agyBin ? 'agy' : null) : agyBin ? 'agy' : codexBin ? 'codex' : null;
+  if (!engine) throw new Error('未找到本地 agy 或 codex CLI，无法分析图片');
+
+  // Only pass the model through when it belongs to the engine actually used
+  const sameFamily = (engine === 'codex') === wantCodex;
+  const useModel = sameFamily ? model : undefined;
+
+  const runEngine = (eng, mdl) =>
+    eng === 'agy'
+      ? runAgyAnalysis({ bin: agyBin, imagePath, jobDir, assetsDir, model: mdl, signal })
+      : runCodexAnalysis({ bin: codexBin, imagePath, jobDir, model: mdl, signal });
+  const tryParse = (run) => {
+    for (const text of run.texts) {
+      const dims = parseAnalysisOutput(text);
+      if (dims && dims.length > 0) return dims;
+    }
+    return null;
+  };
+
+  let run = await runEngine(engine, useModel);
+  let dims = tryParse(run);
+  // Fall back to the other CLI (e.g. agy quota exhausted) with its default model
+  const other = engine === 'agy' ? (codexBin ? 'codex' : null) : agyBin ? 'agy' : null;
+  if (!dims && other && !signal?.aborted) {
+    engine = other;
+    run = await runEngine(other, undefined);
+    dims = tryParse(run);
+    if (dims) return { dimensions: dims, engine, model: '' };
+  }
+  if (dims) return { dimensions: dims, engine, model: useModel || '' };
+  const preview = (run.stderr || run.texts.find(Boolean) || '').trim().slice(-300);
+  throw new Error(`分析结果解析失败 (exit=${run.code})${preview ? `: ${preview}` : ''}`);
+}
+
+/** Resolve the active image asset held by an image / generate node. */
+export function resolveNodeImageAsset(node) {
+  if (!node) return null;
+  if (node.type === 'image') return node.data?.assetId || null;
+  if (node.type === 'generate') {
+    const versions = Array.isArray(node.data?.versions) ? node.data.versions : [];
+    const active = versions.find((v) => v.id === node.data?.activeVersionId) || versions.at(-1);
+    return active?.assetId || null;
+  }
+  return null;
+}
+
+export class AnalysisRunner {
+  constructor({ storage, broadcast, formatAssetUrl, hydrate, analyze = analyzeImageFile }) {
+    this.storage = storage;
+    this.broadcast = broadcast;
+    this.formatAssetUrl = formatAssetUrl;
+    this.hydrate = hydrate;
+    this.analyze = analyze;
+    this.running = new Map();
+  }
+
+  /** Merge `patch` into `node.data.analysis` of the image node, persist and broadcast. */
+  patchAnalysis(canvasId, nodeId, patch) {
+    const canvas = this.storage.loadCanvas(canvasId);
+    if (!canvas) return null;
+    const idx = canvas.nodes.findIndex((n) => n.id === nodeId);
+    if (idx < 0) return null;
+    const node = canvas.nodes[idx];
+    canvas.nodes[idx] = {
+      ...node,
+      data: { ...node.data, analysis: { ...(node.data?.analysis || {}), ...patch } },
+    };
+    const saved = this.storage.saveCanvas(canvas);
+    this.broadcast('canvas:updated', {
+      canvas: this.hydrate ? this.hydrate(saved, this.formatAssetUrl) : saved,
+      source: 'analysis',
+    });
+    return saved;
+  }
+
+  /** Kick off analysis of an image node's active image in background; returns immediately. */
+  start({ canvasId, nodeId }) {
+    const canvas = this.storage.loadCanvas(canvasId);
+    if (!canvas) throw new Error(`Canvas not found: ${canvasId}`);
+    const node = canvas.nodes.find((n) => n.id === nodeId);
+    if (!node || (node.type !== 'generate' && node.type !== 'image')) {
+      throw new Error(`图片节点不存在: ${nodeId}`);
+    }
+    const assetId = resolveNodeImageAsset(node);
+    if (!assetId) throw new Error('该节点还没有图片');
+    const asset = this.storage.getAsset(assetId);
+    if (!asset?.filePath) throw new Error('源图片资源已丢失');
+
+    this.running.get(nodeId)?.abort();
+    const controller = new AbortController();
+    this.running.set(nodeId, controller);
+
+    const rawProvider = node.data?.provider;
+    const provider = rawProvider === 'codex-cli' ? 'codex-cli' : 'antigravity-cli';
+    const model = rawProvider === provider ? node.data?.model || '' : '';
+    this.patchAnalysis(canvasId, nodeId, { status: 'analyzing', error: null, assetId });
+
+    const jobDir = path.join(this.storage.jobsDir, `analysis-${crypto.randomUUID().slice(0, 8)}`);
+    (async () => {
+      try {
+        const result = await this.analyze({
+          imagePath: asset.filePath,
+          provider,
+          model,
+          jobDir,
+          assetsDir: this.storage.assetsDir,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        this.patchAnalysis(canvasId, nodeId, {
+          status: 'done',
+          error: null,
+          legacy: false,
+          dimensions: result.dimensions,
+          analyzedAt: new Date().toISOString(),
+          engine: result.engine,
+        });
+      } catch (err) {
+        if (controller.signal.aborted) return;
+        this.patchAnalysis(canvasId, nodeId, {
+          status: 'error',
+          error: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (this.running.get(nodeId) === controller) this.running.delete(nodeId);
+      }
+    })();
+
+    return { nodeId, status: 'analyzing' };
+  }
+}

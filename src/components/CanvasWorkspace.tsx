@@ -1,0 +1,957 @@
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type DragEvent, type MouseEvent } from 'react';
+import {
+  Background,
+  BackgroundVariant,
+  MiniMap,
+  ReactFlow,
+  ReactFlowProvider,
+  useReactFlow,
+  type FinalConnectionState,
+  type NodeChange,
+  type OnNodeDrag,
+} from '@xyflow/react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Hand,
+  Image as ImageIcon,
+  Keyboard,
+  Map as MapIcon,
+  Maximize2,
+  Merge,
+  Minus,
+  MousePointer2,
+  Plus,
+  SlidersHorizontal,
+  Type,
+  Upload,
+} from 'lucide-react';
+import { computeSmartSnap, type AlignmentGuide, type NodeRect } from '../lib/alignment';
+import { EMPTY_MEDIA_HEIGHT, GRID_MAJOR_SIZE, GRID_SIZE, NODE_WIDTH, snapPosition } from '../lib/grid';
+import { useCanvasStore } from '../store/canvas-store';
+import type { CanvasNode } from '../types';
+import { AlignmentGuides } from './AlignmentGuides';
+import { NodeSearchBar } from './NodeSearchBar';
+import { ConcatNode } from './nodes/ConcatNode';
+import { GenerateNode } from './nodes/GenerateNode';
+import { ImageNode } from './nodes/ImageNode';
+import { PromptNode } from './nodes/PromptNode';
+import { TypedEdge } from './TypedEdge';
+
+const NODE_TYPES = {
+  prompt: PromptNode,
+  image: ImageNode,
+  concat: ConcatNode,
+  generate: GenerateNode,
+};
+
+const EDGE_TYPES = {
+  typed: TypedEdge,
+};
+
+interface ContextMenuState {
+  screenX: number;
+  screenY: number;
+  flowPos: { x: number; y: number };
+  view: 'root' | 'add-node';
+  targetNodeId?: string;
+}
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
+    return true;
+  }
+  return Boolean(el.isContentEditable);
+}
+
+function FlowInner() {
+  const { screenToFlowPosition, fitView, zoomIn, zoomOut } = useReactFlow();
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const contextFileInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingUploadPosRef = useRef<{ x: number; y: number } | null>(null);
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [spacePanning, setSpacePanning] = useState(false);
+  const [isConnecting, setIsConnecting] = useState(false);
+  const [leftBarExpanded, setLeftBarExpanded] = useState(false);
+  const [alignmentGuides, setAlignmentGuides] = useState<AlignmentGuide[]>([]);
+
+  const canUndo = useCanvasStore((s) => s.past.length > 0);
+  const canRedo = useCanvasStore((s) => s.future.length > 0);
+
+  const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
+  const nodes = useCanvasStore((s) => s.nodes);
+  const edges = useCanvasStore((s) => s.edges);
+  const viewport = useCanvasStore((s) => s.viewport);
+  const providers = useCanvasStore((s) => s.providers);
+  const layoutTick = useCanvasStore((s) => s.layoutTick);
+  const showMiniMap = useCanvasStore((s) => s.showMiniMap);
+  const interactionMode = useCanvasStore((s) => s.interactionMode);
+  const shortcutsOpen = useCanvasStore((s) => s.shortcutsOpen);
+  const searchOpen = useCanvasStore((s) => s.searchOpen);
+  const settingsOpen = useCanvasStore((s) => s.settingsOpen);
+
+  const onNodesChange = useCanvasStore((s) => s.onNodesChange);
+  const onEdgesChange = useCanvasStore((s) => s.onEdgesChange);
+  const onConnect = useCanvasStore((s) => s.onConnect);
+  const setViewport = useCanvasStore((s) => s.setViewport);
+  const addNode = useCanvasStore((s) => s.addNode);
+  const cloneNodeInPlace = useCanvasStore((s) => s.cloneNodeInPlace);
+  const duplicateNode = useCanvasStore((s) => s.duplicateNode);
+  const deleteNode = useCanvasStore((s) => s.deleteNode);
+  const duplicateSelected = useCanvasStore((s) => s.duplicateSelected);
+  const mergeConnectSelected = useCanvasStore((s) => s.mergeConnectSelected);
+  const autoLayout = useCanvasStore((s) => s.autoLayout);
+  const runNodes = useCanvasStore((s) => s.runNodes);
+  const undo = useCanvasStore((s) => s.undo);
+  const redo = useCanvasStore((s) => s.redo);
+  const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
+  const toggleMiniMap = useCanvasStore((s) => s.toggleMiniMap);
+  const setInteractionMode = useCanvasStore((s) => s.setInteractionMode);
+  const toggleShortcuts = useCanvasStore((s) => s.toggleShortcuts);
+  const setShortcutsOpen = useCanvasStore((s) => s.setShortcutsOpen);
+  const setSearchOpen = useCanvasStore((s) => s.setSearchOpen);
+  const toggleSettings = useCanvasStore((s) => s.toggleSettings);
+  const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
+  const pushToast = useCanvasStore((s) => s.pushToast);
+
+  const defaultAgyModel =
+    providers.find((p) => p.id === 'antigravity-cli')?.models?.[0]?.id || 'gemini-4-carbon-medium';
+
+  const centerFlowPos = useCallback(() => {
+    const rect = wrapperRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 240, y: 180 };
+    return snapPosition(
+      screenToFlowPosition({
+        x: rect.left + rect.width / 2 - 180,
+        y: rect.top + rect.height / 2 - 120,
+      })
+    );
+  }, [screenToFlowPosition]);
+
+  const handleConnectEnd = useCallback(
+    (event: globalThis.MouseEvent | globalThis.TouchEvent, connectionState: FinalConnectionState) => {
+      setIsConnecting(false);
+      if (connectionState.isValid || !connectionState.fromNode || !connectionState.fromHandle) {
+        return;
+      }
+
+      const clientX =
+        'changedTouches' in event ? event.changedTouches[0]?.clientX ?? 0 : event.clientX;
+      const clientY =
+        'changedTouches' in event ? event.changedTouches[0]?.clientY ?? 0 : event.clientY;
+      const flowPos = screenToFlowPosition({ x: clientX, y: clientY });
+
+      // Detect drop anywhere on an existing node card (not only its `+` handle)
+      const fromId = connectionState.fromNode.id;
+      let dropNode: CanvasNode | undefined;
+      if (typeof document.elementsFromPoint === 'function') {
+        for (const el of document.elementsFromPoint(clientX, clientY)) {
+          const nodeEl = (el as HTMLElement).closest?.('.react-flow__node[data-id]') as HTMLElement | null;
+          const nodeId = nodeEl?.getAttribute('data-id');
+          if (nodeId && nodeId !== fromId) {
+            dropNode = nodes.find((n) => n.id === nodeId);
+            if (dropNode) break;
+          }
+        }
+      }
+      if (!dropNode) {
+        dropNode = nodes.find((n) => {
+          if (n.id === fromId) return false;
+          const w = n.measured?.width ?? 360;
+          const h = n.measured?.height ?? (n.type === 'generate' ? 248 : n.type === 'image' ? 192 : 110);
+          return (
+            flowPos.x >= n.position.x - 16 &&
+            flowPos.x <= n.position.x + w + 16 &&
+            flowPos.y >= n.position.y - 16 &&
+            flowPos.y <= n.position.y + h + 16
+          );
+        });
+      }
+
+      if (dropNode) {
+        if (connectionState.fromHandle.type === 'source') {
+          if (dropNode.type === 'generate') {
+            onConnect({
+              source: fromId,
+              sourceHandle: connectionState.fromHandle.id || 'prompt-out',
+              target: dropNode.id,
+              targetHandle: 'any-in',
+            });
+            return;
+          }
+          if (dropNode.type === 'concat') {
+            onConnect({
+              source: fromId,
+              sourceHandle: connectionState.fromHandle.id || 'prompt-out',
+              target: dropNode.id,
+              targetHandle: 'prompt-in',
+            });
+            return;
+          }
+          pushToast('info', '请连向图片或提示词合并');
+          return;
+        }
+
+        if (connectionState.fromHandle.type === 'target') {
+          const sourceHandle =
+            dropNode.type === 'prompt' || dropNode.type === 'concat' ? 'prompt-out' : 'image-out';
+          onConnect({
+            source: dropNode.id,
+            sourceHandle,
+            target: fromId,
+            targetHandle: connectionState.fromHandle.id || 'any-in',
+          });
+          return;
+        }
+      }
+
+      if (connectionState.fromHandle.type !== 'source') return;
+
+      const newGen = addNode('generate', snapPosition(flowPos), {
+        provider: 'antigravity-cli',
+        model: defaultAgyModel,
+      });
+      const fromHandleId = connectionState.fromHandle.id || 'prompt-out';
+
+      onConnect({
+        source: fromId,
+        sourceHandle: fromHandleId,
+        target: newGen.id,
+        targetHandle: 'any-in',
+      });
+    },
+    [addNode, defaultAgyModel, nodes, onConnect, pushToast, screenToFlowPosition]
+  );
+
+  const handleNodeDragStart = useCallback<OnNodeDrag<CanvasNode>>(
+    (event, node) => {
+      if ('altKey' in event && event.altKey) {
+        cloneNodeInPlace(node.id);
+      }
+    },
+    [cloneNodeInPlace]
+  );
+
+  const handleCanvasDrop = useCallback(
+    async (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const files = Array.from(e.dataTransfer?.files || []).filter((f) =>
+        f.type.startsWith('image/')
+      );
+      if (files.length === 0) return;
+      const basePos = snapPosition(screenToFlowPosition({ x: e.clientX, y: e.clientY }));
+      for (let i = 0; i < files.length; i += 1) {
+        await uploadImageFile(files[i], {
+          position: { x: basePos.x + i * 40, y: basePos.y + i * 40 },
+        });
+      }
+    },
+    [screenToFlowPosition, uploadImageFile]
+  );
+
+  useEffect(() => {
+    if (layoutTick === 0) return;
+    const t = setTimeout(() => {
+      void fitView({ padding: 0.2, duration: 220 });
+    }, 30);
+    return () => clearTimeout(t);
+  }, [layoutTick, fitView]);
+
+  useEffect(() => {
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      const editable = isEditableTarget(e.target);
+
+      if (e.key === 'Escape') {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+          return;
+        }
+        if (searchOpen) {
+          setSearchOpen(false);
+          return;
+        }
+        if (shortcutsOpen) {
+          setShortcutsOpen(false);
+          return;
+        }
+        if (contextMenu) {
+          setContextMenu(null);
+          return;
+        }
+      }
+
+      if (mod && e.key === ',') {
+        e.preventDefault();
+        toggleSettings();
+        return;
+      }
+
+      if (mod && e.key === 'Enter' && !editable) {
+        const selectedGenIds = nodes
+          .filter((n) => n.selected && n.type === 'generate')
+          .map((n) => n.id);
+        if (selectedGenIds.length > 0) {
+          e.preventDefault();
+          void runNodes(selectedGenIds);
+        }
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setSearchOpen(!searchOpen);
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'z' && !editable) {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'l' && !editable) {
+        e.preventDefault();
+        mergeConnectSelected();
+        return;
+      }
+
+      if (mod && e.key.toLowerCase() === 'd' && !editable) {
+        e.preventDefault();
+        duplicateSelected();
+        return;
+      }
+
+      if (mod && (e.key === '=' || e.key === '+')) {
+        e.preventDefault();
+        void zoomIn({ duration: 150 });
+        return;
+      }
+
+      if (mod && e.key === '-') {
+        e.preventDefault();
+        void zoomOut({ duration: 150 });
+        return;
+      }
+
+      if (mod && e.key === '0') {
+        e.preventDefault();
+        void fitView({ padding: 0.2, duration: 220 });
+        return;
+      }
+
+      if (e.altKey && e.shiftKey && e.code === 'KeyF') {
+        e.preventDefault();
+        autoLayout();
+        return;
+      }
+
+      if (editable || searchOpen || shortcutsOpen || settingsOpen) return;
+
+      if (e.key === 'Tab') {
+        e.preventDefault();
+        addNode('generate', centerFlowPos(), {
+          provider: 'antigravity-cli',
+          model: defaultAgyModel,
+        });
+        return;
+      }
+
+      if (e.code === 'KeyV' && !mod && !e.altKey) {
+        setInteractionMode('select');
+        return;
+      }
+
+      if (e.code === 'KeyH' && !mod && !e.altKey) {
+        setInteractionMode('pan');
+        return;
+      }
+
+      if (e.code === 'Space' && !e.repeat) {
+        e.preventDefault();
+        setSpacePanning(true);
+        return;
+      }
+
+      if (e.key === '?') {
+        toggleShortcuts();
+      }
+    };
+
+    const onKeyUp = (e: globalThis.KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePanning(false);
+      }
+    };
+
+    const onBlur = () => setSpacePanning(false);
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [
+    addNode,
+    autoLayout,
+    centerFlowPos,
+    contextMenu,
+    defaultAgyModel,
+    duplicateSelected,
+    fitView,
+    mergeConnectSelected,
+    nodes,
+    redo,
+    runNodes,
+    searchOpen,
+    setInteractionMode,
+    setSearchOpen,
+    setSettingsOpen,
+    setShortcutsOpen,
+    settingsOpen,
+    shortcutsOpen,
+    toggleSettings,
+    toggleShortcuts,
+    undo,
+    zoomIn,
+    zoomOut,
+  ]);
+
+  useEffect(() => {
+    const onPaste = async (e: ClipboardEvent) => {
+      if (isEditableTarget(e.target)) return;
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((item) => item.type.startsWith('image/'));
+      if (imgItem) {
+        const file = imgItem.getAsFile();
+        if (!file) return;
+        await uploadImageFile(file, { position: centerFlowPos() });
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain')?.trim();
+      if (text) {
+        addNode('prompt', centerFlowPos(), { text });
+      }
+    };
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, [addNode, centerFlowPos, uploadImageFile]);
+
+  const triggerContextUpload = useCallback((flowPos: { x: number; y: number }) => {
+    pendingUploadPosRef.current = flowPos;
+    setContextMenu(null);
+    contextFileInputRef.current?.click();
+  }, []);
+
+  const handleContextFileChange = useCallback(
+    async (e: ChangeEvent<HTMLInputElement>) => {
+      const files = Array.from(e.target.files || []);
+      const base = pendingUploadPosRef.current || centerFlowPos();
+      pendingUploadPosRef.current = null;
+      for (let i = 0; i < files.length; i += 1) {
+        await uploadImageFile(files[i], {
+          position: { x: base.x + i * 44, y: base.y + i * 44 },
+        });
+      }
+      e.target.value = '';
+    },
+    [centerFlowPos, uploadImageFile]
+  );
+
+  const handleContextPaste = useCallback(
+    async (flowPos: { x: number; y: number }) => {
+      setContextMenu(null);
+      try {
+        if (navigator.clipboard?.read) {
+          const items = await navigator.clipboard.read();
+          for (const item of items) {
+            const imgType = item.types.find((t) => t.startsWith('image/'));
+            if (imgType) {
+              const blob = await item.getType(imgType);
+              const ext = imgType.split('/')[1] || 'png';
+              const file = new File([blob], `pasted-${Date.now()}.${ext}`, { type: imgType });
+              await uploadImageFile(file, { position: flowPos });
+              return;
+            }
+          }
+        }
+        if (navigator.clipboard?.readText) {
+          const text = (await navigator.clipboard.readText()).trim();
+          if (text) {
+            addNode('prompt', flowPos, { text });
+            return;
+          }
+        }
+        pushToast('info', '剪贴板无可用内容，或请直接按 ⌘V');
+      } catch {
+        pushToast('info', '剪贴板无可用内容，或请直接按 ⌘V');
+      }
+    },
+    [addNode, pushToast, uploadImageFile]
+  );
+
+  const handlePaneContextMenu = useCallback(
+    (e: globalThis.MouseEvent | MouseEvent) => {
+      e.preventDefault();
+      const menuW = 204;
+      const menuH = 248;
+      const screenX = Math.max(12, Math.min(e.clientX, window.innerWidth - menuW - 12));
+      const screenY = Math.max(12, Math.min(e.clientY, window.innerHeight - menuH - 12));
+      setContextMenu({
+        screenX,
+        screenY,
+        flowPos: snapPosition(screenToFlowPosition({ x: e.clientX, y: e.clientY })),
+        view: 'root',
+      });
+    },
+    [screenToFlowPosition]
+  );
+
+  const handleNodeContextMenu = useCallback(
+    (e: MouseEvent, node: CanvasNode) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const menuW = 204;
+      const menuH = 336;
+      const screenX = Math.max(12, Math.min(e.clientX, window.innerWidth - menuW - 12));
+      const screenY = Math.max(12, Math.min(e.clientY, window.innerHeight - menuH - 12));
+      setContextMenu({
+        screenX,
+        screenY,
+        flowPos: snapPosition(screenToFlowPosition({ x: e.clientX, y: e.clientY })),
+        view: 'root',
+        targetNodeId: node.id,
+      });
+    },
+    [screenToFlowPosition]
+  );
+
+  const handleNodesChange = useCallback(
+    (changes: NodeChange<CanvasNode>[]) => {
+      const posChanges = changes.filter(
+        (c): c is Extract<NodeChange<CanvasNode>, { type: 'position' }> =>
+          c.type === 'position' && Boolean(c.position)
+      );
+      const isActivelyDragging = posChanges.some((c) => Boolean(c.dragging));
+
+      if (posChanges.length > 0) {
+        const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+        const dragIds = new Set(posChanges.map((c) => c.id));
+        const defaultHeight = (n: CanvasNode) =>
+          n.type === 'generate' ? EMPTY_MEDIA_HEIGHT : n.type === 'concat' ? 60 : 80;
+
+        const dragRects: NodeRect[] = posChanges
+          .map((c) => {
+            const n = nodeMap.get(c.id);
+            if (!n || !c.position) return null;
+            return {
+              id: n.id,
+              x: c.position.x,
+              y: c.position.y,
+              width: n.measured?.width ?? NODE_WIDTH,
+              height: n.measured?.height ?? defaultHeight(n),
+            };
+          })
+          .filter((r): r is NodeRect => Boolean(r));
+
+        if (dragRects.length > 0) {
+          const minX = Math.min(...dragRects.map((r) => r.x));
+          const minY = Math.min(...dragRects.map((r) => r.y));
+          const maxX = Math.max(...dragRects.map((r) => r.x + r.width));
+          const maxY = Math.max(...dragRects.map((r) => r.y + r.height));
+
+          const siblingRects: NodeRect[] = nodes
+            .filter((n) => !dragIds.has(n.id))
+            .map((n) => ({
+              id: n.id,
+              x: n.position.x,
+              y: n.position.y,
+              width: n.measured?.width ?? NODE_WIDTH,
+              height: n.measured?.height ?? defaultHeight(n),
+            }));
+
+          const snapped = computeSmartSnap(
+            { id: '__drag__', x: minX, y: minY, width: maxX - minX, height: maxY - minY },
+            siblingRects,
+            { grid: GRID_SIZE, threshold: 8 }
+          );
+          const dx = snapped.x - minX;
+          const dy = snapped.y - minY;
+          setAlignmentGuides(isActivelyDragging ? snapped.guides : []);
+
+          const snappedChanges = changes.map((c) => {
+            if (c.type === 'position' && c.position) {
+              return {
+                ...c,
+                position: { x: c.position.x + dx, y: c.position.y + dy },
+              };
+            }
+            return c;
+          });
+          onNodesChange(snappedChanges);
+          return;
+        }
+      }
+
+      if (changes.some((c) => c.type === 'position' && c.dragging === false)) {
+        setAlignmentGuides([]);
+      }
+
+      onNodesChange(changes);
+    },
+    [nodes, onNodesChange]
+  );
+
+  const effectivePanMode = spacePanning || interactionMode === 'pan';
+  const zoomPercent = Math.round((viewport?.zoom || 1) * 100);
+
+  return (
+    <div
+      ref={wrapperRef}
+      className="nc-canvas-wrap"
+      data-connecting={isConnecting ? 'true' : undefined}
+      style={{ cursor: effectivePanMode ? 'grab' : undefined }}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={handleCanvasDrop}
+      onClick={() => {
+        if (contextMenu) setContextMenu(null);
+      }}
+    >
+      <ReactFlow
+        key={activeCanvasId || 'default'}
+        nodes={nodes}
+        edges={edges}
+        nodeTypes={NODE_TYPES}
+        edgeTypes={EDGE_TYPES}
+        defaultViewport={viewport}
+        onNodesChange={handleNodesChange}
+        onNodeDragStop={() => setAlignmentGuides([])}
+        onEdgesChange={onEdgesChange}
+        onConnect={onConnect}
+        onConnectStart={() => setIsConnecting(true)}
+        onConnectEnd={handleConnectEnd}
+        connectionRadius={32}
+        onNodeDragStart={handleNodeDragStart}
+        onMove={(_ev, vp) => setViewport(vp)}
+        onMoveEnd={(_ev, vp) => setViewport(vp)}
+        onPaneContextMenu={handlePaneContextMenu}
+        onNodeContextMenu={handleNodeContextMenu}
+        deleteKeyCode={['Backspace', 'Delete']}
+        selectionOnDrag={!effectivePanMode}
+        panOnScroll
+        panOnDrag={effectivePanMode ? true : [1]}
+        fitViewOptions={{ padding: 0.22 }}
+        proOptions={{ hideAttribution: true }}
+      >
+        <Background
+          id="nc-grid-minor"
+          variant={BackgroundVariant.Dots}
+          gap={GRID_SIZE}
+          size={1.6}
+          offset={(1.6 - GRID_SIZE) / 2}
+          color="var(--nc-canvas-dot)"
+        />
+        <Background
+          id="nc-grid-major"
+          variant={BackgroundVariant.Dots}
+          gap={GRID_MAJOR_SIZE}
+          size={2.8}
+          offset={(2.8 - GRID_MAJOR_SIZE) / 2}
+          color="var(--nc-canvas-dot-major)"
+        />
+        <AlignmentGuides guides={alignmentGuides} />
+        {showMiniMap && (
+          <MiniMap
+            position="bottom-left"
+            style={{ bottom: 64, left: 16 }}
+            pannable
+            zoomable
+            bgColor="rgba(16, 18, 26, 0.72)"
+            maskColor="rgba(0, 0, 0, 0.35)"
+            nodeColor={() => 'rgba(255, 255, 255, 0.45)'}
+          />
+        )}
+      </ReactFlow>
+
+      {/* Bottom-Left Collapsible Liquid Glass Tools Pill (40×40 circle at rest; expands on hover) */}
+      <div
+        className={`nc-bottom-left nc-glass ${leftBarExpanded ? 'is-expanded' : ''}`}
+        onMouseEnter={() => setLeftBarExpanded(true)}
+        onMouseLeave={() => setLeftBarExpanded(false)}
+      >
+        {!leftBarExpanded ? (
+          <span className="nc-tool-btn" aria-label="画布控制工具">
+            <SlidersHorizontal size={15} />
+          </span>
+        ) : (
+          <>
+            <button
+              type="button"
+              className={`nc-tool-btn nc-tip nc-tip-left ${!effectivePanMode ? 'is-active' : ''}`}
+              data-tip="选择指针 (V)"
+              onClick={() => setInteractionMode('select')}
+            >
+              <MousePointer2 size={14} />
+            </button>
+
+            <button
+              type="button"
+              className={`nc-tool-btn nc-tip ${effectivePanMode ? 'is-active' : ''}`}
+              data-tip="抓手平移 (H / 长按 Space)"
+              onClick={() => setInteractionMode('pan')}
+            >
+              <Hand size={14} />
+            </button>
+
+            <div className="nc-divider" />
+
+            <button
+              type="button"
+              className="nc-tool-btn nc-tip"
+              data-tip="缩小 (⌘ -)"
+              onClick={() => void zoomOut({ duration: 150 })}
+            >
+              <Minus size={13} />
+            </button>
+
+            <button
+              type="button"
+              className="nc-zoom-pill nc-tip"
+              data-tip="适应全部节点 (⌘ 0)"
+              onClick={() => void fitView({ padding: 0.2, duration: 220 })}
+            >
+              {zoomPercent}%
+            </button>
+
+            <button
+              type="button"
+              className="nc-tool-btn nc-tip"
+              data-tip="放大 (⌘ +)"
+              onClick={() => void zoomIn({ duration: 150 })}
+            >
+              <Plus size={13} />
+            </button>
+
+            <button
+              type="button"
+              className="nc-tool-btn nc-tip"
+              data-tip="适应画布 (⌘ 0)"
+              onClick={() => void fitView({ padding: 0.2, duration: 220 })}
+            >
+              <Maximize2 size={13} />
+            </button>
+
+            <div className="nc-divider" />
+
+            <button
+              type="button"
+              className={`nc-tool-btn nc-tip ${showMiniMap ? 'is-active' : ''}`}
+              data-tip={showMiniMap ? '隐藏缩略图' : '显示画布缩略图'}
+              onClick={toggleMiniMap}
+            >
+              <MapIcon size={14} />
+            </button>
+
+            <button
+              type="button"
+              className={`nc-tool-btn nc-tip ${shortcutsOpen ? 'is-active' : ''}`}
+              data-tip="快捷键指南 (?)"
+              onClick={toggleShortcuts}
+            >
+              <Keyboard size={14} />
+            </button>
+          </>
+        )}
+      </div>
+
+      {/* Node Quick Search Bar (inside ReactFlowProvider for fitView) */}
+      <NodeSearchBar />
+
+      <input
+        ref={contextFileInputRef}
+        type="file"
+        multiple
+        accept="image/png,image/jpeg,image/webp,image/gif"
+        style={{ display: 'none' }}
+        onChange={(e) => void handleContextFileChange(e)}
+      />
+
+      {/* Right-Click Context Menu (2-level LibTV menu) */}
+      {contextMenu && (
+        <div
+          className="nc-context-menu nc-glass"
+          style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
+          onClick={(e) => e.stopPropagation()}
+        >
+          {contextMenu.view === 'root' ? (
+            <>
+              {contextMenu.targetNodeId && (
+                <>
+                  <button
+                    type="button"
+                    className="nc-context-item"
+                    onClick={() => {
+                      duplicateNode(contextMenu.targetNodeId!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span className="nc-context-item-main">复制</span>
+                    <span className="nc-context-shortcut">⌘D</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="nc-context-item is-danger"
+                    onClick={() => {
+                      deleteNode(contextMenu.targetNodeId!);
+                      setContextMenu(null);
+                    }}
+                  >
+                    <span className="nc-context-item-main">删除</span>
+                    <span className="nc-context-shortcut">⌫</span>
+                  </button>
+                  <div className="nc-context-sep" />
+                </>
+              )}
+
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => triggerContextUpload(contextMenu.flowPos)}
+              >
+                <span className="nc-context-item-main">上传</span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() =>
+                  setContextMenu((m) => (m ? { ...m, view: 'add-node' } : null))
+                }
+              >
+                <span className="nc-context-item-main">添加节点</span>
+                <ChevronRight size={13} className="nc-context-chevron" />
+              </button>
+
+              <div className="nc-context-sep" />
+
+              <button
+                type="button"
+                className="nc-context-item"
+                disabled={!canUndo}
+                onClick={() => {
+                  undo();
+                  setContextMenu(null);
+                }}
+              >
+                <span className="nc-context-item-main">撤销</span>
+                <span className="nc-context-shortcut">⌘Z</span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item"
+                disabled={!canRedo}
+                onClick={() => {
+                  redo();
+                  setContextMenu(null);
+                }}
+              >
+                <span className="nc-context-item-main">重做</span>
+                <span className="nc-context-shortcut">⇧⌘Z</span>
+              </button>
+
+              <div className="nc-context-sep" />
+
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => void handleContextPaste(contextMenu.flowPos)}
+              >
+                <span className="nc-context-item-main">粘贴</span>
+                <span className="nc-context-shortcut">⌘V</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="nc-context-header"
+                onClick={() =>
+                  setContextMenu((m) => (m ? { ...m, view: 'root' } : null))
+                }
+              >
+                <ChevronLeft size={13} />
+                <span>添加节点</span>
+              </button>
+
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  addNode('prompt', contextMenu.flowPos);
+                  setContextMenu(null);
+                }}
+              >
+                <span className="nc-context-item-main">
+                  <Type size={14} /> 提示词
+                </span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  addNode('concat', contextMenu.flowPos);
+                  setContextMenu(null);
+                }}
+              >
+                <span className="nc-context-item-main">
+                  <Merge size={14} /> 提示词合并
+                </span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  addNode('generate', contextMenu.flowPos, {
+                    provider: 'antigravity-cli',
+                    model: defaultAgyModel,
+                  });
+                  setContextMenu(null);
+                }}
+              >
+                <span className="nc-context-item-main">
+                  <ImageIcon size={14} /> 图片
+                </span>
+              </button>
+
+              <div className="nc-context-sep" />
+              <div className="nc-context-section">添加资源</div>
+
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => triggerContextUpload(contextMenu.flowPos)}
+              >
+                <span className="nc-context-item-main">
+                  <Upload size={14} /> 上传
+                </span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function CanvasWorkspace() {
+  return (
+    <ReactFlowProvider>
+      <FlowInner />
+    </ReactFlowProvider>
+  );
+}

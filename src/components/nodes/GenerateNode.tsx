@@ -1,0 +1,1155 @@
+import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
+import { Handle, Position, type NodeProps } from '@xyflow/react';
+import {
+  ArrowLeft,
+  Camera,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  CircleAlert,
+  Cpu,
+  Image as ImageIcon,
+  ImagePlus,
+  Images,
+  Layers,
+  Loader2,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
+  Palette,
+  RectangleHorizontal,
+  RotateCw,
+  ScanSearch,
+  Sparkles,
+  Square,
+  Type,
+  Upload,
+  X,
+  Zap,
+} from 'lucide-react';
+import {
+  getAnalysisOutputText,
+  isAnalysisHandle,
+  resolveImageInputsPreview,
+  resolvePromptPreview,
+} from '../../lib/dag';
+import { EMPTY_MEDIA_HEIGHT, snapHeightToGrid } from '../../lib/grid';
+import { describeJobError } from '../../lib/job-error';
+import { useClickVsDrag } from '../../lib/pointer-click';
+import { useCanvasStore } from '../../store/canvas-store';
+import type { AspectRatio, GenerateNodeData, ImageCount, ProviderId } from '../../types';
+import { ImageAnalysisPanel, isAnalysisPanelVisible } from './ImageAnalysisPanel';
+
+const PRESET_CATEGORIES = [
+  {
+    id: 'style',
+    label: '风格',
+    icon: Sparkles,
+    tags: ['电影感写实', '3D 盲盒渲染', '胶片颗粒', '日系赛璐璐', '极简工业设计', '赛博霓虹'],
+  },
+  {
+    id: 'palette',
+    label: '配色',
+    icon: Palette,
+    tags: ['冷调青橙', '低饱和莫兰迪', '暗调黑金', '柔和粉彩', '高对比霓虹', '暖阳焦糖'],
+  },
+  {
+    id: 'composition',
+    label: '构图',
+    icon: Layers,
+    tags: ['居中对称构图', '三分法留白', '广角低机位俯仰', '微距特写', '景深虚化前景', '等距轴测视角'],
+  },
+  {
+    id: 'camera',
+    label: '相机',
+    icon: Camera,
+    tags: ['85mm f/1.4 人像光斑', '35mm 纪实抓拍', '体积光丁达尔效应', '棚拍柔光三点布光', '逆光轮廓光', 'Hasselblad 中画幅锐度'],
+  },
+] as const;
+
+const ASPECT_OPTIONS: Array<{ value: AspectRatio; label: string }> = [
+  { value: 'auto', label: '自动' },
+  { value: '1:1', label: '1:1' },
+  { value: '16:9', label: '16:9' },
+  { value: '9:16', label: '9:16' },
+  { value: '4:3', label: '4:3' },
+  { value: '3:4', label: '3:4' },
+];
+
+const COUNT_OPTIONS: ImageCount[] = [1, 2, 3, 4];
+
+type DockPanelState =
+  | null
+  | { type: 'cli' }
+  | { type: 'model'; cliId: ProviderId }
+  | { type: 'preset'; catId: (typeof PRESET_CATEGORIES)[number]['id'] }
+  | { type: 'ratio' }
+  | { type: 'count' };
+
+function escapeRegExp(str: string) {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function cliShortName(id: ProviderId): string {
+  if (id === 'antigravity-cli') return 'AGY';
+  if (id === 'codex-cli') return 'Codex';
+  return '宿主对话';
+}
+
+export function GenerateNode({ id, data, selected }: NodeProps & { data: GenerateNodeData }) {
+  const mainFileInputRef = useRef<HTMLInputElement | null>(null);
+  const refFileInputRef = useRef<HTMLInputElement | null>(null);
+  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
+  const spreadRef = useRef<HTMLDivElement | null>(null);
+  const { onPointerDown } = useClickVsDrag();
+
+  const nodes = useCanvasStore((s) => s.nodes);
+  const edges = useCanvasStore((s) => s.edges);
+  const jobs = useCanvasStore((s) => s.jobs);
+  const providers = useCanvasStore((s) => s.providers);
+  const canSendMessage = useCanvasStore((s) => s.capabilities.canSendMessage);
+
+  const updateNodeData = useCanvasStore((s) => s.updateNodeData);
+  const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
+  const removeInlineRef = useCanvasStore((s) => s.removeInlineRef);
+  const removeEdges = useCanvasStore((s) => s.removeEdges);
+  const runNodes = useCanvasStore((s) => s.runNodes);
+  const cancelJob = useCanvasStore((s) => s.cancelJob);
+  const openLightbox = useCanvasStore((s) => s.openLightbox);
+  const openChatWithNode = useCanvasStore((s) => s.openChatWithNode);
+  const analyzeImageNode = useCanvasStore((s) => s.analyzeImageNode);
+  const toggleAnalysisExpanded = useCanvasStore((s) => s.toggleAnalysisExpanded);
+  const isAnalyzing = data.analysis?.status === 'analyzing';
+  const analysisExpanded = Boolean(data.analysis?.expanded);
+  const hasAnalysisResult = (data.analysis?.dimensions?.length || 0) > 0;
+
+  const [dockPanel, setDockPanel] = useState<DockPanelState>(null);
+  const [activeChip, setActiveChip] = useState<string | null>(null);
+  const [versionsExpanded, setVersionsExpanded] = useState(false);
+  const [imageSnappedHeight, setImageSnappedHeight] = useState<number>(EMPTY_MEDIA_HEIGHT);
+
+  const refItems = useMemo(() => resolveImageInputsPreview(nodes, edges, id), [nodes, edges, id]);
+  // Each wired prompt input (prompt / concat node, or one analysis dimension of an image) as its own chip
+  const promptInputs = useMemo(() => {
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    return edges
+      .filter((e) => e.target === id)
+      .flatMap((e) => {
+        const src = nodeMap.get(e.source);
+        if (!src) return [];
+        if (src.type === 'prompt') {
+          return [{ edgeId: e.id, label: src.data.title || '提示词', text: String(src.data.text || '').trim() }];
+        }
+        if (src.type === 'concat') {
+          return [
+            {
+              edgeId: e.id,
+              label: src.data.title || '提示词合并',
+              text: resolvePromptPreview(nodes, edges, src.id).mergedPrompt,
+            },
+          ];
+        }
+        if (src.type === 'generate' && isAnalysisHandle(e.sourceHandle)) {
+          const key = String(e.sourceHandle).slice('prompt-out-'.length);
+          const dimLabel =
+            key === 'all' ? '全部参考' : src.data.analysis?.dimensions?.find((d) => d.key === key)?.label || key;
+          return [{ edgeId: e.id, label: dimLabel, text: getAnalysisOutputText(src, e.sourceHandle) }];
+        }
+        return [];
+      });
+  }, [nodes, edges, id]);
+
+  const removeImageInput = (ref: { nodeId: string; assetId: string | null; inline?: boolean }) => {
+    if (ref.inline && ref.assetId) {
+      removeInlineRef(id, ref.assetId);
+      return;
+    }
+    removeEdges(
+      edges
+        .filter((e) => e.source === ref.nodeId && e.target === id && !String(e.sourceHandle || '').startsWith('prompt'))
+        .map((e) => e.id)
+    );
+  };
+
+  const linkedHandles = useMemo(
+    () => new Set(edges.filter((e) => e.source === id && e.sourceHandle).map((e) => String(e.sourceHandle))),
+    [edges, id]
+  );
+
+  const versions = data.versions || [];
+  const activeVersion =
+    versions.find((v) => v.id === data.activeVersionId) || versions[versions.length - 1] || null;
+  const hasImage = Boolean(activeVersion?.url);
+  const panelVisible = hasImage && isAnalysisPanelVisible(data.analysis, linkedHandles);
+
+  const updateSnappedHeightFromNatural = (nw: number, nh: number) => {
+    if (!nw || !nh) return;
+    const scaledH = Math.min(640, (358 * nh) / nw);
+    setImageSnappedHeight(snapHeightToGrid(scaledH, 120));
+  };
+
+  useEffect(() => {
+    if (!hasImage) {
+      setImageSnappedHeight(EMPTY_MEDIA_HEIGHT);
+      return;
+    }
+    const imgEl = imgRef.current;
+    if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
+      updateSnappedHeightFromNatural(imgEl.naturalWidth, imgEl.naturalHeight);
+    }
+  }, [hasImage, activeVersion?.url]);
+
+  const activeJob = useMemo(() => {
+    const matching = Object.values(jobs).filter((j) => j.nodeId === id);
+    return matching.sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0] || null;
+  }, [jobs, id]);
+
+  const isBusy =
+    activeJob?.status === 'queued' ||
+    activeJob?.status === 'running' ||
+    activeJob?.status === 'awaiting_agent';
+  const failedJob =
+    activeJob?.status === 'failed' && activeJob.id !== data.dismissedErrorJobId ? activeJob : null;
+  const failure = failedJob ? describeJobError(failedJob.error, failedJob.finishedAt || failedJob.updatedAt) : null;
+
+  const visibleProviders = useMemo(
+    () =>
+      providers.filter(
+        (p) => p.id !== 'antigravity-chat' || canSendMessage || data.provider === 'antigravity-chat'
+      ),
+    [providers, canSendMessage, data.provider]
+  );
+
+  const currentProvider =
+    providers.find((p) => p.id === data.provider) ||
+    visibleProviders[0] ||
+    providers[0] ||
+    null;
+
+  const currentModels = useMemo(() => {
+    const base = currentProvider?.models || [];
+    if (data.model && base.every((m) => m.id !== data.model)) {
+      return [{ id: data.model, label: data.model }, ...base];
+    }
+    return base;
+  }, [currentProvider, data.model]);
+
+  const activeModelLabel = useMemo(() => {
+    const found = currentModels.find((m) => m.id === data.model);
+    if (found) return found.label;
+    return data.model || currentModels[0]?.label || '默认模型';
+  }, [currentModels, data.model]);
+
+  // Close open toolbar popover when deselecting, clicking outside, or pressing Escape
+  useEffect(() => {
+    if (!selected) {
+      setDockPanel(null);
+      return;
+    }
+    if (!dockPanel) return;
+    const onPointerOutside = (e: MouseEvent) => {
+      if (dockRef.current && !dockRef.current.contains(e.target as Node)) {
+        setDockPanel(null);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDockPanel(null);
+      }
+    };
+    window.addEventListener('mousedown', onPointerOutside);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerOutside);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [selected, dockPanel]);
+
+  // Collapse tiled version spread on outside click, Escape, or when <= 1 version
+  useEffect(() => {
+    if (!versionsExpanded) return;
+    if (versions.length <= 1) {
+      setVersionsExpanded(false);
+      return;
+    }
+    const onPointerOutside = (e: MouseEvent) => {
+      if (spreadRef.current && !spreadRef.current.contains(e.target as Node)) {
+        setVersionsExpanded(false);
+      }
+    };
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setVersionsExpanded(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerOutside);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerOutside);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [versionsExpanded, versions.length]);
+
+  const handleMainUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      await uploadImageFile(file, { nodeId: id, mode: 'main' });
+    }
+    e.target.value = '';
+  };
+
+  const handleUploadRefs = async (e: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    for (const file of files) {
+      await uploadImageFile(file, { connectToNodeId: id });
+    }
+    e.target.value = '';
+  };
+
+  const handleCardDrop = async (e: DragEvent<HTMLDivElement>) => {
+    const file = Array.from(e.dataTransfer?.files || []).find((f) => f.type.startsWith('image/'));
+    if (!file) return;
+    e.preventDefault();
+    e.stopPropagation();
+    await uploadImageFile(file, { nodeId: id, mode: 'main' });
+  };
+
+  const extraPromptText = data.extraPrompt || '';
+
+  const togglePresetTag = (tag: string) => {
+    const regex = new RegExp(`(?:^|[,，\\s]+)${escapeRegExp(tag)}(?=$|[,，\\s])`, 'g');
+    if (regex.test(extraPromptText)) {
+      const cleaned = extraPromptText
+        .replace(regex, '')
+        .replace(/^[,\s，]+|[,\s，]+$/g, '')
+        .replace(/\s*[,，]\s*[,，]\s*/g, ', ');
+      updateNodeData(id, { extraPrompt: cleaned });
+    } else {
+      const trimmed = extraPromptText.trimEnd();
+      const needsComma = trimmed.length > 0 && !trimmed.endsWith(',') && !trimmed.endsWith('，');
+      const next = trimmed ? `${trimmed}${needsComma ? ', ' : ' '}${tag}` : tag;
+      updateNodeData(id, { extraPrompt: next });
+    }
+  };
+
+  const clearCategoryTags = (tags: readonly string[]) => {
+    let next = extraPromptText;
+    for (const tag of tags) {
+      const regex = new RegExp(`(?:^|[,，\\s]+)${escapeRegExp(tag)}(?=$|[,，\\s])`, 'g');
+      next = next.replace(regex, '');
+    }
+    next = next.replace(/^[,\s，]+|[,\s，]+$/g, '').replace(/\s*[,，]\s*[,，]\s*/g, ', ');
+    updateNodeData(id, { extraPrompt: next });
+  };
+
+  const insertImageRef = (index: number) => {
+    const tag = `@图${index}`;
+    const el = promptInputRef.current;
+    const current = data.extraPrompt || '';
+    if (el && typeof el.selectionStart === 'number') {
+      const start = el.selectionStart;
+      const end = el.selectionEnd ?? start;
+      const before = current.slice(0, start);
+      const after = current.slice(end);
+      const sepBefore = before.length > 0 && !before.endsWith(' ') ? ' ' : '';
+      const sepAfter = after.length > 0 && !after.startsWith(' ') ? ' ' : '';
+      const next = `${before}${sepBefore}${tag}${sepAfter}${after}`;
+      updateNodeData(id, { extraPrompt: next });
+      setTimeout(() => {
+        el.focus();
+        const cursor = before.length + sepBefore.length + tag.length + sepAfter.length;
+        el.setSelectionRange(cursor, cursor);
+      }, 0);
+      return;
+    }
+    const next = current.trim() ? `${current.trimEnd()} ${tag} ` : `${tag} `;
+    updateNodeData(id, { extraPrompt: next });
+    promptInputRef.current?.focus();
+  };
+
+  const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      if (!isBusy) void runNodes([id]);
+    }
+  };
+
+  const openMediaLightbox = () => {
+    if (!activeVersion?.url) return;
+    openLightbox({
+      nodeId: id,
+      title: data.title || '图片节点',
+      versions,
+      activeVersionId: activeVersion.id,
+      singleUrl: activeVersion.url,
+    });
+  };
+
+  const activePresetCategory =
+    dockPanel?.type === 'preset'
+      ? PRESET_CATEGORIES.find((c) => c.id === dockPanel.catId) || null
+      : null;
+
+  const modelPopoverProvider =
+    dockPanel?.type === 'model'
+      ? providers.find((p) => p.id === dockPanel.cliId) || null
+      : null;
+
+  const currentProviderId = (data.provider || currentProvider?.id || 'antigravity-cli') as ProviderId;
+  const activeRatio = data.aspectRatio || 'auto';
+  const activeCount = (Math.min(4, Math.max(1, Number(data.count) || 1)) as ImageCount);
+  const stackBehind =
+    hasImage && versions.length > 1
+      ? versions.filter((v) => v.id !== activeVersion?.id).slice(-3)
+      : [];
+
+  return (
+    <div
+      className="nc-artboard-wrap"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => void handleCardDrop(e)}
+    >
+      {/* Minimal floating label above card */}
+      <div className="nc-node-float-label">
+        <ImageIcon size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
+        <input
+          className="nc-float-title-input nodrag"
+          value={data.title || ''}
+          placeholder="图片"
+          onChange={(e) => updateNodeData(id, { title: e.target.value })}
+        />
+        {refItems.length > 0 && (
+          <span className="nc-pill" style={{ height: 19, padding: '0 6px', fontSize: 10 }}>
+            {refItems.length} 图参考
+          </span>
+        )}
+      </div>
+
+      {/* Stacked multi-version deck peeking behind active top card */}
+      {stackBehind.length > 0 && !versionsExpanded && (
+        <div className="nc-stack-backdrop" aria-hidden="true">
+          {stackBehind.map((v, i) => (
+            <div
+              key={v.id}
+              className={`nc-stack-card nc-stack-d${stackBehind.length - i}`}
+            >
+              <img src={v.url} alt="" draggable={false} />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Grounded matte artboard card (auto-sizes height snapped to 20px grid) */}
+      <div
+        className={`nc-board nc-board-media ${hasImage ? 'has-image' : ''} ${selected ? 'is-selected' : ''} ${
+          panelVisible ? 'has-analysis-panel' : ''
+        }`}
+        style={{ height: hasImage ? imageSnappedHeight : EMPTY_MEDIA_HEIGHT }}
+      >
+        <Handle
+          type="target"
+          position={Position.Left}
+          id="any-in"
+          className="nc-plus-handle"
+        />
+
+        <Handle
+          type="source"
+          position={Position.Right}
+          id="image-out"
+          className="nc-plus-handle nc-plus-handle-image"
+        />
+
+        <input
+          ref={mainFileInputRef}
+          data-role="main-upload"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleMainUpload(e)}
+        />
+
+        <input
+          ref={refFileInputRef}
+          data-role="dock-upload"
+          type="file"
+          multiple
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleUploadRefs(e)}
+        />
+
+        <div className={`nc-media-stage ${hasImage ? 'has-image' : ''}`}>
+          {hasImage && activeVersion?.url ? (
+            <img
+              ref={imgRef}
+              src={activeVersion.url}
+              alt={data.title || '图片'}
+              draggable={false}
+              onPointerDown={onPointerDown}
+              onDoubleClick={openMediaLightbox}
+              onLoad={(e) =>
+                updateSnappedHeightFromNatural(
+                  e.currentTarget.naturalWidth,
+                  e.currentTarget.naturalHeight
+                )
+              }
+            />
+          ) : (
+            <div className="nc-media-empty">
+              <div className="nc-media-empty-center">
+                <ImageIcon size={34} strokeWidth={1.3} />
+              </div>
+            </div>
+          )}
+
+          {failure && failedJob && !isBusy && (
+            <div className="nc-fail-layer">
+              <div className="nc-fail-card nc-glass nodrag" title={failure.raw} onMouseDown={(e) => e.stopPropagation()}>
+                <div className="nc-fail-head">
+                  <CircleAlert size={13} className="nc-fail-icon" />
+                  <span className="nc-fail-title">{failure.title}</span>
+                  <button
+                    type="button"
+                    className="nc-fail-close"
+                    aria-label="关闭提示"
+                    data-action="dismiss-error"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      updateNodeData(id, { dismissedErrorJobId: failedJob.id });
+                    }}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+                <div className="nc-fail-hint">{failure.hint}</div>
+                <button
+                  type="button"
+                  className="nc-hover-action-pill nc-fail-retry"
+                  data-action="retry-generate"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void runNodes([id]);
+                  }}
+                >
+                  <RotateCw size={11} /> 重试
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Busy overlay intentionally omits `nodrag` so user can drag the card anywhere while generating */}
+          {isBusy && activeJob && (
+            <div className="nc-busy-overlay nc-glass">
+              <Loader2 size={24} className="nc-spin" style={{ color: 'var(--nc-text)' }} />
+              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
+                {activeJob.status === 'awaiting_agent'
+                  ? '等待宿主对话生图...'
+                  : activeJob.status === 'running'
+                    ? '正在生成画面...'
+                    : '排队中...'}
+              </div>
+              <div className="nc-muted">
+                {activeJob.progress || `${activeJob.provider} · ${activeJob.model || '默认模型'}`}
+              </div>
+              <button
+                type="button"
+                className="nc-btn nc-btn-danger nodrag"
+                style={{ marginTop: 4 }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void cancelJob(activeJob.id);
+                }}
+              >
+                <Square size={11} /> 取消
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* Unified Liquid Glass Corner Controls when image is present */}
+        {hasImage && activeVersion && (
+          <>
+            {versions.length > 1 && (
+              <div className="nc-corner-slot nc-corner-tl nc-corner-hover-only">
+                <button
+                  type="button"
+                  className="nc-corner-pill nc-glass nodrag"
+                  data-action="expand-versions"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setVersionsExpanded(true);
+                  }}
+                >
+                  <Layers size={11} /> 查看全部版本
+                  <span className="nc-stack-count">{versions.length}</span>
+                </button>
+              </div>
+            )}
+
+            <div className="nc-corner-slot nc-corner-tr">
+              <div className="nc-corner-group nc-glass nodrag">
+                <button
+                  type="button"
+                  className="nc-hover-action-pill"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openMediaLightbox();
+                  }}
+                >
+                  <Maximize2 size={11} /> 查看原图
+                </button>
+                <button
+                  type="button"
+                  className="nc-hover-action-pill"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    mainFileInputRef.current?.click();
+                  }}
+                >
+                  <Upload size={11} /> 替换
+                </button>
+              </div>
+            </div>
+
+            <div
+              className={`nc-corner-slot nc-corner-bl ${analysisExpanded || isAnalyzing ? 'is-pinned' : ''}`}
+            >
+              <button
+                type="button"
+                className={`nc-corner-pill nc-glass nodrag ${analysisExpanded ? 'is-open' : ''}`}
+                data-action="toggle-analysis"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (!hasAnalysisResult && !isAnalyzing) {
+                    void analyzeImageNode(id);
+                  } else {
+                    toggleAnalysisExpanded(id);
+                  }
+                }}
+              >
+                {isAnalyzing ? <Loader2 size={11} className="nc-spin" /> : <ScanSearch size={11} />}
+                {isAnalyzing ? '分析中' : '画面参考'}
+                {hasAnalysisResult && (
+                  <ChevronDown size={11} className={`nc-corner-chevron ${analysisExpanded ? 'is-up' : ''}`} />
+                )}
+              </button>
+            </div>
+
+            <div className="nc-corner-slot nc-corner-br">
+              <button
+                type="button"
+                className="nc-corner-pill nc-glass nodrag"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  openChatWithNode(id);
+                }}
+              >
+                <MessageSquare size={11} /> 聊改
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      {hasImage && data.analysis && (
+        <ImageAnalysisPanel
+          nodeId={id}
+          analysis={data.analysis}
+          selected={Boolean(selected)}
+          linkedHandles={linkedHandles}
+        />
+      )}
+
+      {/* Expanded Tiled All-Versions Picker Overlay */}
+      {hasImage && versions.length > 1 && versionsExpanded && (
+        <div
+          ref={spreadRef}
+          className="nc-version-spread nc-glass nodrag nowheel"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="nc-version-spread-head">
+            <span className="nc-row" style={{ gap: 6, fontWeight: 600 }}>
+              <Layers size={13} /> 全部版本 ({versions.length})
+            </span>
+            <button
+              type="button"
+              className="nc-hover-action-pill"
+              data-action="collapse-versions"
+              onClick={() => setVersionsExpanded(false)}
+            >
+              <Minimize2 size={11} /> 收起
+            </button>
+          </div>
+
+          <div className="nc-version-spread-grid">
+            {versions.map((v, idx) => {
+              const isActive = v.id === activeVersion?.id;
+              return (
+                <div
+                  key={v.id}
+                  role="button"
+                  tabIndex={0}
+                  data-version-id={v.id}
+                  data-version-index={idx + 1}
+                  className={`nc-version-tile ${isActive ? 'is-active' : ''}`}
+                  onClick={() => {
+                    updateNodeData(id, { activeVersionId: v.id });
+                    setVersionsExpanded(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      updateNodeData(id, { activeVersionId: v.id });
+                      setVersionsExpanded(false);
+                    }
+                  }}
+                >
+                  <img src={v.url} alt={`版本 ${idx + 1}`} draggable={false} />
+                  <span className="nc-version-tile-badge nc-glass">
+                    {isActive && <Check size={10} />} v{idx + 1}
+                  </span>
+                  <button
+                    type="button"
+                    className="nc-version-tile-zoom nc-glass"
+                    data-tip="查看原图"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openLightbox({
+                        nodeId: id,
+                        title: data.title || '图片',
+                        versions,
+                        activeVersionId: v.id,
+                        singleUrl: v.url,
+                      });
+                    }}
+                  >
+                    <Maximize2 size={11} />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Unified Contextual Liquid Glass Dock underneath when selected (zero extra top strip!) */}
+      {selected && !versionsExpanded && (
+        <div
+          ref={dockRef}
+          className="nc-node-dock-wrap nodrag nowheel"
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          <div className="nc-prompt-dock nc-glass">
+            {(refItems.length > 0 || promptInputs.length > 0 || !hasImage) && (
+              <div className="nc-ref-filmstrip">
+                {refItems.map((ref) => {
+                  const chipKey = `img:${ref.nodeId}:${ref.assetId}`;
+                  return (
+                    <div
+                      key={`${ref.nodeId}-${ref.assetId}-${ref.index}`}
+                      className={`nc-ref-chip ${activeChip === chipKey ? 'is-active' : ''}`}
+                      title={ref.title}
+                      onClick={() => {
+                        setActiveChip(chipKey);
+                        insertImageRef(ref.index);
+                      }}
+                    >
+                      {ref.url ? (
+                        <img src={ref.url} alt={`图${ref.index}`} />
+                      ) : (
+                        <span className="nc-ref-chip-icon">
+                          <ImageIcon size={12} />
+                        </span>
+                      )}
+                      <span className="nc-ref-chip-label">@图{ref.index}</span>
+                      <button
+                        type="button"
+                        className="nc-ref-chip-remove"
+                        aria-label="移除这张参考图"
+                        data-action="remove-input"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (activeChip === chipKey) setActiveChip(null);
+                          removeImageInput(ref);
+                        }}
+                      >
+                        <X size={9} strokeWidth={2.4} />
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {promptInputs.map((p) => {
+                  const chipKey = `txt:${p.edgeId}`;
+                  return (
+                    <div
+                      key={p.edgeId}
+                      className={`nc-ref-chip ${activeChip === chipKey ? 'is-active' : ''}`}
+                      title={p.text || p.label}
+                      onClick={() => setActiveChip(activeChip === chipKey ? null : chipKey)}
+                    >
+                      <span className="nc-ref-chip-icon">
+                        <Type size={12} />
+                      </span>
+                      <span className="nc-ref-chip-label">{p.label}</span>
+                      <button
+                        type="button"
+                        className="nc-ref-chip-remove"
+                        aria-label="移除这条提示词"
+                        data-action="remove-input"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (activeChip === chipKey) setActiveChip(null);
+                          removeEdges([p.edgeId]);
+                        }}
+                      >
+                        <X size={9} strokeWidth={2.4} />
+                      </button>
+                    </div>
+                  );
+                })}
+
+                {!hasImage && (
+                  <button
+                    type="button"
+                    className="nc-btn"
+                    style={{ height: 26, fontSize: 11, padding: '0 9px', marginLeft: 'auto' }}
+                    onClick={() => openChatWithNode(id)}
+                  >
+                    <MessageSquare size={11} /> 聊改
+                  </button>
+                )}
+              </div>
+            )}
+
+            {(() => {
+              const active = promptInputs.find((p) => `txt:${p.edgeId}` === activeChip);
+              if (!active?.text) return null;
+              return <div className="nc-ref-chip-preview nowheel">{active.text}</div>;
+            })()}
+
+            <textarea
+              ref={promptInputRef}
+              className="nc-dock-textarea nodrag nowheel"
+              value={extraPromptText}
+              placeholder={
+                refItems.length > 0
+                  ? '描述画面细节，点击上方 @图1 @图2 插入参考...'
+                  : '描述想生成的画面（⌘/Ctrl+Enter 生成）...'
+              }
+              onChange={(e) => updateNodeData(id, { extraPrompt: e.target.value })}
+              onKeyDown={handleTextareaKeyDown}
+            />
+
+            {/* Single compact bottom toolbar: Merged CLI->Model picker + 4 preset icons + Ratio + Generate CTA */}
+            <div className="nc-dock-toolbar">
+              <div className="nc-dock-tools-left">
+                {/* Merged CLI + Model Selector Icon Button */}
+                <button
+                  type="button"
+                  className={`nc-dock-model-btn nc-tip ${
+                    dockPanel?.type === 'cli' || dockPanel?.type === 'model' ? 'is-open' : ''
+                  } ${data.model || currentProvider ? 'is-chosen' : ''}`}
+                  data-tip={`${cliShortName(currentProviderId)} · ${activeModelLabel}`}
+                  onClick={() =>
+                    setDockPanel((prev) =>
+                      prev?.type === 'cli' || prev?.type === 'model' ? null : { type: 'cli' }
+                    )
+                  }
+                >
+                  <Cpu size={13} style={{ flexShrink: 0 }} />
+                  <span className="nc-dock-model-label">{activeModelLabel}</span>
+                </button>
+
+                <div className="nc-divider" style={{ height: 14, margin: '0 1px' }} />
+
+                {/* 4 Icon-Only Preset Controls (Clear Chosen vs Unselected State) */}
+                {PRESET_CATEGORIES.map((cat) => {
+                  const Icon = cat.icon;
+                  const isOpen = dockPanel?.type === 'preset' && dockPanel.catId === cat.id;
+                  const isChosen = cat.tags.some((t) => extraPromptText.includes(t));
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      className={`nc-dock-icon-btn nc-tip ${isChosen ? 'is-chosen' : ''} ${
+                        isOpen ? 'is-open' : ''
+                      }`}
+                      data-tip={isChosen ? `${cat.label} (已选用)` : cat.label}
+                      onClick={() =>
+                        setDockPanel((prev) =>
+                          prev?.type === 'preset' && prev.catId === cat.id
+                            ? null
+                            : { type: 'preset', catId: cat.id }
+                        )
+                      }
+                    >
+                      <Icon size={13} />
+                    </button>
+                  );
+                })}
+
+                {/* Aspect Ratio Icon Trigger */}
+                <button
+                  type="button"
+                  className={`nc-dock-ratio-btn nc-tip ${activeRatio !== 'auto' ? 'is-chosen' : ''} ${
+                    dockPanel?.type === 'ratio' ? 'is-open' : ''
+                  }`}
+                  data-tip={activeRatio === 'auto' ? '画面比例' : `比例: ${activeRatio}`}
+                  onClick={() =>
+                    setDockPanel((prev) => (prev?.type === 'ratio' ? null : { type: 'ratio' }))
+                  }
+                >
+                  <RectangleHorizontal size={13} />
+                  {activeRatio !== 'auto' && <span>{activeRatio}</span>}
+                </button>
+
+                {/* Generation Image Count Trigger (1 / 2 / 3 / 4 张) */}
+                <button
+                  type="button"
+                  className={`nc-dock-ratio-btn nc-tip ${activeCount > 1 ? 'is-chosen' : ''} ${
+                    dockPanel?.type === 'count' ? 'is-open' : ''
+                  }`}
+                  data-tip={`生成数量: ${activeCount} 张`}
+                  onClick={() =>
+                    setDockPanel((prev) => (prev?.type === 'count' ? null : { type: 'count' }))
+                  }
+                >
+                  <Images size={13} />
+                  {activeCount > 1 && <span>{activeCount}张</span>}
+                </button>
+
+                {/* Upload & Auto-Connect Reference Image to Canvas */}
+                <button
+                  type="button"
+                  className="nc-dock-icon-btn nc-tip"
+                  data-action="dock-upload"
+                  data-tip="上传图片"
+                  onClick={() => refFileInputRef.current?.click()}
+                >
+                  <ImagePlus size={13} />
+                </button>
+              </div>
+
+              {isBusy && activeJob ? (
+                <button
+                  type="button"
+                  className="nc-btn nc-btn-danger nodrag"
+                  onClick={() => void cancelJob(activeJob.id)}
+                >
+                  <Square size={11} /> 取消
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="nc-btn nc-btn-cta nodrag"
+                  onClick={() => void runNodes([id])}
+                >
+                  <Zap size={12} /> 生成
+                </button>
+              )}
+
+              {/* Step 1 Popover: Choose CLI Runtime */}
+              {dockPanel?.type === 'cli' && (
+                <div className="nc-dock-popover nc-glass">
+                  <div className="nc-dock-popover-head">
+                    <span>第 1 步 · 选择生图 CLI / 通道</span>
+                    <button
+                      type="button"
+                      className="nc-tool-btn"
+                      style={{ width: 22, height: 22 }}
+                      onClick={() => setDockPanel(null)}
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+
+                  <div className="nc-dock-popover-list">
+                    {visibleProviders.map((p) => {
+                      const isCurrentCli = p.id === currentProviderId;
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={!p.available}
+                          className={`nc-at-option ${isCurrentCli ? 'is-attached' : ''}`}
+                          onClick={() => {
+                            if (p.mode === 'chat') {
+                              updateNodeData(id, {
+                                provider: p.id,
+                                model: p.models[0]?.id || 'builtin',
+                              });
+                              setDockPanel(null);
+                            } else {
+                              setDockPanel({ type: 'model', cliId: p.id });
+                            }
+                          }}
+                        >
+                          <span className="nc-row" style={{ gap: 7 }}>
+                            <span
+                              className="nc-dot"
+                              style={{
+                                background: p.available ? 'var(--nc-ok)' : 'var(--nc-danger)',
+                              }}
+                            />
+                            <span>{p.name}</span>
+                            <span className="nc-muted">({p.models.length})</span>
+                          </span>
+                          {p.mode === 'chat' ? (
+                            isCurrentCli ? <Check size={12} /> : null
+                          ) : (
+                            <ChevronRight size={13} style={{ opacity: 0.7 }} />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Step 2 Popover: Choose Model for Selected CLI */}
+              {dockPanel?.type === 'model' && modelPopoverProvider && (
+                <div className="nc-dock-popover nc-glass">
+                  <div className="nc-dock-popover-head">
+                    <button
+                      type="button"
+                      className="nc-hover-action-pill"
+                      style={{ height: 22, padding: '0 6px' }}
+                      onClick={() => setDockPanel({ type: 'cli' })}
+                    >
+                      <ArrowLeft size={11} /> 返回重选 CLI
+                    </button>
+                    <span>
+                      第 2 步 · {cliShortName(modelPopoverProvider.id)} 模型 (
+                      {modelPopoverProvider.models.length})
+                    </span>
+                  </div>
+
+                  <div className="nc-dock-popover-list">
+                    {modelPopoverProvider.models.map((m) => {
+                      const isCurrentModel =
+                        currentProviderId === modelPopoverProvider.id && data.model === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          className={`nc-at-option ${isCurrentModel ? 'is-attached' : ''}`}
+                          onClick={() => {
+                            updateNodeData(id, {
+                              provider: modelPopoverProvider.id,
+                              model: m.id,
+                            });
+                            setDockPanel(null);
+                          }}
+                        >
+                          <span
+                            style={{
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {m.label}
+                          </span>
+                          {isCurrentModel && <Check size={12} style={{ flexShrink: 0 }} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Preset Tags Popover */}
+              {dockPanel?.type === 'preset' && activePresetCategory && (
+                <div className="nc-dock-popover nc-glass">
+                  <div className="nc-dock-popover-head">
+                    <span>{activePresetCategory.label}预设（可多选切换）</span>
+                    {activePresetCategory.tags.some((t) => extraPromptText.includes(t)) && (
+                      <button
+                        type="button"
+                        className="nc-hover-action-pill"
+                        style={{ height: 22 }}
+                        onClick={() => clearCategoryTags(activePresetCategory.tags)}
+                      >
+                        清空
+                      </button>
+                    )}
+                  </div>
+                  <div className="nc-dock-pills">
+                    {activePresetCategory.tags.map((tag) => {
+                      const isTagActive = extraPromptText.includes(tag);
+                      return (
+                        <button
+                          key={tag}
+                          type="button"
+                          className={`nc-dock-pill ${isTagActive ? 'active' : ''}`}
+                          onClick={() => togglePresetTag(tag)}
+                        >
+                          {tag}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Aspect Ratio Popover */}
+              {dockPanel?.type === 'ratio' && (
+                <div className="nc-dock-popover nc-glass">
+                  <div className="nc-dock-popover-head">
+                    <span>画面比例</span>
+                  </div>
+                  <div className="nc-dock-pills">
+                    {ASPECT_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`nc-dock-pill ${activeRatio === opt.value ? 'active' : ''}`}
+                        onClick={() => {
+                          updateNodeData(id, { aspectRatio: opt.value });
+                          setDockPanel(null);
+                        }}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Image Count Popover (1 / 2 / 3 / 4 张) */}
+              {dockPanel?.type === 'count' && (
+                <div className="nc-dock-popover nc-glass">
+                  <div className="nc-dock-popover-head">
+                    <span>生成数量</span>
+                  </div>
+                  <div className="nc-dock-pills">
+                    {COUNT_OPTIONS.map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`nc-dock-pill ${activeCount === n ? 'active' : ''}`}
+                        onClick={() => {
+                          updateNodeData(id, { count: n });
+                          setDockPanel(null);
+                        }}
+                      >
+                        {n} 张
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

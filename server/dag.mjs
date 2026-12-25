@@ -1,0 +1,580 @@
+/**
+ * Pure DAG validation, topological batching, input resolution, and layered auto-layout
+ * for NodeCanvas workflows.
+ */
+
+export const PROMPT_ROLES = new Set(['main', 'style', 'composition', 'detail', 'negative']);
+export const IMAGE_ROLES = new Set(['reference', 'subject', 'style', 'composition', 'base']);
+
+const PROMPT_ROLE_PREFIX = {
+  main: '',
+  style: '[风格]',
+  composition: '[构图]',
+  detail: '[细节]',
+};
+
+/**
+ * Determine expected handle channel ('prompt' | 'image') from handle id or node type.
+ */
+export function getHandleChannel(handleId, direction, nodeType) {
+  if (typeof handleId === 'string') {
+    if (handleId === 'any-in') return 'any';
+    if (handleId.startsWith('prompt')) return 'prompt';
+    if (handleId.startsWith('image')) return 'image';
+  }
+  if (direction === 'source') {
+    if (nodeType === 'prompt' || nodeType === 'concat') return 'prompt';
+    if (nodeType === 'image' || nodeType === 'generate') return 'image';
+  }
+  if (direction === 'target') {
+    if (nodeType === 'concat' || nodeType === 'prompt') return 'prompt';
+    if (nodeType === 'generate') return 'any';
+  }
+  return null;
+}
+
+/** Image nodes expose analysis dimensions through `prompt-out-<key>` / `prompt-out-all` source handles. */
+export const ANALYSIS_HANDLE_PREFIX = 'prompt-out-';
+export const ANALYSIS_ALL_KEY = 'all';
+
+export const ANALYSIS_TAGS = {
+  pose: '动作参考',
+  style: '画风参考',
+  linework: '线条参考',
+  composition: '构图参考',
+  lighting: '光影参考',
+  color: '色彩参考',
+};
+
+export function isAnalysisHandle(handle) {
+  return typeof handle === 'string' && handle.startsWith(ANALYSIS_HANDLE_PREFIX);
+}
+
+function tagDimension(d) {
+  const text = String(d?.prompt || '').trim();
+  if (!text) return '';
+  const tag = ANALYSIS_TAGS[d.key] || `${d.label || d.key}参考`;
+  return `[${tag}] ${text}`;
+}
+
+/**
+ * Text emitted by an image node's analysis handle, tagged as an auxiliary reference:
+ * `prompt-out-<key>` → that single dimension; `prompt-out-all` → every dimension, one per line.
+ */
+export function getAnalysisOutputText(node, sourceHandle) {
+  const dims = Array.isArray(node?.data?.analysis?.dimensions) ? node.data.analysis.dimensions : [];
+  if (!isAnalysisHandle(sourceHandle)) return '';
+  const key = sourceHandle.slice(ANALYSIS_HANDLE_PREFIX.length);
+  if (key === ANALYSIS_ALL_KEY) {
+    return dims.map(tagDimension).filter(Boolean).join('\n');
+  }
+  return tagDimension(dims.find((d) => d.key === key));
+}
+
+const PROMPT_SOURCE_TYPES = new Set(['prompt', 'concat']);
+
+function isPromptSourceEdge(edge, srcType) {
+  return PROMPT_SOURCE_TYPES.has(srcType) || isAnalysisHandle(edge.sourceHandle);
+}
+
+/**
+ * Check if `targetId` can reach `sourceId` along existing directed edges.
+ */
+export function wouldCreateCycle(edges, sourceId, targetId) {
+  if (sourceId === targetId) return true;
+  const adj = new Map();
+  for (const edge of edges) {
+    if (!adj.has(edge.source)) adj.set(edge.source, []);
+    adj.get(edge.source).push(edge.target);
+  }
+  const visited = new Set();
+  const stack = [targetId];
+  while (stack.length > 0) {
+    const curr = stack.pop();
+    if (curr === sourceId) return true;
+    if (visited.has(curr)) continue;
+    visited.add(curr);
+    const nexts = adj.get(curr) || [];
+    for (const next of nexts) {
+      if (!visited.has(next)) stack.push(next);
+    }
+  }
+  return false;
+}
+
+/**
+ * Validate whether a new connection edge is structurally & semantically legal.
+ * Returns { valid: boolean, reason?: string }.
+ */
+export function validateEdge(nodes, edges, candidate) {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const src = nodeMap.get(candidate.source);
+  const tgt = nodeMap.get(candidate.target);
+
+  if (!src || !tgt) {
+    return { valid: false, reason: '源节点或目标节点不存在' };
+  }
+  if (src.id === tgt.id) {
+    return { valid: false, reason: '不能将节点连接到自身' };
+  }
+
+  const srcChannel = getHandleChannel(candidate.sourceHandle, 'source', src.type);
+  const tgtChannel = getHandleChannel(candidate.targetHandle, 'target', tgt.type);
+
+  if (!srcChannel || !tgtChannel) {
+    return { valid: false, reason: '无法识别连接端口类型' };
+  }
+  if (tgtChannel !== 'any' && srcChannel !== tgtChannel) {
+    return {
+      valid: false,
+      reason: `端口类型不匹配：${srcChannel === 'prompt' ? '提示词' : '图片'}输出不能连接到${tgtChannel === 'prompt' ? '提示词' : '图片'}输入`,
+    };
+  }
+
+  const duplicate = edges.some(
+    (e) =>
+      e.source === candidate.source &&
+      e.target === candidate.target &&
+      (e.sourceHandle || '') === (candidate.sourceHandle || '') &&
+      (e.targetHandle || '') === (candidate.targetHandle || '')
+  );
+  if (duplicate) {
+    return { valid: false, reason: '这两个端口已经连接' };
+  }
+
+  if (wouldCreateCycle(edges, candidate.source, candidate.target)) {
+    return { valid: false, reason: '不能形成循环连线' };
+  }
+
+  return { valid: true };
+}
+
+function compareNodesByPosition(a, b) {
+  const ay = a?.position?.y ?? 0;
+  const by = b?.position?.y ?? 0;
+  if (Math.abs(ay - by) > 12) return ay - by;
+  const ax = a?.position?.x ?? 0;
+  const bx = b?.position?.x ?? 0;
+  if (ax !== bx) return ax - bx;
+  return String(a?.id || '').localeCompare(String(b?.id || ''));
+}
+
+function sortIncomingPromptNodes(targetNode, items) {
+  const slotOrder =
+    targetNode?.type === 'concat' && Array.isArray(targetNode.data?.slotOrder)
+      ? targetNode.data.slotOrder
+      : [];
+  if (slotOrder.length === 0) {
+    return items.sort((a, b) => compareNodesByPosition(a.sourceNode, b.sourceNode));
+  }
+  const orderMap = new Map(slotOrder.map((id, idx) => [id, idx]));
+  return items.sort((a, b) => {
+    const ai = orderMap.get(a.sourceNode.id);
+    const bi = orderMap.get(b.sourceNode.id);
+    if (ai !== undefined && bi !== undefined) return ai - bi;
+    if (ai !== undefined) return -1;
+    if (bi !== undefined) return 1;
+    return compareNodesByPosition(a.sourceNode, b.sourceNode);
+  });
+}
+
+/**
+ * Resolve all upstream prompt / concat chains into positive parts and negative parts.
+ */
+export function resolvePromptChain(nodes, edges, targetNodeId, targetHandle = 'prompt-in') {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const positiveParts = [];
+  const negativeParts = [];
+  const visitedTextKeys = new Set();
+
+  function walkPromptInput(nodeId, handleFilter, recursionGuard) {
+    const incomingRaw = edges
+      .filter((e) => {
+        if (e.target !== nodeId) return false;
+        const srcType = nodeMap.get(e.source)?.type;
+        if (!isPromptSourceEdge(e, srcType)) return false;
+        if (!handleFilter) {
+          return getHandleChannel(e.targetHandle, 'target', nodeMap.get(nodeId)?.type) !== 'image';
+        }
+        return (
+          e.targetHandle === handleFilter ||
+          e.targetHandle === 'any-in' ||
+          (!e.targetHandle && getHandleChannel(e.sourceHandle, 'source', srcType) === 'prompt')
+        );
+      })
+      .map((e) => ({ edge: e, sourceNode: nodeMap.get(e.source) }))
+      .filter((item) => Boolean(item.sourceNode));
+    const incoming = sortIncomingPromptNodes(nodeMap.get(nodeId), incomingRaw);
+
+    const localPositives = [];
+
+    for (const { edge, sourceNode } of incoming) {
+      if (recursionGuard.has(sourceNode.id)) continue;
+      const nextGuard = new Set(recursionGuard);
+      nextGuard.add(sourceNode.id);
+
+      if (isAnalysisHandle(edge.sourceHandle)) {
+        const text = getAnalysisOutputText(sourceNode, edge.sourceHandle);
+        const key = `pos:${text}`;
+        if (text && !visitedTextKeys.has(key)) {
+          visitedTextKeys.add(key);
+          localPositives.push(text);
+        }
+      } else if (sourceNode.type === 'prompt') {
+        // Prompt nodes can themselves chain from upstream prompt/concat nodes
+        const upstreamParts = walkPromptInput(sourceNode.id, 'prompt-in', nextGuard);
+        for (const p of upstreamParts) {
+          localPositives.push(p);
+        }
+
+        const rawText = String(sourceNode.data?.text || '').trim();
+        if (rawText) {
+          const role = sourceNode.data?.role || 'main';
+          if (role === 'negative') {
+            const key = `neg:${rawText}`;
+            if (!visitedTextKeys.has(key)) {
+              visitedTextKeys.add(key);
+              negativeParts.push(rawText);
+            }
+          } else {
+            const prefix = PROMPT_ROLE_PREFIX[role] || '';
+            const formatted = prefix ? `${prefix} ${rawText}` : rawText;
+            const key = `pos:${formatted}`;
+            if (!visitedTextKeys.has(key)) {
+              visitedTextKeys.add(key);
+              localPositives.push(formatted);
+            }
+          }
+        }
+      } else if (sourceNode.type === 'concat') {
+        const subParts = walkPromptInput(sourceNode.id, 'prompt-in', nextGuard);
+        const extraText = String(sourceNode.data?.extraText || '').trim();
+        if (extraText) {
+          const key = `pos:${extraText}`;
+          if (!visitedTextKeys.has(key)) {
+            visitedTextKeys.add(key);
+            subParts.push(extraText);
+          }
+        }
+        if (subParts.length > 0) {
+          const sep = sourceNode.data?.separator === 'newline' ? '\n' : sourceNode.data?.separator || ', ';
+          const joined = subParts.join(sep);
+          localPositives.push(joined);
+        }
+      }
+    }
+
+    return localPositives;
+  }
+
+  const collected = walkPromptInput(targetNodeId, targetHandle, new Set([targetNodeId]));
+  positiveParts.push(...collected);
+
+  return {
+    positiveParts,
+    negativeParts,
+    mergedPositive: positiveParts.join('\n'),
+    mergedNegative: negativeParts.join(', '),
+  };
+}
+
+/**
+ * Resolve all upstream inputs for a Generate node before execution.
+ */
+export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolver) {
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const genNode = nodeMap.get(generateNodeId);
+  if (!genNode || genNode.type !== 'generate') {
+    throw new Error(`目标节点不存在或不是生图节点: ${generateNodeId}`);
+  }
+
+  const promptResult = resolvePromptChain(nodes, edges, generateNodeId, 'prompt-in');
+  const extraPrompt = String(genNode.data?.extraPrompt || '').trim();
+  const positiveSections = [...promptResult.positiveParts];
+  if (extraPrompt) {
+    positiveSections.push(extraPrompt);
+  }
+  const mergedPrompt = positiveSections.join('\n').trim();
+  const negativePrompt = promptResult.mergedNegative.trim();
+
+  // Resolve image inputs (inlineRefs + ImageNode + upstream GenerateNode active output)
+  const incomingImages = edges
+    .filter((e) => {
+      if (e.target !== generateNodeId) return false;
+      const srcType = nodeMap.get(e.source)?.type;
+      if (srcType !== 'image' && srcType !== 'generate') return false;
+      // Analysis dimension edges carry text, not the source image
+      if (String(e.sourceHandle || '').startsWith('prompt')) return false;
+      return (
+        e.targetHandle === 'image-in' ||
+        e.targetHandle === 'any-in' ||
+        (!e.targetHandle && getHandleChannel(e.sourceHandle, 'source', srcType) === 'image')
+      );
+    })
+    .map((e) => ({ edge: e, sourceNode: nodeMap.get(e.source) }))
+    .filter((item) => Boolean(item.sourceNode))
+    .sort((a, b) => compareNodesByPosition(a.sourceNode, b.sourceNode));
+
+  const referenceImages = [];
+  const missingImageNodes = [];
+  const seenAssets = new Set();
+
+  // 1. Upstream wired image / generate nodes
+  for (const { sourceNode } of incomingImages) {
+    let assetId = null;
+    let role = 'reference';
+    const title = sourceNode.data?.title || sourceNode.id;
+
+    if (sourceNode.type === 'image') {
+      assetId = sourceNode.data?.assetId || null;
+      role = sourceNode.data?.role || 'reference';
+    } else if (sourceNode.type === 'generate') {
+      const versions = Array.isArray(sourceNode.data?.versions) ? sourceNode.data.versions : [];
+      const activeId = sourceNode.data?.activeVersionId;
+      const activeVersion = versions.find((v) => v.id === activeId) || versions[versions.length - 1];
+      const fallbackInline = Array.isArray(sourceNode.data?.inlineRefs) ? sourceNode.data.inlineRefs[0] : null;
+      assetId = activeVersion?.assetId || fallbackInline?.assetId || null;
+      role = sourceNode.data?.role || 'upstream-output';
+    }
+
+    if (!assetId) {
+      missingImageNodes.push({ nodeId: sourceNode.id, title });
+      continue;
+    }
+    if (seenAssets.has(assetId)) continue;
+    seenAssets.add(assetId);
+
+    const resolved = typeof assetResolver === 'function' ? assetResolver(assetId) : null;
+    referenceImages.push({
+      index: referenceImages.length + 1,
+      nodeId: sourceNode.id,
+      title,
+      role,
+      assetId,
+      filePath: resolved?.filePath || null,
+      url: resolved?.url || null,
+      mimeType: resolved?.mimeType || null,
+    });
+  }
+
+  // 2. Inline reference images uploaded directly inside this GenerateNode
+  const inlineRefs = Array.isArray(genNode.data?.inlineRefs) ? genNode.data.inlineRefs : [];
+  for (const inlineRef of inlineRefs) {
+    if (!inlineRef?.assetId || seenAssets.has(inlineRef.assetId)) continue;
+    seenAssets.add(inlineRef.assetId);
+    const resolved = typeof assetResolver === 'function' ? assetResolver(inlineRef.assetId) : null;
+    referenceImages.push({
+      index: referenceImages.length + 1,
+      nodeId: genNode.id,
+      title: inlineRef.filename || `参考图 ${referenceImages.length + 1}`,
+      role: inlineRef.role || 'reference',
+      assetId: inlineRef.assetId,
+      filePath: resolved?.filePath || null,
+      url: resolved?.url || inlineRef.url || null,
+      mimeType: resolved?.mimeType || null,
+    });
+  }
+
+  // 3. In-place img2img fallback: if no external/inline ref was attached and the card holds an uploaded image
+  if (referenceImages.length === 0) {
+    const ownVersions = Array.isArray(genNode.data?.versions) ? genNode.data.versions : [];
+    const ownActive =
+      ownVersions.find((v) => v.id === genNode.data?.activeVersionId) || ownVersions[ownVersions.length - 1];
+    if (ownActive?.provider === 'upload' && ownActive.assetId && !seenAssets.has(ownActive.assetId)) {
+      seenAssets.add(ownActive.assetId);
+      const resolved = typeof assetResolver === 'function' ? assetResolver(ownActive.assetId) : null;
+      referenceImages.push({
+        index: 1,
+        nodeId: genNode.id,
+        title: genNode.data?.title || '原图',
+        role: genNode.data?.role || 'reference',
+        assetId: ownActive.assetId,
+        filePath: resolved?.filePath || null,
+        url: resolved?.url || ownActive.url || null,
+        mimeType: resolved?.mimeType || null,
+      });
+    }
+  }
+
+  return {
+    nodeId: genNode.id,
+    title: genNode.data?.title || '生图节点',
+    mergedPrompt,
+    negativePrompt,
+    referenceImages,
+    missingImageNodes,
+    aspectRatio: genNode.data?.aspectRatio || 'auto',
+    count: Math.min(4, Math.max(1, Math.round(Number(genNode.data?.count) || 1))),
+    provider: genNode.data?.provider || 'antigravity-chat',
+    model: genNode.data?.model || '',
+  };
+}
+
+/**
+ * Group target `generate` nodes into sequential execution levels based on DAG dependencies.
+ * Nodes in the same level have no dependencies on each other and can run concurrently.
+ */
+export function topoSortGenerateNodes(nodes, edges, targetNodeIds) {
+  const targetSet = new Set(targetNodeIds);
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+
+  // Build adjacency list over entire graph to detect transitive dependencies between target generate nodes
+  const forwardAdj = new Map();
+  for (const edge of edges) {
+    if (!forwardAdj.has(edge.source)) forwardAdj.set(edge.source, []);
+    forwardAdj.get(edge.source).push(edge.target);
+  }
+
+  const depsOfTarget = new Map();
+  const inDegree = new Map();
+  for (const id of targetSet) {
+    if (nodeMap.get(id)?.type !== 'generate') continue;
+    depsOfTarget.set(id, new Set());
+    inDegree.set(id, 0);
+  }
+
+  // For each target generate node u, find all downstream target generate nodes v reachable from u
+  for (const u of depsOfTarget.keys()) {
+    const visited = new Set();
+    const stack = [...(forwardAdj.get(u) || [])];
+    while (stack.length > 0) {
+      const curr = stack.pop();
+      if (visited.has(curr)) continue;
+      visited.add(curr);
+      if (curr !== u && depsOfTarget.has(curr)) {
+        if (!depsOfTarget.get(u).has(curr)) {
+          depsOfTarget.get(u).add(curr);
+          inDegree.set(curr, (inDegree.get(curr) || 0) + 1);
+        }
+      }
+      for (const next of forwardAdj.get(curr) || []) {
+        if (!visited.has(next)) stack.push(next);
+      }
+    }
+  }
+
+  const levels = [];
+  let ready = [...inDegree.entries()]
+    .filter(([, deg]) => deg === 0)
+    .map(([id]) => id)
+    .sort((a, b) => compareNodesByPosition(nodeMap.get(a), nodeMap.get(b)));
+
+  const processed = new Set();
+  while (ready.length > 0) {
+    levels.push(ready);
+    const nextReady = [];
+    for (const u of ready) {
+      processed.add(u);
+      for (const v of depsOfTarget.get(u) || []) {
+        const nextDeg = (inDegree.get(v) || 0) - 1;
+        inDegree.set(v, nextDeg);
+        if (nextDeg === 0) nextReady.push(v);
+      }
+    }
+    ready = nextReady.sort((a, b) => compareNodesByPosition(nodeMap.get(a), nodeMap.get(b)));
+  }
+
+  return levels;
+}
+
+const NODE_ESTIMATED_HEIGHT = {
+  prompt: 180,
+  image: 240,
+  concat: 180,
+  generate: 360,
+};
+
+/**
+ * Compute non-overlapping layered left-to-right node positions by longest path DAG depth.
+ */
+export function autoLayoutNodes(nodes, edges) {
+  if (!Array.isArray(nodes) || nodes.length === 0) return [];
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const incoming = new Map(nodes.map((n) => [n.id, []]));
+  const outgoing = new Map(nodes.map((n) => [n.id, []]));
+
+  for (const edge of edges) {
+    if (nodeMap.has(edge.source) && nodeMap.has(edge.target)) {
+      incoming.get(edge.target).push(edge.source);
+      outgoing.get(edge.source).push(edge.target);
+    }
+  }
+
+  // Compute longest path depth from roots
+  const depth = new Map();
+  const inDeg = new Map(nodes.map((n) => [n.id, incoming.get(n.id).length]));
+  const queue = nodes
+    .filter((n) => inDeg.get(n.id) === 0)
+    .sort(compareNodesByPosition)
+    .map((n) => n.id);
+
+  for (const id of queue) depth.set(id, 0);
+
+  let idx = 0;
+  while (idx < queue.length) {
+    const u = queue[idx++];
+    const uDepth = depth.get(u) ?? 0;
+    for (const v of outgoing.get(u) || []) {
+      depth.set(v, Math.max(depth.get(v) ?? 0, uDepth + 1));
+      const nextDeg = (inDeg.get(v) || 0) - 1;
+      inDeg.set(v, nextDeg);
+      if (nextDeg === 0) queue.push(v);
+    }
+  }
+
+  // Fallback for any disconnected/unvisited nodes
+  for (const n of nodes) {
+    if (!depth.has(n.id)) depth.set(n.id, 0);
+  }
+
+  // Group into columns
+  const columns = new Map();
+  for (const n of nodes) {
+    const col = depth.get(n.id) ?? 0;
+    if (!columns.has(col)) columns.set(col, []);
+    columns.get(col).push(n);
+  }
+
+  const colKeys = [...columns.keys()].sort((a, b) => a - b);
+  const newPositions = new Map();
+  const X_START = 80;
+  const X_GAP = 440;
+  const Y_START = 80;
+  const Y_GAP = 40;
+
+  for (const col of colKeys) {
+    const colNodes = columns.get(col);
+    // Order nodes in column by average upstream Y (barycenter) then original Y
+    colNodes.sort((a, b) => {
+      const aParents = incoming.get(a.id) || [];
+      const bParents = incoming.get(b.id) || [];
+      const aAvg =
+        aParents.length > 0
+          ? aParents.reduce((sum, pid) => sum + (newPositions.get(pid)?.y ?? nodeMap.get(pid)?.position?.y ?? 0), 0) /
+            aParents.length
+          : a.position?.y ?? 0;
+      const bAvg =
+        bParents.length > 0
+          ? bParents.reduce((sum, pid) => sum + (newPositions.get(pid)?.y ?? nodeMap.get(pid)?.position?.y ?? 0), 0) /
+            bParents.length
+          : b.position?.y ?? 0;
+      if (Math.abs(aAvg - bAvg) > 10) return aAvg - bAvg;
+      return compareNodesByPosition(a, b);
+    });
+
+    let cursorY = Y_START;
+    for (const node of colNodes) {
+      newPositions.set(node.id, {
+        x: X_START + col * X_GAP,
+        y: cursorY,
+      });
+      const estH = NODE_ESTIMATED_HEIGHT[node.type] || 220;
+      cursorY += estH + Y_GAP;
+    }
+  }
+
+  return nodes.map((n) => ({
+    ...n,
+    position: newPositions.get(n.id) || n.position,
+  }));
+}
