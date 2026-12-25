@@ -252,42 +252,45 @@ export async function probeAgyVersion(bin = findAgyBinary()) {
 }
 
 export function buildAgyInstruction({ prompt, negativePrompt, aspectRatio, referenceImages }) {
-  const lines = [
-    'Use your built-in `image-generator` subagent to generate exactly ONE image matching the specification below.',
-    'Do not ask clarifying questions. On your very first step, immediately invoke `image-generator` with a concise, vivid brief — do NOT read files yourself first.',
-    'Immediately after `invoke_subagent` returns, reply with ONE short line ("Waiting for image-generator.") and stop calling tools — NEVER emit an empty response.',
-    'Do NOT run shell commands to copy, move, or verify the generated file.',
-    '',
-    `Prompt:\n${prompt || 'Create a high-quality visual artwork.'}`,
-  ];
-  const auxRule = auxReferenceRule(prompt, referenceImages);
-  if (auxRule) lines.push('', auxRule);
-  if (negativePrompt) {
-    lines.push('', `Negative constraints (avoid): ${negativePrompt}`);
-  }
-  if (aspectRatio && aspectRatio !== 'auto') {
-    lines.push('', `Aspect ratio: ${aspectRatio}`);
-  }
-  if (Array.isArray(referenceImages) && referenceImages.length > 0) {
-    lines.push(
-      '',
-      'Numbered reference images (user prompt may cite @图1/@图2 or Image 1/Image 2 — follow each role carefully):'
+  const refs = (Array.isArray(referenceImages) ? referenceImages : []).filter((r) => r?.filePath);
+  const imagePaths = refs.map((r) => r.filePath);
+
+  const innerPromptLines = [prompt || 'Create a high-quality visual artwork.'];
+  const auxRule = auxReferenceRule(prompt, refs);
+  if (auxRule) innerPromptLines.push(auxRule);
+  if (negativePrompt) innerPromptLines.push(`Avoid: ${negativePrompt}`);
+  if (refs.length > 0) {
+    innerPromptLines.push(
+      'Reference image mapping (in exact ImagePaths order): ' +
+        refs
+          .map((r, i) => `Image ${r.index || i + 1} [图${r.index || i + 1}, ${r.role || 'reference'}]${r.title ? ` ${r.title}` : ''}`)
+          .join('; ')
     );
-    referenceImages.forEach((ref, i) => {
-      if (ref.filePath) {
-        const idx = ref.index || i + 1;
-        lines.push(`- 图${idx} / Image ${idx} [${ref.role || 'reference'}] ${ref.title || ''}: ${ref.filePath}`);
-      }
-    });
-    if (referenceImages.some((r) => r.role === 'subject')) {
-      lines.push(SUBJECT_REF_RULE);
+    if (refs.some((r) => r.role === 'subject')) {
+      innerPromptLines.push(SUBJECT_REF_RULE);
     }
   }
-  lines.push(
-    '',
-    'If image-generator fails (such as HTTP 503 capacity unavailable, quota exhausted, or safety block), do NOT schedule timers or wait in the background — immediately reply with the exact error text in one concise line and stop.',
-    'When image-generator returns the generated image path, reply with ONLY that exact absolute file path on a single line and stop.'
-  );
+
+  const subagentLines = [
+    'FAST PASSTHROUGH MODE — zero extra thinking, zero extra tools:',
+    '- Do NOT call `read_file` or inspect any files. Pass `ImagePaths` directly to `generate_image`.',
+    '- Do NOT rewrite, expand, or over-analyze the user prompt — pass it straight through to `generate_image` immediately on your VERY FIRST step.',
+    `- Call \`generate_image\` with ImageName="out"${aspectRatio && aspectRatio !== 'auto' ? `, AspectRatio="${aspectRatio}"` : ''}${imagePaths.length > 0 ? `, ImagePaths=${JSON.stringify(imagePaths)}` : ''}, and this exact Prompt:`,
+    '"""',
+    innerPromptLines.join('\n'),
+    '"""',
+    '- Immediately after `generate_image` succeeds or fails, call `send_message` with the exact generated path or exact error text and stop.',
+  ];
+
+  const lines = [
+    'FAST IMAGE DISPATCH ONLY. Do NOT think at length, do NOT read files, do NOT run shell commands.',
+    'Step 1: On your very first step, immediately call `invoke_subagent` with TypeName="image-generator", Role="Fast Image Gen", and pass the EXACT instruction block below verbatim as `Prompt`:',
+    '---SUBAGENT_PROMPT---',
+    ...subagentLines,
+    '---END_SUBAGENT_PROMPT---',
+    'Step 2: Immediately after `invoke_subagent` returns, reply with ONLY "Waiting." and stop calling tools (NEVER emit an empty response).',
+    'Step 3: Do NOT run shell commands to copy or verify the file. When image-generator replies with the path or an error (such as HTTP 503, quota exhausted, or safety block), do NOT schedule timers — immediately output ONLY that exact path or exact error line and stop.',
+  ];
   return lines.join('\n');
 }
 

@@ -12,7 +12,13 @@ import {
   parseAgyModelsOutput,
   sortAgyModelsByFamily,
 } from '../server/providers/antigravity-cli.mjs';
-import { buildCodexExecArgs, readEnabledCodexMcpServers } from '../server/providers/codex-cli.mjs';
+import {
+  buildCodexExecArgs,
+  buildCodexInstruction,
+  generateWithCodexCli,
+  isSafeCodexThreadId,
+  readEnabledCodexMcpServers,
+} from '../server/providers/codex-cli.mjs';
 import {
   discoverProviderCatalog,
   pickConnectedProvider,
@@ -252,7 +258,7 @@ test('pickRecommendedModel chooses role-appropriate models for chat, analysis, a
   };
   assert.equal(pickRecommendedModel(codex, 'chat'), 'gpt-6.3-astra');
   assert.equal(pickRecommendedModel(codex, 'analysis'), 'gpt-6.1-terra');
-  assert.equal(pickRecommendedModel(codex, 'imageGen'), 'gpt-6.3-astra');
+  assert.equal(pickRecommendedModel(codex, 'imageGen'), 'gpt-6.1-terra');
 });
 
 test('ConfigStore persists analysisProvider and analysisModel cleanly', () => {
@@ -307,15 +313,18 @@ test('sortAgyModelsByFamily groups variants of the same model together ordered L
   ]);
 });
 
-test('AGY fast-path instruction forbids shell copy and early-captures image before CLI shutdown', async () => {
+test('AGY fast-path instruction forbids read_file, rewriting, and shell copy, and early-captures image before CLI shutdown', async () => {
   const instr = buildAgyInstruction({
     prompt: 'minimal logo',
     negativePrompt: '',
     aspectRatio: '1:1',
-    referenceImages: [],
+    referenceImages: [{ filePath: '/tmp/a.png', role: 'subject', index: 1, title: '主图' }],
   });
+  assert.match(instr, /Do NOT call `read_file`/i);
+  assert.match(instr, /Do NOT rewrite/i);
   assert.match(instr, /NEVER emit an empty response/i);
   assert.match(instr, /Do NOT run shell commands to copy/i);
+  assert.match(instr, /ImagePaths=\["\/tmp\/a\.png"\]/);
   assert.equal(isSafeConversationId('541a57f1-e720-4b95-89d4-ee72b809a692'), true);
   assert.equal(isSafeConversationId('../escape'), false);
 
@@ -375,7 +384,18 @@ setTimeout(() => { console.log(JSON.stringify({ event: 'result', result: { respo
   }
 });
 
-test('Codex exec args lower reasoning effort and disable enabled MCP servers without dropping user config', () => {
+test('Codex fast-path lowers effort, disables notify/MCPs, and early-captures thread image before CLI shutdown', async () => {
+  const instr = buildCodexInstruction({
+    prompt: 'draw a cube',
+    negativePrompt: '',
+    aspectRatio: '1:1',
+    referenceImages: [],
+  });
+  assert.match(instr, /Do NOT rewrite or expand/i);
+  assert.match(instr, /Do NOT run any shell commands/i);
+  assert.equal(isSafeCodexThreadId('01a2aca0-ccbd-7213-8214-b6b3bc258c41'), true);
+  assert.equal(isSafeCodexThreadId('../escape'), false);
+
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-codex-cfg-'));
   try {
     fs.writeFileSync(
@@ -389,15 +409,52 @@ test('Codex exec args lower reasoning effort and disable enabled MCP servers wit
     const args = buildCodexExecArgs({
       jobDir: tmpDir,
       lastMsgPath: path.join(tmpDir, 'last.txt'),
-      model: 'gpt-6.3-astra',
+      model: 'gpt-6.1-terra',
       referenceImages: [],
-      instruction: 'draw a cube',
+      instruction: instr,
       disabledMcps: mcps,
     });
     assert.ok(args.includes('model_reasoning_effort="low"'));
+    assert.ok(args.includes('notify=[]'));
     assert.ok(args.includes('mcp_servers.node_repl.enabled=false'));
     assert.ok(args.includes('mcp_servers.openaiDeveloperDocs.enabled=false'));
     assert.ok(!args.includes('--ignore-user-config'), 'must preserve user proxy/endpoint config');
+
+    const codexGenRoot = path.join(tmpDir, 'generated_images');
+    const threadId = '01a2aca0-ccbd-7213-8214-b6b3bc258c41';
+    const threadDir = path.join(codexGenRoot, threadId);
+    const jobDir = path.join(tmpDir, 'job');
+    fs.mkdirSync(threadDir, { recursive: true });
+
+    const mockScript = path.join(tmpDir, 'mock-codex.mjs');
+    fs.writeFileSync(
+      mockScript,
+      `import fs from 'node:fs';
+import path from 'node:path';
+console.log(JSON.stringify({ type: 'thread.started', thread_id: '${threadId}' }));
+setTimeout(() => {
+  fs.writeFileSync(path.join(${JSON.stringify(threadDir)}, 'exec-fast.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
+}, 80);
+// Simulate 15s of wasted shell copy + Chinese summary tail
+setTimeout(() => { console.log(JSON.stringify({ type: 'item.completed', item: { text: 'late summary' } })); }, 15000);
+`,
+      'utf8'
+    );
+    const wrapper = path.join(tmpDir, 'mock-codex.sh');
+    fs.writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+    const t0 = Date.now();
+    const res = await generateWithCodexCli({
+      binaryPath: wrapper,
+      jobDir,
+      prompt: 'draw a cube',
+      model: 'gpt-6.1-terra',
+      codexGenRoot,
+    });
+    const elapsed = Date.now() - t0;
+    assert.ok(fs.existsSync(res.filePath), 'early-captured codex image should be copied to jobDir');
+    assert.ok(res.filePath.endsWith('.png'));
+    assert.ok(elapsed < 4000, `expected codex early capture to abort slow tail, got ${elapsed}ms`);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

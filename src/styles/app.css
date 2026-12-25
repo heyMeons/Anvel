@@ -3577,7 +3577,7 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
   border-radius: inherit;
   border: none;
   box-shadow: none;
-  background: transparent;
+  background: var(--nc-board-bg-subtle);
   cursor: grab;
 }
 
@@ -3586,13 +3586,7 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
 }
 
 .nc-fail-layer.has-backdrop {
-  background: rgba(14, 14, 14, 0.84);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
-}
-
-html[data-theme='light'] .nc-fail-layer.has-backdrop {
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--nc-board-bg-subtle);
 }
 
 .nc-fail-head {

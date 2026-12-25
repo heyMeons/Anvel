@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { detectImageMimeFromFile, isValidImageFile } from '../storage.mjs';
 import {
   SUBJECT_REF_RULE,
   auxReferenceRule,
@@ -10,6 +11,30 @@ import {
   resolveBinary,
   spawnCliProcess,
 } from './utils.mjs';
+
+const CODEX_MIME_TO_EXT = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+};
+
+const SAFE_THREAD_ID_RE = /^[a-z0-9][a-z0-9_-]{7,96}$/i;
+
+export function isSafeCodexThreadId(id) {
+  return typeof id === 'string' && SAFE_THREAD_ID_RE.test(id.trim());
+}
+
+function copyCodexImageWithRealExt(srcPath, jobDir) {
+  const mime = detectImageMimeFromFile(srcPath);
+  const ext = (mime && CODEX_MIME_TO_EXT[mime]) || path.extname(srcPath) || '.png';
+  const destPath = path.join(jobDir, `result${ext}`);
+  if (path.resolve(srcPath) === path.resolve(destPath)) return destPath;
+  const tmpPath = `${destPath}.part-${process.pid}-${Date.now()}`;
+  fs.copyFileSync(srcPath, tmpPath);
+  fs.renameSync(tmpPath, destPath);
+  return destPath;
+}
 
 export const CODEX_CLI_MODELS = [
   { id: 'gpt-6-astra', label: 'GPT-6 Astra (默认)' },
@@ -121,10 +146,11 @@ export async function probeCodexVersion(bin = findCodexBinary()) {
   return probeCliVersion(bin, ['--version'], 3_500);
 }
 
-function buildCodexInstruction({ prompt, negativePrompt, aspectRatio, referenceImages, jobDir }) {
+export function buildCodexInstruction({ prompt, negativePrompt, aspectRatio, referenceImages }) {
   const lines = [
-    'Generate exactly ONE image using your built-in image_generation tool according to the specification below.',
-    'Do not write code projects; simply generate the image and save/copy the generated image into the current working directory if convenient, or report the generated image path in your final reply.',
+    'FAST IMAGE PASSTHROUGH: Do NOT think at length, do NOT rewrite or expand the user prompt.',
+    'On your very first step, immediately call your built-in `image_generation` tool once with the user prompt below.',
+    'Do NOT run any shell commands, do NOT copy/save files to the working directory, and do NOT write a summary after generating — simply reply "OK".',
     '',
     `Prompt:\n${prompt || 'Create a clean, detailed high-quality artwork.'}`,
   ];
@@ -149,7 +175,6 @@ function buildCodexInstruction({ prompt, negativePrompt, aspectRatio, referenceI
       lines.push(SUBJECT_REF_RULE);
     }
   }
-  lines.push('', `Working directory: ${jobDir}`);
   return lines.join('\n');
 }
 
@@ -203,6 +228,8 @@ export function buildCodexExecArgs({ jobDir, lastMsgPath, model, referenceImages
     'image_generation',
     '-c',
     'model_reasoning_effort="low"',
+    '-c',
+    'notify=[]',
     '-s',
     'workspace-write',
     '--json',
@@ -239,7 +266,8 @@ export async function generateWithCodexCli({
   negativePrompt,
   aspectRatio,
   referenceImages,
-  model = 'gpt-6-astra',
+  model = 'gpt-6.1-terra',
+  codexGenRoot = path.join(os.homedir(), '.codex', 'generated_images'),
   signal,
   onProgress,
 }) {
@@ -255,7 +283,6 @@ export async function generateWithCodexCli({
     negativePrompt,
     aspectRatio,
     referenceImages,
-    jobDir,
   });
 
   const args = buildCodexExecArgs({
@@ -268,64 +295,149 @@ export async function generateWithCodexCli({
   });
 
   const startedAt = Date.now();
+  const afterMs = startedAt - 2500;
+  const excludedPaths = new Set(
+    (Array.isArray(referenceImages) ? referenceImages : [])
+      .map((r) => (r?.filePath ? path.resolve(r.filePath) : ''))
+      .filter(Boolean)
+  );
   let threadId = null;
   const textFragments = [];
+  let earlyCapturedPath = null;
+  let earlySourcePath = null;
+  let lastCandidate = null;
+  let userAborted = false;
+
+  const captureController = new AbortController();
+  const onExternalAbort = () => {
+    userAborted = true;
+    captureController.abort();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      throw new Error('任务已取消');
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const tryCaptureCandidate = (candidatePath) => {
+    if (earlyCapturedPath || userAborted || !candidatePath) return;
+    const resolved = path.resolve(candidatePath);
+    if (excludedPaths.has(resolved) || claimedCodexImages.has(candidatePath)) return;
+    try {
+      const st = fs.statSync(candidatePath);
+      if (st.size <= 0 || st.mtimeMs < afterMs) return;
+      if (!isValidImageFile(candidatePath)) return;
+      const isStable =
+        lastCandidate &&
+        lastCandidate.path === candidatePath &&
+        lastCandidate.size === st.size &&
+        lastCandidate.mtimeMs === st.mtimeMs;
+      lastCandidate = { path: candidatePath, size: st.size, mtimeMs: st.mtimeMs };
+      if (!isStable) return;
+      earlyCapturedPath = copyCodexImageWithRealExt(candidatePath, jobDir);
+      earlySourcePath = candidatePath;
+      rememberClaimedImage(candidatePath);
+      onProgress?.('图片已生成，正在快速收尾...');
+      captureController.abort();
+    } catch {
+      // Wait for next poll tick if image is still flushing
+    }
+  };
+
+  const pollTimer = setInterval(() => {
+    if (earlyCapturedPath || userAborted) return;
+    if (threadId && isSafeCodexThreadId(threadId) && codexGenRoot) {
+      const threadImg = findNewestImageInDir(path.join(codexGenRoot, threadId), {
+        afterMs,
+        recursive: true,
+      });
+      if (threadImg) {
+        tryCaptureCandidate(threadImg);
+        return;
+      }
+    }
+    const jobImg = findNewestImageInDir(jobDir, { afterMs, recursive: true });
+    if (jobImg) {
+      tryCaptureCandidate(jobImg);
+    }
+  }, 250);
+  pollTimer.unref?.();
+
   activeCodexJobs += 1;
+  let spawnResult = { code: 0, stdout: '', stderr: '' };
   try {
     onProgress?.('正在启动 Codex CLI 生图...');
 
-    const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
-      cwd: jobDir,
-      timeoutMs: 240_000,
-      signal,
-      onLine: (line) => {
-        try {
-          const evt = JSON.parse(line);
-          if (evt.thread_id && !threadId) {
-            threadId = evt.thread_id;
-          }
-          if (evt.type === 'thread.started' && evt.thread_id) {
-            threadId = evt.thread_id;
-            onProgress?.('Codex 会话已建立，准备生图...');
-          } else if (evt.type === 'item.started' && evt.item?.type) {
-            if (String(evt.item.type).includes('image')) {
-              onProgress?.('Codex 正在生成图像...');
+    try {
+      spawnResult = await spawnCliProcess(bin, args, {
+        cwd: jobDir,
+        timeoutMs: 240_000,
+        signal: captureController.signal,
+        onLine: (line) => {
+          try {
+            const evt = JSON.parse(line);
+            if (evt.thread_id && !threadId && isSafeCodexThreadId(evt.thread_id)) {
+              threadId = String(evt.thread_id).trim();
             }
-          } else if (evt.type === 'item.completed' && evt.item?.text) {
-            textFragments.push(String(evt.item.text));
+            if (evt.type === 'thread.started' && evt.thread_id) {
+              if (isSafeCodexThreadId(evt.thread_id)) {
+                threadId = String(evt.thread_id).trim();
+              }
+              onProgress?.('Codex 会话已建立，准备生图...');
+            } else if (evt.type === 'item.started' && evt.item?.type) {
+              if (String(evt.item.type).includes('image')) {
+                onProgress?.('Codex 正在生成图像...');
+              }
+            } else if (evt.type === 'item.completed' && evt.item?.text) {
+              textFragments.push(String(evt.item.text));
+            }
+          } catch {
+            textFragments.push(line);
           }
-        } catch {
-          textFragments.push(line);
-        }
-      },
-    });
+        },
+      });
+    } catch (err) {
+      if (!earlyCapturedPath || userAborted) {
+        throw err;
+      }
+    }
 
-    const afterMs = startedAt - 2500;
-    const codexGenRoot = path.join(os.homedir(), '.codex', 'generated_images');
+    if (earlyCapturedPath && !userAborted) {
+      return {
+        filePath: earlyCapturedPath,
+        modelLabel: model || 'gpt-6.1-terra',
+        rawOutput: textFragments.join('\n').slice(0, 1000),
+      };
+    }
+
+    const { code, stdout, stderr } = spawnResult;
     const lastMessage = fs.existsSync(lastMsgPath) ? fs.readFileSync(lastMsgPath, 'utf8') : '';
 
     // Layer 1: file inside jobDir
     let foundPath = findNewestImageInDir(jobDir, { afterMs, recursive: true });
 
     // Layer 2: thread-specific generated_images folder
-    if (!foundPath && threadId) {
+    if (!foundPath && threadId && isSafeCodexThreadId(threadId)) {
       foundPath = findNewestImageInDir(path.join(codexGenRoot, threadId), {
         afterMs,
         recursive: true,
       });
     }
 
-    // Layer 3: explicit text path match first, then global ~/.codex/generated_images only when
+    // Layer 3: explicit text path match first, then global generated_images only when
     // no other Codex job is running concurrently and the image has not already been claimed.
     if (!foundPath) {
       const candidates = extractImagePathsFromText([lastMessage, stdout, ...textFragments].join('\n'), {
         afterMs,
       });
-      foundPath = candidates.find((p) => !claimedCodexImages.has(p)) || null;
+      foundPath =
+        candidates.find((p) => !excludedPaths.has(path.resolve(p)) && !claimedCodexImages.has(p)) ||
+        null;
     }
     if (!foundPath && activeCodexJobs === 1) {
       const candidate = findNewestImageInDir(codexGenRoot, { afterMs, recursive: true });
-      if (candidate && !claimedCodexImages.has(candidate)) {
+      if (candidate && !excludedPaths.has(path.resolve(candidate)) && !claimedCodexImages.has(candidate)) {
         foundPath = candidate;
       }
     }
@@ -337,13 +449,15 @@ export async function generateWithCodexCli({
       );
     }
 
-    rememberClaimedImage(foundPath);
+    rememberClaimedImage(earlySourcePath || foundPath);
     return {
       filePath: foundPath,
-      modelLabel: model || 'gpt-6-astra',
+      modelLabel: model || 'gpt-6.1-terra',
       rawOutput: (lastMessage || textFragments.join('\n')).slice(0, 1000),
     };
   } finally {
+    clearInterval(pollTimer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
     activeCodexJobs = Math.max(0, activeCodexJobs - 1);
   }
 }

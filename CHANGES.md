@@ -1,5 +1,18 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 18:10 — Meon Canvas 1.11：方案 A 榨干双 CLI 生图速度（禁深度思考/禁读图/Codex 提前抢图）与纯中性不透明报错底色统一
+- **改动步骤**：
+  1. **AGY 极速直通模式（砍掉子代理 `read_file` 与 13s 改写思考）**：重写 `server/providers/antigravity-cli.mjs` 的 `buildAgyInstruction`，将参考图绝对路径直接组装为 `generate_image` 的 `ImagePaths` 参数，并明确禁止 `image-generator` 先调 `read_file`、禁止扩写/改写用户提示词、禁止深度思考，首步唯一动作即直调 `generate_image`；配合既有 Early Capture 在出图瞬间拷贝并中止收尾，真实带参考图端到端耗时由旧版 80–100s 降至 **27.70s**。实测确认 `agy --model gemini-4-hydrogen-low` 与 `--effort none` 互斥、`agy --server` 仅支持交互会话，故未盲目引入冲突参数。
+  2. **Codex 极速直通 + Early Capture + 轻量编排模型**：重写 `server/providers/codex-cli.mjs` 的 `buildCodexInstruction`（禁止思考扩写、禁止 shell 拷贝、禁止写中文总结）、在 `buildCodexExecArgs` 中新增 `-c notify=[]` 屏蔽 `SkyComputerUseClient` 回合通知；在 `generateWithCodexCli` 中新增按 `thread_id` 隔离的 250ms 轮询 Early Capture（检测到 `~/.codex/generated_images/<threadId>/` 新图稳定后立即拷贝至 `jobDir/result.<ext>` 并中止剩余 13–15s 尾巴）；同步将 `server/providers/index.mjs` 与 `src/store/canvas-store.ts` 的 Codex 默认 `imageGen` 推荐切至轻量视觉模型 `gpt-6.1-terra`（保留用户显式选择）。
+  3. **统一空卡与有图报错底色（纯中性不透明，彻底去透色）**：将 `src/styles/app.css` 的 `.nc-fail-layer` 与 `.nc-fail-layer.has-backdrop` 统一为不透明 `background: var(--nc-board-bg-subtle)`（深色 `#1a1a1a`、浅色 `#f4f4f4`），移除半透明与 `backdrop-filter`，消除有图节点报错透出底图色相及与空卡明度不一致问题。
+- **涉及范围**：`server/providers/antigravity-cli.mjs`、`server/providers/codex-cli.mjs`、`server/providers/index.mjs`、`src/store/canvas-store.ts`、`src/styles/app.css`、`tests/providers.test.mjs`、`CHANGES.md`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `92fee25`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `800.27 kB` / gzip `228.53 kB`）；`npm test` **31/31** 通过（含新增 AGY 直通指令断言与 Codex Early Capture 模拟子进程端到端单测）。
+  - 真实 AGY 带参考图端到端基准实测：**27.70s** 完成出图与 Early Capture 收尾（`result.jpg` 221 KB，较优化前 80–100s 提速约 3×）；Codex 端已做参数与模拟子进程单测验证，未额外发起真实收费生图请求。
+  - 隔离临时目录浏览器深浅双色验收（`1280×800`，0 控制台报错）：高饱和纯蓝底图报错卡与空卡报错底色完全一致（深色同为 `#1a1a1a`、浅色同为 `#f4f4f4`），零蓝色透色。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`（102M）、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`（112M）。
+
 ## 2026-12-25 17:50 — Meon Canvas 1.10：扁平无嵌套报错态、MetalForge 紫峰星点生成动效、极简生成信息与插槽连接点同步联动
 - **改动步骤**：
   1. **报错态彻底解开嵌套卡片**：移除 `GenerateNode.tsx` 与 `src/styles/app.css` 中的 `.nc-fail-card` 嵌套外壳及红色描边；空白节点报错时隐藏默认占位图标，直接在原节点卡片表面居中排布报错标题、提示与「重试」按钮（右上角静默 `×` 关闭，保留卡片整体拖拽，仅按钮设 `nodrag`）；有图节点报错时使用无描边同形半透明遮罩（深浅双色适配），同步纳入 `.nc-board-media.has-analysis-panel .nc-fail-layer` 底部直角切齐规则。
