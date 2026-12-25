@@ -23,6 +23,7 @@ import {
 } from '../lib/model-groups';
 import { useCanvasStore } from '../store/canvas-store';
 import type { CanvasNode, ProviderId } from '../types';
+import { ImeTextarea, isImeEvent } from './ImeInputs';
 import { ModelBrandIcon } from './ModelBrandIcon';
 
 export function AgentChatPanel() {
@@ -178,6 +179,7 @@ export function AgentChatPanel() {
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeEvent(e)) return;
     if (atMenuOpen && atCandidates.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault();
@@ -558,12 +560,12 @@ export function AgentChatPanel() {
                 </div>
               )}
 
-              <textarea
+              <ImeTextarea
                 ref={textareaRef}
                 className="nc-chat-input"
                 value={draft}
                 placeholder="描述你的创作或改图想法，输入 @ 引用画布节点..."
-                onChange={(e) => handleDraftChange(e.target.value)}
+                onValueChange={handleDraftChange}
                 onKeyDown={handleKeyDown}
               />
 

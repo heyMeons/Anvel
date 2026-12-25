@@ -10,10 +10,12 @@ import {
 import { create } from 'zustand';
 import {
   autoLayoutNodesClient,
+  isSlotHandle,
   validateEdgeClient,
 } from '../lib/dag';
 import { desktopClient, type PrepareCloseReport } from '../lib/desktop-client';
 import { snapCoord, snapPosition } from '../lib/grid';
+import { getImagePreset } from '../lib/image-presets';
 import { describeJobError } from '../lib/job-error';
 import type {
   AppConfig,
@@ -29,6 +31,7 @@ import type {
   FsBreadcrumb,
   FsListPayload,
   GenerationJob,
+  ImagePresetKind,
   LightboxState,
   ModelRole,
   ProviderCapabilities,
@@ -297,9 +300,11 @@ interface CanvasStoreState {
       position?: { x: number; y: number };
       mode?: 'main' | 'inlineRef';
       connectToNodeId?: string;
+      targetHandle?: string;
       select?: boolean;
     }
   ) => Promise<void>;
+  spawnImagePresetNode: (sourceNodeId: string, kind: ImagePresetKind) => void;
   runNodes: (nodeIds?: string[]) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
   sendNodeToAgentChat: (nodeId: string) => Promise<void>;
@@ -1722,9 +1727,20 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const state = get();
     if (!connection.source || !connection.target) return;
     const targetNode = state.nodes.find((n) => n.id === connection.target);
+    const keepSlotHandle = isSlotHandle(connection.targetHandle);
     const resolvedTargetHandle =
-      targetNode?.type === 'generate' ? 'any-in' : connection.targetHandle;
-    const check = validateEdgeClient(state.nodes, state.edges, {
+      targetNode?.type === 'generate'
+        ? keepSlotHandle
+          ? connection.targetHandle
+          : 'any-in'
+        : connection.targetHandle;
+    // Dedicated replacement slot holds 1 replacement image; swapping replaces the old slot wire
+    const baseEdges = keepSlotHandle
+      ? state.edges.filter(
+          (e) => !(e.target === connection.target && e.targetHandle === resolvedTargetHandle)
+        )
+      : state.edges;
+    const check = validateEdgeClient(state.nodes, baseEdges, {
       source: connection.source,
       sourceHandle: connection.sourceHandle,
       target: connection.target,
@@ -1742,7 +1758,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         id: `edge-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         type: 'typed',
       },
-      state.edges
+      baseEdges
     );
     set({ edges: nextEdges });
     scheduleSave(get, set);
@@ -2243,10 +2259,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       if (options.connectToNodeId) {
         const latest = get();
         const targetNode = latest.nodes.find((n) => n.id === options.connectToNodeId);
+        const targetHandle = options.targetHandle || 'any-in';
+        const connectingToSlot = isSlotHandle(targetHandle);
         const pos = findFreeSlot(
           latest.nodes,
           (targetNode?.position.x ?? 500) - 440,
-          targetNode?.position.y ?? 180
+          (targetNode?.position.y ?? 180) + (connectingToSlot ? 240 : 0)
         );
         const newId = `generate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
         const newNode = {
@@ -2268,17 +2286,22 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           },
         } as CanvasNode;
         const newEdge: CanvasEdge = {
-          id: `edge-${newId}-${options.connectToNodeId}`,
+          id: `edge-${newId}-${options.connectToNodeId}-${Date.now().toString(36)}`,
           source: newId,
           sourceHandle: 'image-out',
           target: options.connectToNodeId,
-          targetHandle: 'any-in',
+          targetHandle,
           type: 'typed',
         };
+        const baseEdges = connectingToSlot
+          ? latest.edges.filter(
+              (e) => !(e.target === options.connectToNodeId && e.targetHandle === targetHandle)
+            )
+          : latest.edges;
         latest.pushHistory();
         set({
           nodes: [...latest.nodes, newNode],
-          edges: [...latest.edges, newEdge],
+          edges: [...baseEdges, newEdge],
         });
         scheduleSave(get, set);
       } else if (options.nodeId) {
@@ -2430,6 +2453,57 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         ),
       },
     });
+  },
+
+  spawnImagePresetNode: (sourceNodeId, kind) => {
+    const state = get();
+    const source = state.nodes.find((n) => n.id === sourceNodeId);
+    const preset = getImagePreset(kind);
+    if (!source || !preset) return;
+
+    const defaultGen = resolveDefaultProvider(
+      state.providers,
+      'imageGen',
+      state.config?.defaultProvider,
+      state.config?.defaultModel
+    );
+    const pos = findFreeSlot(state.nodes, source.position.x + ANALYSIS_COLUMN_GAP, source.position.y);
+    const newId = `generate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const genNode = {
+      id: newId,
+      type: 'generate',
+      position: pos,
+      selected: true,
+      data: makeDefaultNodeData('generate', state.providers, state.config, {
+        title: preset.nodeTitle,
+        provider: defaultGen.provider,
+        model: defaultGen.model,
+        extraPrompt: preset.prompt,
+        ...(preset.slot ? { inputSlot: { ...preset.slot } } : {}),
+      }),
+    } as CanvasNode;
+
+    const edge: CanvasEdge = {
+      id: `edge-${sourceNodeId}-${kind}-${newId}`,
+      source: sourceNodeId,
+      sourceHandle: 'image-out',
+      target: newId,
+      targetHandle: 'any-in',
+      type: 'typed',
+    };
+
+    state.pushHistory();
+    set({
+      nodes: [...get().nodes.map((n) => (n.selected ? { ...n, selected: false } : n)), genNode],
+      edges: [...get().edges, edge],
+    });
+    scheduleSave(get, set);
+    state.pushToast(
+      'info',
+      preset.slot
+        ? `已创建「${preset.label}」节点，连入「${preset.slot.label}」后即可生成`
+        : `已创建「${preset.label}」节点并关联原图`
+    );
   },
 
   referenceAnalysisDimension: (imageNodeId, key) => {

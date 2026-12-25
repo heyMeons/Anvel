@@ -8,6 +8,21 @@ export type ImageCount = 1 | 2 | 3 | 4;
 export type DesktopView = 'launcher' | 'projects' | 'canvas';
 export type ModelRole = 'chat' | 'analysis' | 'imageGen';
 export type SettingsTab = 'models' | 'cli' | 'workspace';
+export type ImagePresetKind =
+  | 'replace-character'
+  | 'replace-outfit'
+  | 'replace-hairstyle'
+  | 'replace-pose'
+  | 'replicate-filter'
+  | 'upscale-hd'
+  | 'character-sheet';
+
+export interface GenerateInputSlot {
+  kind: ImagePresetKind;
+  handleId: string;
+  label: string;
+  hint: string;
+}
 
 export interface GeneratedVersion {
   id: string;
@@ -62,6 +77,7 @@ export interface GenerateNodeData extends Record<string, unknown> {
   versions: GeneratedVersion[];
   activeVersionId: string | null;
   analysis?: ImageAnalysis;
+  inputSlot?: GenerateInputSlot | null;
   dismissedErrorJobId?: string | null;
 }
 

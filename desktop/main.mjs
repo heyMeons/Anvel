@@ -700,7 +700,7 @@ function setupMinimalMenu() {
 function createMainWindow() {
   const isMac = process.platform === 'darwin';
   const cfg = readJsonSafe(getWorkspaceConfigPath());
-  const bg = cfg?.theme === 'light' ? '#f5f6f8' : '#0a0b0f';
+  const bg = cfg?.theme === 'light' ? '#fafafa' : '#0a0a0a';
 
   const win = new BrowserWindow({
     width: 1360,
@@ -735,6 +735,7 @@ function createMainWindow() {
 
   // Only allow fullscreen toggle (F11 / Ctrl+Cmd+F) and dev reload (Cmd+R / F5 when live dev)
   win.webContents.on('before-input-event', (event, input) => {
+    if (input.isComposing) return;
     if (input.type !== 'keyDown') return;
     if (input.key === 'F11') {
       event.preventDefault();

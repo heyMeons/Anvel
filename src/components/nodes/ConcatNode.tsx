@@ -5,6 +5,7 @@ import { resolveConcatSlots, resolvePromptPreview } from '../../lib/dag';
 import { useGridSnappedHeight } from '../../lib/grid';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { ConcatNodeData } from '../../types';
+import { ImeInput } from '../ImeInputs';
 
 const ROLE_BADGE_MAP: Record<string, string> = {
   style: '风格',
@@ -94,11 +95,12 @@ export function ConcatNode({ id, data, selected }: NodeProps & { data: ConcatNod
     <div className="nc-artboard-wrap">
       <div className="nc-node-float-label">
         <Merge size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
-        <input
-          className="nc-float-title-input nodrag"
+        <ImeInput
+          className="nc-float-title-input nodrag nopan nokey"
           value={data.title || ''}
           placeholder="提示词合并"
-          onChange={(e) => updateNodeData(id, { title: e.target.value })}
+          onMouseDown={(e) => e.stopPropagation()}
+          onValueChange={(title) => updateNodeData(id, { title })}
         />
         {slots.length > 0 && (
           <span
@@ -192,11 +194,12 @@ export function ConcatNode({ id, data, selected }: NodeProps & { data: ConcatNod
               </button>
             </div>
 
-            <input
-              className="nc-input nodrag"
+            <ImeInput
+              className="nc-input nodrag nopan nokey"
               value={data.extraText || ''}
               placeholder="可选追加衔接词..."
-              onChange={(e) => updateNodeData(id, { extraText: e.target.value })}
+              onMouseDown={(e) => e.stopPropagation()}
+              onValueChange={(extraText) => updateNodeData(id, { extraText })}
             />
           </div>
         </div>

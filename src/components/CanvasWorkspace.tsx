@@ -28,7 +28,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { computeSmartSnap, type AlignmentGuide, type NodeRect } from '../lib/alignment';
-import { EMPTY_MEDIA_HEIGHT, GRID_MAJOR_SIZE, GRID_SIZE, NODE_WIDTH, snapPosition } from '../lib/grid';
+import { EMPTY_MEDIA_HEIGHT, GRID_SIZE, NODE_WIDTH, snapPosition } from '../lib/grid';
 import { formatShortcut } from '../lib/shortcuts';
 import {
   resolveDefaultProvider,
@@ -163,11 +163,17 @@ function FlowInner() {
         'changedTouches' in event ? event.changedTouches[0]?.clientY ?? 0 : event.clientY;
       const flowPos = screenToFlowPosition({ x: clientX, y: clientY });
 
-      // Detect drop anywhere on an existing node card (not only its `+` handle)
+      // Detect drop anywhere on an existing node card (or directly on a dedicated replacement slot row)
       const fromId = connectionState.fromNode.id;
       let dropNode: CanvasNode | undefined;
+      let dropSlotHandle: string | null = null;
       if (typeof document.elementsFromPoint === 'function') {
         for (const el of document.elementsFromPoint(clientX, clientY)) {
+          if (!dropSlotHandle) {
+            const slotEl = (el as HTMLElement).closest?.('[data-slot-handle]') as HTMLElement | null;
+            const slotAttr = slotEl?.getAttribute('data-slot-handle');
+            if (slotAttr) dropSlotHandle = slotAttr;
+          }
           const nodeEl = (el as HTMLElement).closest?.('.react-flow__node[data-id]') as HTMLElement | null;
           const nodeId = nodeEl?.getAttribute('data-id');
           if (nodeId && nodeId !== fromId) {
@@ -197,7 +203,7 @@ function FlowInner() {
               source: fromId,
               sourceHandle: connectionState.fromHandle.id || 'prompt-out',
               target: dropNode.id,
-              targetHandle: 'any-in',
+              targetHandle: dropSlotHandle || 'any-in',
             });
             return;
           }
@@ -282,6 +288,7 @@ function FlowInner() {
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229) return;
       const mod = e.metaKey || e.ctrlKey;
       const editable = isEditableTarget(e.target);
 
@@ -673,18 +680,9 @@ function FlowInner() {
         <Background
           id="nc-grid-minor"
           variant={BackgroundVariant.Dots}
-          gap={GRID_SIZE}
-          size={1.6}
-          offset={(1.6 - GRID_SIZE) / 2}
+          gap={22}
+          size={1.15}
           color="var(--nc-canvas-dot)"
-        />
-        <Background
-          id="nc-grid-major"
-          variant={BackgroundVariant.Dots}
-          gap={GRID_MAJOR_SIZE}
-          size={2.8}
-          offset={(2.8 - GRID_MAJOR_SIZE) / 2}
-          color="var(--nc-canvas-dot-major)"
         />
         <AlignmentGuides guides={alignmentGuides} />
         {showMiniMap && (

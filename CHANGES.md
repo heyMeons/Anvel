@@ -1,5 +1,18 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 17:00 — Meon Canvas 1.7：Windows 中文输入法修复、纯黑白点阵主题、磨砂玻璃文件夹与图片顶部 7 项预设工具栏及替换插槽
+- **改动步骤**：
+  1. **根治 Windows 桌面端中文输入法打字异常（按 1 个字母出 2 个相同字母）**：定位到节点内受控 `<input>`/`<textarea>` 在中文输入法组合态（`compositionstart`→`compositionupdate`）期间同步调用 `updateNodeData` 触发 Zustand/ReactFlow 重渲染与 `ResizeObserver` 布局变动，导致 Windows Chromium TSF 中断预编辑缓冲区并重复上屏字母；新增 `src/components/ImeInputs.tsx`（`<ImeInput />` / `<ImeTextarea />`，组合态期间完全交还原生 DOM 控制、`compositionend` 后统一同步外部状态、外部变更通过 `useLayoutEffect` 安全同步），全量替换 `PromptNode`、`GenerateNode`、`ConcatNode`、`ImageNode`、`ImageAnalysisPanel`、`AgentChatPanel` 的文本输入，移除 `PromptNode` 在 `visibility: hidden` 阶段触发的原生 `autoFocus`，并为全局快捷键与 `desktop/main.mjs` `before-input-event` 增补 `isComposing` 保护。
+  2. **纯黑白中性配色 + 统一 22px 细点阵**：清除 `src/styles/app.css` 与 `desktop/main.mjs` 中深浅两套主题全部冷蓝偏色（深色改为纯中性黑 `#0a0a0a` / `#141414`，浅色改为纯中性白 `#fafafa` / `#ffffff`）；移除 `CanvasWorkspace.tsx` 大小不一的双层点阵（`nc-grid-major`），统一为单层 22px 细点阵，并在 `ProjectHub` 与 `ServiceLauncher` 同步应用 `22px` 径向细点阵工作台背景。
+  3. **项目管理页接入磨砂玻璃文件夹卡片**：移植 `@kedhareswer/glass-folder-cards` 为 `src/components/GlassFolderCard.tsx`（3D 指针微倾、底部铰链前盖悬停倾仰、内页预览浮起、磨砂 `···` 快捷菜单、深浅双色自适应与即时桌面入场），接入 `ProjectHub.tsx` 文件夹列表（点击直接进入目录，预览图自动填充为内页卡片）。
+  4. **图片节点交互重构（顶部 7 项预设工具栏 + 底部替换插槽）**：移除 `GenerateNode` 与 `ImageNode` 右上角「查看原图」「替换」悬浮钮（保留双击原图打开灯箱）；新增选中图片节点正上方悬浮工具栏 `ImageActionToolbar.tsx`，内置 **替换人物、替换衣服、替换发型、替换动作、复刻滤镜、高清修复、三视图** 7 项预设（点击即在右侧创建预填提示词并自动关联原图为 `@图1` 的生成节点）；前 5 项双图预设自动附带底部衔接式替换插槽面板 `InputSlotPanel.tsx`（沿用「画面参考」收起条视觉样式，带常驻左侧 `slot-in-replace` 目标连线口、拖线/拖图/一键上传自动连入 `@图2`），同步升级前后端 DAG（`src/lib/dag.ts`、`server/dag.mjs`）保证 `any-in` 恒为 `@图1`、`slot-in-*` 恒为 `@图2`。
+- **涉及范围**：`src/components/ImeInputs.tsx`（新增）、`src/lib/image-presets.ts`（新增）、`src/components/GlassFolderCard.tsx`（新增）、`src/components/nodes/ImageActionToolbar.tsx`（新增）、`src/components/nodes/InputSlotPanel.tsx`（新增）、`src/types.ts`、`src/lib/dag.ts`、`server/dag.mjs`、`src/store/canvas-store.ts`、`src/components/CanvasWorkspace.tsx`、`src/components/ProjectHub.tsx`、`src/components/AgentChatPanel.tsx`、`src/components/nodes/PromptNode.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/components/nodes/ImageNode.tsx`、`src/components/nodes/ConcatNode.tsx`、`src/components/nodes/ImageAnalysisPanel.tsx`、`src/styles/app.css`、`desktop/main.mjs`、`tests/dag.test.mjs`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `61971b9`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `783.18 kB` / gzip `223.18 kB`）；`npm test` **28/28** 通过（含新增 `slot-in-*` 通道校验与 `@图1`/`@图2` 确定性顺序单元测试）。
+  - 隔离临时目录浏览器真机渲染与交互实测（`1280×800`）：深浅纯黑白背景与单层 22px 细点阵、磨砂玻璃文件夹悬停倾仰与 `···` 菜单、空子目录即时高对比呈现、右上角按钮移除与双击灯箱、7 项顶部预设栏单行居中无折行、点击「替换人物 / 复刻滤镜 / 三视图」自动建点连线与底部 `@图2` 替换插槽无缝衔接、新建提示词节点中英文输入零重复全部通过。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`；已重启运行最新版 `Meon Canvas.app`。
+
 ## 2026-12-25 14:19 — Meon Canvas 1.6：模型品牌矢量图标、全局输入/选择框垂直居中规范与 503 生图报错直显修复
 - **改动步骤**：
   1. **全站模型与平台矢量图标**：新增 `src/components/ModelBrandIcon.tsx`（Gemini 四芒星、Antigravity 悬浮 A 尖剪影、Claude 放射星芒、OpenAI/Codex 六边结），全量接入 `SettingsModal`（引擎与模型选择器、CLI 手风琴行及可选模型标签）、`GenerateNode`（节点底栏模型胶囊与 CLI/模型弹窗）和 `AgentChatPanel`（底栏模型触发器与下拉列表）。

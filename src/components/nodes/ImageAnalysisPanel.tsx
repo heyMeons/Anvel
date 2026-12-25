@@ -3,6 +3,7 @@ import { Handle, Position } from '@xyflow/react';
 import { Check, CircleAlert, Copy, Link2, Loader2, RotateCw } from 'lucide-react';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { ImageAnalysis } from '../../types';
+import { ImeTextarea } from '../ImeInputs';
 
 /** Placeholder rows while analyzing (keys mirror server/analysis.mjs ANALYSIS_DIMENSIONS). */
 const SKELETON_LABELS = ['人物动作', '画面风格', '线条笔触', '构图布局', '光影效果', '色彩基调'];
@@ -154,11 +155,12 @@ export function ImageAnalysisPanel({ nodeId, analysis, selected, linkedHandles }
                 </div>
                 {isOpen &&
                   (selected ? (
-                    <textarea
-                      className="nc-analysis-input nodrag nowheel"
+                    <ImeTextarea
+                      className="nc-analysis-input nodrag nowheel nopan nokey"
                       value={d.prompt}
                       rows={3}
-                      onChange={(e) => updateAnalysisDimension(nodeId, d.key, e.target.value)}
+                      onMouseDown={stop}
+                      onValueChange={(prompt) => updateAnalysisDimension(nodeId, d.key, prompt)}
                     />
                   ) : (
                     <div className="nc-analysis-text">{d.prompt}</div>

@@ -1,9 +1,11 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Image as ImageIcon, Maximize2, MessageSquare, Upload } from 'lucide-react';
+import { Image as ImageIcon, MessageSquare, Upload } from 'lucide-react';
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { ImageNodeData, ImageRole } from '../../types';
+import { ImeInput } from '../ImeInputs';
+import { ImageActionToolbar } from './ImageActionToolbar';
 import { NodeCornerDropdown } from './NodeCornerDropdown';
 
 const ROLE_OPTIONS: Array<{ value: ImageRole; label: string }> = [
@@ -56,14 +58,17 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
 
   return (
     <div className="nc-artboard-wrap" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
+      {selected && hasImage && <ImageActionToolbar nodeId={id} />}
+
       {/* Minimal floating label above card */}
       <div className="nc-node-float-label">
         <ImageIcon size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
-        <input
-          className="nc-float-title-input nodrag"
+        <ImeInput
+          className="nc-float-title-input nodrag nopan nokey"
           value={data.title || ''}
           placeholder="参考图"
-          onChange={(e) => updateNodeData(id, { title: e.target.value })}
+          onMouseDown={(e) => e.stopPropagation()}
+          onValueChange={(title) => updateNodeData(id, { title })}
         />
       </div>
 
@@ -115,34 +120,6 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
             onOpenChange={setRoleMenuOpen}
           />
         </div>
-
-        {/* Top-Right View Original / Replace Pill */}
-        {hasImage && (
-          <div className="nc-corner-slot nc-corner-tr">
-            <div className="nc-corner-group nc-glass nodrag">
-              <button
-                type="button"
-                className="nc-hover-action-pill"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  openOriginalLightbox();
-                }}
-              >
-                <Maximize2 size={11} /> 查看原图
-              </button>
-              <button
-                type="button"
-                className="nc-hover-action-pill"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  fileRef.current?.click();
-                }}
-              >
-                <Upload size={11} /> 替换
-              </button>
-            </div>
-          </div>
-        )}
 
         {/* Bottom-Right Agent Chat Pill (matching corner pill style) */}
         <div className="nc-corner-slot nc-corner-br">

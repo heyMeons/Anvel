@@ -303,3 +303,87 @@ test('unified generate node preserves role downstream and acts as in-place uploa
   assert.equal(downResolved.referenceImages[0].assetId, 'a-up');
   assert.equal(downResolved.referenceImages[0].role, 'subject');
 });
+
+test('slot-in-* target handle validates image channel and deterministically orders @图1 base before @图2 slot', () => {
+  const nodes = [
+    { id: 'p1', type: 'prompt', position: { x: 0, y: 0 }, data: { text: '提示词' } },
+    {
+      id: 'g-replace',
+      type: 'generate',
+      position: { x: 0, y: 40 }, // Higher on canvas than g-base, yet must STILL become @图2 because it connects to slot-in-replace
+      data: {
+        title: '新人物',
+        versions: [{ id: 'v-rep', assetId: 'a-rep', url: 'http://127.0.0.1/rep', provider: 'upload' }],
+        activeVersionId: 'v-rep',
+      },
+    },
+    {
+      id: 'g-base',
+      type: 'generate',
+      position: { x: 0, y: 400 },
+      data: {
+        title: '原图',
+        versions: [{ id: 'v-base', assetId: 'a-base', url: 'http://127.0.0.1/base', provider: 'upload' }],
+        activeVersionId: 'v-base',
+      },
+    },
+    {
+      id: 'g-target',
+      type: 'generate',
+      position: { x: 460, y: 200 },
+      data: {
+        title: '替换人物',
+        extraPrompt: '将 @图1 中的核心人物替换为 @图2 中的人物主体',
+        inputSlot: {
+          kind: 'replace-character',
+          handleId: 'slot-in-replace',
+          label: '新人物图',
+          hint: '连入或上传替换人物图',
+        },
+      },
+    },
+  ];
+  const edges = [
+    { id: 'e-base', source: 'g-base', sourceHandle: 'image-out', target: 'g-target', targetHandle: 'any-in' },
+    { id: 'e-slot', source: 'g-replace', sourceHandle: 'image-out', target: 'g-target', targetHandle: 'slot-in-replace' },
+  ];
+  const assets = {
+    'a-base': { filePath: '/tmp/base.png', url: 'http://127.0.0.1/base', mimeType: 'image/png' },
+    'a-rep': { filePath: '/tmp/rep.png', url: 'http://127.0.0.1/rep', mimeType: 'image/png' },
+  };
+
+  // Prompt cannot connect to image replacement slot
+  const badEdge = validateEdge(nodes, edges, {
+    source: 'p1',
+    sourceHandle: 'prompt-out',
+    target: 'g-target',
+    targetHandle: 'slot-in-replace',
+  });
+  assert.equal(badEdge.valid, false);
+  assert.match(badEdge.reason, /类型不匹配/);
+
+  // Image can connect to replacement slot
+  const okEdge = validateEdge(nodes, [], {
+    source: 'g-replace',
+    sourceHandle: 'image-out',
+    target: 'g-target',
+    targetHandle: 'slot-in-replace',
+  });
+  assert.equal(okEdge.valid, true);
+
+  // Ordering: any-in base image is ALWAYS @图1, slot-in-replace is ALWAYS @图2 with slot role
+  const resolved = resolveGenerateInputs(nodes, edges, 'g-target', (id) => assets[id]);
+  assert.equal(resolved.referenceImages.length, 2);
+  assert.deepEqual(
+    resolved.referenceImages.map((r) => ({
+      index: r.index,
+      assetId: r.assetId,
+      slotHandle: r.slotHandle,
+      role: r.role,
+    })),
+    [
+      { index: 1, assetId: 'a-base', slotHandle: null, role: 'upstream-output' },
+      { index: 2, assetId: 'a-rep', slotHandle: 'slot-in-replace', role: '新人物图' },
+    ]
+  );
+});

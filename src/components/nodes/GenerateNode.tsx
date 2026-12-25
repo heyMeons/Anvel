@@ -22,7 +22,6 @@ import {
   Sparkles,
   Square,
   Type,
-  Upload,
   X,
   Zap,
 } from 'lucide-react';
@@ -42,8 +41,11 @@ import {
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { AspectRatio, GenerateNodeData, ImageCount, ProviderId } from '../../types';
+import { ImeInput, ImeTextarea, isImeEvent } from '../ImeInputs';
 import { ModelBrandIcon } from '../ModelBrandIcon';
+import { ImageActionToolbar } from './ImageActionToolbar';
 import { ImageAnalysisPanel, isAnalysisPanelVisible } from './ImageAnalysisPanel';
+import { InputSlotPanel } from './InputSlotPanel';
 
 const PRESET_CATEGORIES = [
   {
@@ -166,9 +168,18 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       });
   }, [nodes, edges, id]);
 
-  const removeImageInput = (ref: { nodeId: string; assetId: string | null; inline?: boolean }) => {
+  const removeImageInput = (ref: {
+    nodeId: string;
+    assetId: string | null;
+    inline?: boolean;
+    edgeId?: string;
+  }) => {
     if (ref.inline && ref.assetId) {
       removeInlineRef(id, ref.assetId);
+      return;
+    }
+    if (ref.edgeId) {
+      removeEdges([ref.edgeId]);
       return;
     }
     removeEdges(
@@ -187,7 +198,16 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const activeVersion =
     versions.find((v) => v.id === data.activeVersionId) || versions[versions.length - 1] || null;
   const hasImage = Boolean(activeVersion?.url);
+  const hasSlotPanel = Boolean(data.inputSlot);
+  const slotConnectedItem = useMemo(
+    () =>
+      data.inputSlot
+        ? refItems.find((item) => item.slotHandle === data.inputSlot?.handleId) || null
+        : null,
+    [data.inputSlot, refItems]
+  );
   const panelVisible = hasImage && isAnalysisPanelVisible(data.analysis, linkedHandles);
+  const hasBottomJoined = hasSlotPanel || panelVisible;
 
   const activeJob = useMemo(() => {
     const matching = Object.values(jobs).filter((j) => j.nodeId === id);
@@ -363,6 +383,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   };
 
   const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (isImeEvent(e)) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
       if (!isBusy) void runNodes([id]);
@@ -404,14 +425,18 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => void handleCardDrop(e)}
     >
+      {/* Floating preset action toolbar centered above selected image node */}
+      {selected && hasImage && !versionsExpanded && <ImageActionToolbar nodeId={id} />}
+
       {/* Minimal floating label above card */}
       <div className="nc-node-float-label">
         <ImageIcon size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
-        <input
-          className="nc-float-title-input nodrag"
+        <ImeInput
+          className="nc-float-title-input nodrag nopan nokey"
           value={data.title || ''}
           placeholder="图片"
-          onChange={(e) => updateNodeData(id, { title: e.target.value })}
+          onMouseDown={(e) => e.stopPropagation()}
+          onValueChange={(title) => updateNodeData(id, { title })}
         />
         {refItems.length > 0 && (
           <span
@@ -440,7 +465,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       {/* Grounded matte artboard card (natural aspect ratio when image is loaded) */}
       <div
         className={`nc-board nc-board-media ${hasImage ? 'has-image' : ''} ${selected ? 'is-selected' : ''} ${
-          panelVisible ? 'has-analysis-panel' : ''
+          hasBottomJoined ? 'has-analysis-panel' : ''
         }`}
         style={hasImage ? undefined : { height: EMPTY_MEDIA_HEIGHT }}
       >
@@ -580,31 +605,6 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               </div>
             )}
 
-            <div className="nc-corner-slot nc-corner-tr">
-              <div className="nc-corner-group nc-glass nodrag">
-                <button
-                  type="button"
-                  className="nc-hover-action-pill"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    openMediaLightbox();
-                  }}
-                >
-                  <Maximize2 size={11} /> 查看原图
-                </button>
-                <button
-                  type="button"
-                  className="nc-hover-action-pill"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    mainFileInputRef.current?.click();
-                  }}
-                >
-                  <Upload size={11} /> 替换
-                </button>
-              </div>
-            </div>
-
             <div
               className={`nc-corner-slot nc-corner-bl ${analysisExpanded || isAnalyzing ? 'is-pinned' : ''}`}
             >
@@ -646,6 +646,15 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
           </>
         )}
       </div>
+
+      {data.inputSlot && (
+        <InputSlotPanel
+          nodeId={id}
+          slot={data.inputSlot}
+          connectedItem={slotConnectedItem}
+          hasBelowPanel={panelVisible}
+        />
+      )}
 
       {hasImage && data.analysis && (
         <ImageAnalysisPanel
@@ -824,16 +833,16 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               return <div className="nc-ref-chip-preview nowheel">{active.text}</div>;
             })()}
 
-            <textarea
+            <ImeTextarea
               ref={promptInputRef}
-              className="nc-dock-textarea nodrag nowheel"
+              className="nc-dock-textarea nodrag nowheel nopan nokey"
               value={extraPromptText}
               placeholder={
                 refItems.length > 0
                   ? '描述画面细节，点击上方 @图1 @图2 插入参考...'
                   : '描述想生成的画面（⌘/Ctrl+Enter 生成）...'
               }
-              onChange={(e) => updateNodeData(id, { extraPrompt: e.target.value })}
+              onValueChange={(extraPrompt) => updateNodeData(id, { extraPrompt })}
               onKeyDown={handleTextareaKeyDown}
             />
 

@@ -13,12 +13,19 @@ const PROMPT_ROLE_PREFIX = {
   detail: '[细节]',
 };
 
+export const SLOT_HANDLE_PREFIX = 'slot-in-';
+
+export function isSlotHandle(handle) {
+  return typeof handle === 'string' && handle.startsWith(SLOT_HANDLE_PREFIX);
+}
+
 /**
  * Determine expected handle channel ('prompt' | 'image') from handle id or node type.
  */
 export function getHandleChannel(handleId, direction, nodeType) {
   if (typeof handleId === 'string') {
     if (handleId === 'any-in') return 'any';
+    if (handleId.startsWith(SLOT_HANDLE_PREFIX)) return 'image';
     if (handleId.startsWith('prompt')) return 'prompt';
     if (handleId.startsWith('image')) return 'image';
   }
@@ -298,6 +305,7 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
   const negativePrompt = promptResult.mergedNegative.trim();
 
   // Resolve image inputs (inlineRefs + ImageNode + upstream GenerateNode active output)
+  const slotLabel = genNode.data?.inputSlot?.label || '';
   const incomingImages = edges
     .filter((e) => {
       if (e.target !== generateNodeId) return false;
@@ -308,41 +316,50 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
       return (
         e.targetHandle === 'image-in' ||
         e.targetHandle === 'any-in' ||
+        isSlotHandle(e.targetHandle) ||
         (!e.targetHandle && getHandleChannel(e.sourceHandle, 'source', srcType) === 'image')
       );
     })
     .map((e) => ({ edge: e, sourceNode: nodeMap.get(e.source) }))
     .filter((item) => Boolean(item.sourceNode))
-    .sort((a, b) => compareNodesByPosition(a.sourceNode, b.sourceNode));
+    .sort((a, b) => {
+      // Base inputs (`any-in` / `image-in`) always come before dedicated replacement slots (`slot-in-*`)
+      const aSlot = isSlotHandle(a.edge.targetHandle) ? 1 : 0;
+      const bSlot = isSlotHandle(b.edge.targetHandle) ? 1 : 0;
+      if (aSlot !== bSlot) return aSlot - bSlot;
+      return compareNodesByPosition(a.sourceNode, b.sourceNode);
+    });
 
   const referenceImages = [];
   const missingImageNodes = [];
-  const seenAssets = new Set();
+  const seenKeys = new Set();
 
   // 1. Upstream wired image / generate nodes
-  for (const { sourceNode } of incomingImages) {
+  for (const { edge, sourceNode } of incomingImages) {
+    const slotHandle = isSlotHandle(edge.targetHandle) ? String(edge.targetHandle) : null;
     let assetId = null;
     let role = 'reference';
     const title = sourceNode.data?.title || sourceNode.id;
 
     if (sourceNode.type === 'image') {
       assetId = sourceNode.data?.assetId || null;
-      role = sourceNode.data?.role || 'reference';
+      role = slotHandle ? slotLabel || 'replacement' : sourceNode.data?.role || 'reference';
     } else if (sourceNode.type === 'generate') {
       const versions = Array.isArray(sourceNode.data?.versions) ? sourceNode.data.versions : [];
       const activeId = sourceNode.data?.activeVersionId;
       const activeVersion = versions.find((v) => v.id === activeId) || versions[versions.length - 1];
       const fallbackInline = Array.isArray(sourceNode.data?.inlineRefs) ? sourceNode.data.inlineRefs[0] : null;
       assetId = activeVersion?.assetId || fallbackInline?.assetId || null;
-      role = sourceNode.data?.role || 'upstream-output';
+      role = slotHandle ? slotLabel || 'replacement' : sourceNode.data?.role || 'upstream-output';
     }
 
     if (!assetId) {
       missingImageNodes.push({ nodeId: sourceNode.id, title });
       continue;
     }
-    if (seenAssets.has(assetId)) continue;
-    seenAssets.add(assetId);
+    const dedupeKey = `${slotHandle || 'base'}:${assetId}`;
+    if (seenKeys.has(dedupeKey)) continue;
+    seenKeys.add(dedupeKey);
 
     const resolved = typeof assetResolver === 'function' ? assetResolver(assetId) : null;
     referenceImages.push({
@@ -350,6 +367,7 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
       nodeId: sourceNode.id,
       title,
       role,
+      slotHandle,
       assetId,
       filePath: resolved?.filePath || null,
       url: resolved?.url || null,
@@ -360,8 +378,8 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
   // 2. Inline reference images uploaded directly inside this GenerateNode
   const inlineRefs = Array.isArray(genNode.data?.inlineRefs) ? genNode.data.inlineRefs : [];
   for (const inlineRef of inlineRefs) {
-    if (!inlineRef?.assetId || seenAssets.has(inlineRef.assetId)) continue;
-    seenAssets.add(inlineRef.assetId);
+    if (!inlineRef?.assetId || seenKeys.has(`base:${inlineRef.assetId}`)) continue;
+    seenKeys.add(`base:${inlineRef.assetId}`);
     const resolved = typeof assetResolver === 'function' ? assetResolver(inlineRef.assetId) : null;
     referenceImages.push({
       index: referenceImages.length + 1,
@@ -380,8 +398,8 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
     const ownVersions = Array.isArray(genNode.data?.versions) ? genNode.data.versions : [];
     const ownActive =
       ownVersions.find((v) => v.id === genNode.data?.activeVersionId) || ownVersions[ownVersions.length - 1];
-    if (ownActive?.provider === 'upload' && ownActive.assetId && !seenAssets.has(ownActive.assetId)) {
-      seenAssets.add(ownActive.assetId);
+    if (ownActive?.provider === 'upload' && ownActive.assetId && !seenKeys.has(`base:${ownActive.assetId}`)) {
+      seenKeys.add(`base:${ownActive.assetId}`);
       const resolved = typeof assetResolver === 'function' ? assetResolver(ownActive.assetId) : null;
       referenceImages.push({
         index: 1,

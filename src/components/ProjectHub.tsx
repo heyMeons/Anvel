@@ -24,7 +24,28 @@ import { desktopClient } from '../lib/desktop-client';
 import { formatShortcut } from '../lib/shortcuts';
 import { useCanvasStore } from '../store/canvas-store';
 import type { BoardSummary, FolderSummary } from '../types';
+import {
+  GlassFolderCard,
+  hashString,
+  type ArtPreset,
+  type FolderFile,
+} from './GlassFolderCard';
 import { MeonMark } from './MeonMark';
+
+const FOLDER_ART_CYCLE_LIGHT: readonly (ArtPreset | 'none')[] = [
+  'aurora',
+  'none',
+  'dusk',
+  'verdant',
+  'ember',
+];
+const FOLDER_ART_CYCLE_DARK: readonly (ArtPreset | 'none')[] = [
+  'ember',
+  'dusk',
+  'aurora',
+  'verdant',
+  'none',
+];
 
 type EntrySummary = FolderSummary | BoardSummary;
 
@@ -71,27 +92,6 @@ function CoverImage({ src, alt, className }: { src: string; alt: string; classNa
   }
 
   return <img src={src} alt={alt} className={className} onError={() => setFailed(true)} />;
-}
-
-function FolderCover({ folder }: { folder: FolderSummary }) {
-  const previews = (folder.previewUrls || []).slice(0, 4);
-  if (previews.length === 0) {
-    return (
-      <div className="mc-project-cover-empty mc-folder-cover-empty">
-        <Folder size={28} strokeWidth={1.35} />
-      </div>
-    );
-  }
-
-  return (
-    <div className={`mc-folder-mosaic count-${previews.length}`}>
-      {previews.map((url, idx) => (
-        <div key={`${folder.path}-p-${idx}`} className="mc-folder-mosaic-cell">
-          <CoverImage src={url} alt={`${folder.name} 预览 ${idx + 1}`} className="mc-folder-mosaic-img" />
-        </div>
-      ))}
-    </div>
-  );
 }
 
 function BoardCover({ board }: { board: BoardSummary }) {
@@ -342,68 +342,68 @@ export function ProjectHub() {
 
   const renderFolderCard = (folder: FolderSummary) => {
     const entryIsRoot = Boolean(folder.isRoot || isRoot);
+    const previews = (folder.previewUrls || []).slice(0, 4);
+    const seed = (hashString(folder.path || folder.name) % 97) + 1;
+    const cycle = theme === 'light' ? FOLDER_ART_CYCLE_LIGHT : FOLDER_ART_CYCLE_DARK;
+    const art = cycle[hashString(folder.name) % cycle.length];
+
+    const files: FolderFile[] =
+      previews.length > 0
+        ? previews.map((url, idx) => ({
+            name: `${folder.name} #${idx + 1}`,
+            image: url,
+          }))
+        : [
+            ...(folder.boardCount > 0
+              ? [{ name: `${folder.boardCount} 个画板`, meta: '画板' }]
+              : []),
+            ...(folder.folderCount > 0
+              ? [{ name: `${folder.folderCount} 个子文件夹`, meta: '目录' }]
+              : []),
+            ...(folder.boardCount === 0 && folder.folderCount === 0
+              ? [{ name: '空文件夹', meta: '点击进入' }]
+              : []),
+          ];
+
+    const statsParts: string[] = [];
+    if (folder.folderCount > 0) statsParts.push(`${folder.folderCount} 文件夹`);
+    if (folder.boardCount > 0) statsParts.push(`${folder.boardCount} 画板`);
+    if (folder.looseImageCount > 0) statsParts.push(`${folder.looseImageCount} 图`);
+    const metaText =
+      statsParts.length > 0
+        ? `${statsParts.join(' · ')} · ${formatRelativeTime(folder.updatedAt)}`
+        : `空文件夹 · ${formatRelativeTime(folder.updatedAt)}`;
+
     return (
-      <article
+      <GlassFolderCard
         key={`folder:${folder.path}`}
-        className="mc-project-card mc-folder-card"
-        onClick={() => void listDir(folder.path)}
-      >
-        <div className="mc-project-cover">
-          <FolderCover folder={folder} />
-
-          <span className="mc-entry-kind-badge">
-            <Folder size={11} /> 文件夹
-          </span>
-
-          <div className="mc-project-card-tools" onClick={(e) => e.stopPropagation()}>
-            <button
-              type="button"
-              className="mc-card-icon-btn nc-tip"
-              data-tip="打开本地文件夹"
-              onClick={() => void openInFileManager(folder.dirPath)}
-              aria-label="打开本地文件夹"
-            >
-              <FolderOpen size={13} />
-            </button>
-            <button
-              type="button"
-              className="mc-card-icon-btn nc-tip"
-              data-tip="重命名"
-              onClick={() => openRenameModal(folder)}
-              aria-label="重命名文件夹"
-            >
-              <Edit3 size={13} />
-            </button>
-            <button
-              type="button"
-              className="mc-card-icon-btn is-danger nc-tip"
-              data-tip={entryIsRoot ? '从列表移除 / 删除' : '删除文件夹'}
-              onClick={() => openDeleteModal(folder)}
-              aria-label={entryIsRoot ? '移除或删除项目' : '删除文件夹'}
-            >
-              <Trash2 size={13} />
-            </button>
-          </div>
-        </div>
-
-        <div className="mc-project-meta">
-          <h2 className="mc-project-name" title={folder.name}>
-            {folder.name}
-          </h2>
-          <div className="mc-project-stats">
-            <span>
-              {folder.folderCount} 文件夹 · {folder.boardCount} 画板
-              {folder.looseImageCount > 0 ? ` · ${folder.looseImageCount} 图` : ''}
-            </span>
-            <span>{formatRelativeTime(folder.updatedAt)}</span>
-          </div>
-          {entryIsRoot && (
-            <div className="mc-project-location" title={folder.dirPath}>
-              {compactLocation(folder.dirPath)}
-            </div>
-          )}
-        </div>
-      </article>
+        label={folder.name}
+        meta={metaText}
+        submeta={entryIsRoot ? compactLocation(folder.dirPath) : undefined}
+        submetaTitle={entryIsRoot ? folder.dirPath : undefined}
+        tone={theme}
+        art={previews.length > 0 ? 'none' : art}
+        image={previews[0]}
+        seed={seed}
+        files={files}
+        action="more"
+        width={276}
+        appear={false}
+        onOpen={() => void listDir(folder.path)}
+        menu={[
+          { label: '打开文件夹', onSelect: () => void listDir(folder.path) },
+          {
+            label: desktopClient.platform === 'darwin' ? '在访达中显示' : '打开本地目录',
+            onSelect: () => void openInFileManager(folder.dirPath),
+          },
+          { label: '重命名', onSelect: () => openRenameModal(folder) },
+          {
+            label: entryIsRoot ? '从列表移除 / 删除' : '删除文件夹',
+            danger: true,
+            onSelect: () => openDeleteModal(folder),
+          },
+        ]}
+      />
     );
   };
 
@@ -724,7 +724,7 @@ export function ProjectHub() {
                     文件夹 <span style={{ fontVariantNumeric: 'tabular-nums' }}>({folders.length})</span>
                   </div>
                 )}
-                <div className="mc-project-grid">{folders.map(renderFolderCard)}</div>
+                <div className="mc-folder-grid">{folders.map(renderFolderCard)}</div>
               </section>
             )}
 

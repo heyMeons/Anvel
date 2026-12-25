@@ -7,6 +7,12 @@ const PROMPT_ROLE_PREFIX: Record<string, string> = {
   detail: '[细节]',
 };
 
+export const SLOT_HANDLE_PREFIX = 'slot-in-';
+
+export function isSlotHandle(handle?: string | null): boolean {
+  return typeof handle === 'string' && handle.startsWith(SLOT_HANDLE_PREFIX);
+}
+
 export function getHandleChannel(
   handleId?: string | null,
   direction?: 'source' | 'target',
@@ -14,6 +20,7 @@ export function getHandleChannel(
 ): 'prompt' | 'image' | 'any' | null {
   if (typeof handleId === 'string') {
     if (handleId === 'any-in') return 'any';
+    if (handleId.startsWith(SLOT_HANDLE_PREFIX)) return 'image';
     if (handleId.startsWith('prompt')) return 'prompt';
     if (handleId.startsWith('image')) return 'image';
   }
@@ -332,6 +339,8 @@ export interface ResolvedRefImageItem {
   url: string | null;
   assetId: string | null;
   inline?: boolean;
+  slotHandle?: string | null;
+  edgeId?: string;
 }
 
 export function resolveImageInputsPreview(
@@ -340,7 +349,10 @@ export function resolveImageInputsPreview(
   targetNodeId: string
 ): ResolvedRefImageItem[] {
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const incoming = edges
+  const target = nodeMap.get(targetNodeId);
+  const slotLabel = target?.type === 'generate' ? target.data.inputSlot?.label || '' : '';
+
+  const incomingEntries = edges
     .filter((e) => {
       if (e.target !== targetNodeId) return false;
       const srcType = nodeMap.get(e.source)?.type;
@@ -349,29 +361,40 @@ export function resolveImageInputsPreview(
       return (
         e.targetHandle === 'image-in' ||
         e.targetHandle === 'any-in' ||
+        isSlotHandle(e.targetHandle) ||
         (!e.targetHandle && getHandleChannel(e.sourceHandle, 'source', srcType) === 'image')
       );
     })
-    .map((e) => nodeMap.get(e.source))
-    .filter((n): n is CanvasNode => Boolean(n))
-    .sort(compareByPos);
+    .map((e) => ({ edge: e, src: nodeMap.get(e.source) }))
+    .filter((item): item is { edge: CanvasEdge; src: CanvasNode } => Boolean(item.src))
+    .sort((a, b) => {
+      // Base inputs (`any-in` / `image-in`) always precede dedicated replacement slots (`slot-in-*`)
+      const aSlot = isSlotHandle(a.edge.targetHandle) ? 1 : 0;
+      const bSlot = isSlotHandle(b.edge.targetHandle) ? 1 : 0;
+      if (aSlot !== bSlot) return aSlot - bSlot;
+      return compareByPos(a.src, b.src);
+    });
 
   const items: ResolvedRefImageItem[] = [];
-  const seenAssets = new Set<string>();
+  const seenKeys = new Set<string>();
 
-  for (const src of incoming) {
+  for (const { edge, src } of incomingEntries) {
+    const slotHandle = isSlotHandle(edge.targetHandle) ? String(edge.targetHandle) : null;
     if (src.type === 'image') {
-      if (src.data.assetId) {
-        if (seenAssets.has(src.data.assetId)) continue;
-        seenAssets.add(src.data.assetId);
+      const dedupeKey = src.data.assetId ? `${slotHandle || 'base'}:${src.data.assetId}` : '';
+      if (dedupeKey) {
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
       }
       items.push({
         index: items.length + 1,
         nodeId: src.id,
         title: src.data.title || '参考图',
-        role: src.data.role || 'reference',
+        role: slotHandle ? slotLabel || 'replacement' : src.data.role || 'reference',
         url: src.data.url,
         assetId: src.data.assetId,
+        slotHandle,
+        edgeId: edge.id,
       });
     } else if (src.type === 'generate') {
       const versions = src.data.versions || [];
@@ -379,26 +402,28 @@ export function resolveImageInputsPreview(
       const fallbackInline = src.data.inlineRefs?.[0];
       const assetId = active?.assetId || fallbackInline?.assetId || null;
       const url = active?.url || fallbackInline?.url || null;
-      if (assetId) {
-        if (seenAssets.has(assetId)) continue;
-        seenAssets.add(assetId);
+      const dedupeKey = assetId ? `${slotHandle || 'base'}:${assetId}` : '';
+      if (dedupeKey) {
+        if (seenKeys.has(dedupeKey)) continue;
+        seenKeys.add(dedupeKey);
       }
       items.push({
         index: items.length + 1,
         nodeId: src.id,
         title: src.data.title || '上游生图',
-        role: src.data.role || 'upstream-output',
+        role: slotHandle ? slotLabel || 'replacement' : src.data.role || 'upstream-output',
         url,
         assetId,
+        slotHandle,
+        edgeId: edge.id,
       });
     }
   }
 
-  const target = nodeMap.get(targetNodeId);
   if (target?.type === 'generate' && Array.isArray(target.data.inlineRefs)) {
     for (const inlineRef of target.data.inlineRefs) {
-      if (!inlineRef?.assetId || seenAssets.has(inlineRef.assetId)) continue;
-      seenAssets.add(inlineRef.assetId);
+      if (!inlineRef?.assetId || seenKeys.has(`base:${inlineRef.assetId}`)) continue;
+      seenKeys.add(`base:${inlineRef.assetId}`);
       items.push({
         index: items.length + 1,
         nodeId: target.id,

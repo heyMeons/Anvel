@@ -1,9 +1,10 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
 import { Check, Copy, MessageSquare, Type } from 'lucide-react';
 import { useGridSnappedHeight } from '../../lib/grid';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { PromptNodeData, PromptRole } from '../../types';
+import { ImeInput, ImeTextarea } from '../ImeInputs';
 import { NodeCornerDropdown } from './NodeCornerDropdown';
 
 const ROLE_OPTIONS: Array<{ value: PromptRole; label: string }> = [
@@ -18,11 +19,39 @@ export function PromptNode({ id, data, selected }: NodeProps & { data: PromptNod
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const openChatWithNode = useCanvasStore((s) => s.openChatWithNode);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const bodyTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const snappedHeight = useGridSnappedHeight(contentRef, 80);
   const [copied, setCopied] = useState(false);
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
 
   const activeRole = data.role || 'main';
+
+  // Focus textarea cleanly after ReactFlow measures dimensions (visibility: hidden -> visible)
+  useEffect(() => {
+    if (!selected) return;
+    let raf2 = 0;
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const active = document.activeElement;
+        if (active === titleInputRef.current || active === bodyTextareaRef.current) return;
+        const el = bodyTextareaRef.current;
+        if (el) {
+          el.focus({ preventScroll: true });
+          const end = el.value.length;
+          try {
+            el.setSelectionRange(end, end);
+          } catch {
+            // ignore
+          }
+        }
+      });
+    });
+    return () => {
+      cancelAnimationFrame(raf1);
+      cancelAnimationFrame(raf2);
+    };
+  }, [selected]);
 
   const handleCopy = async () => {
     if (!data.text) return;
@@ -39,11 +68,13 @@ export function PromptNode({ id, data, selected }: NodeProps & { data: PromptNod
     <div className="nc-artboard-wrap">
       <div className="nc-node-float-label">
         <Type size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
-        <input
-          className="nc-float-title-input nodrag"
+        <ImeInput
+          ref={titleInputRef}
+          className="nc-float-title-input nodrag nopan nokey"
           value={data.title || ''}
           placeholder="提示词"
-          onChange={(e) => updateNodeData(id, { title: e.target.value })}
+          onMouseDown={(e) => e.stopPropagation()}
+          onValueChange={(title) => updateNodeData(id, { title })}
         />
       </div>
 
@@ -57,12 +88,13 @@ export function PromptNode({ id, data, selected }: NodeProps & { data: PromptNod
         <div ref={contentRef} className="nc-grid-content">
           <div className="nc-text-artboard">
             {selected ? (
-              <textarea
-                className="nc-text-artboard-input nodrag nowheel"
-                autoFocus
+              <ImeTextarea
+                ref={bodyTextareaRef}
+                className="nc-text-artboard-input nodrag nowheel nopan nokey"
                 value={data.text || ''}
                 placeholder="输入画面主体、风格或镜头描述..."
-                onChange={(e) => updateNodeData(id, { text: e.target.value })}
+                onMouseDown={(e) => e.stopPropagation()}
+                onValueChange={(text) => updateNodeData(id, { text })}
               />
             ) : (
               <div className={`nc-text-artboard-preview ${data.text ? '' : 'is-placeholder'}`}>
