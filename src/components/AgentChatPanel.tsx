@@ -16,6 +16,11 @@ import {
   Type,
   X,
 } from 'lucide-react';
+import {
+  groupProviderModels,
+  pickTierForGroup,
+  type ModelGroup,
+} from '../lib/model-groups';
 import { useCanvasStore } from '../store/canvas-store';
 import type { CanvasNode, ProviderId } from '../types';
 
@@ -57,28 +62,30 @@ export function AgentChatPanel() {
     [providers]
   );
 
-  const modelChoices = useMemo(() => {
-    const items: Array<{ providerId: ProviderId; providerShort: string; id: string; label: string }> = [];
+  const modelGroups = useMemo(() => {
+    const items: Array<{ providerId: ProviderId; providerShort: string; group: ModelGroup }> = [];
     for (const p of connectedChatProviders) {
-      for (const m of p.models || []) {
+      for (const group of groupProviderModels(p.models || [])) {
         items.push({
           providerId: p.id,
           providerShort: p.shortName,
-          id: m.id,
-          label: m.label,
+          group,
         });
       }
     }
     return items;
   }, [connectedChatProviders]);
 
-  const activeModelChoice = useMemo(
-    () =>
-      modelChoices.find((m) => m.providerId === chatProvider && m.id === chatModel) ||
-      modelChoices[0] ||
-      null,
-    [modelChoices, chatProvider, chatModel]
-  );
+  const activeGroupChoice = useMemo(() => {
+    for (const entry of modelGroups) {
+      if (entry.providerId !== chatProvider) continue;
+      const tier = entry.group.tiers.find((t) => t.id === chatModel);
+      if (tier) return { ...entry, tier };
+    }
+    const first = modelGroups[0];
+    if (!first) return null;
+    return { ...first, tier: first.group.tiers[0] };
+  }, [modelGroups, chatProvider, chatModel]);
 
   const focusedNodes = useMemo(() => {
     const map = new Map(nodes.map((n) => [n.id, n]));
@@ -425,7 +432,7 @@ export function AgentChatPanel() {
                     场景配置
                   </button>
                 </div>
-                {modelChoices.length === 0 ? (
+                {modelGroups.length === 0 ? (
                   <button
                     type="button"
                     className="nc-at-option"
@@ -437,36 +444,77 @@ export function AgentChatPanel() {
                     <span>尚未接入 CLI，点击前往配置</span>
                   </button>
                 ) : (
-                  modelChoices.map((m) => {
-                    const isCurrent =
-                      m.providerId === activeModelChoice?.providerId &&
-                      m.id === activeModelChoice?.id;
-                    return (
-                      <button
-                        key={`${m.providerId}:${m.id}`}
-                        type="button"
-                        className={`nc-at-option ${isCurrent ? 'is-attached' : ''}`}
-                        onClick={() => {
-                          setChatModel(m.id, m.providerId);
-                          setModelMenuOpen(false);
-                        }}
-                      >
-                        <span
-                          style={{
-                            overflow: 'hidden',
-                            textOverflow: 'ellipsis',
-                            whiteSpace: 'nowrap',
-                          }}
-                        >
-                          <span className="nc-muted" style={{ marginRight: 5 }}>
-                            {m.providerShort}
-                          </span>
-                          {m.label}
-                        </span>
-                        {isCurrent && <Check size={12} style={{ flexShrink: 0 }} />}
-                      </button>
-                    );
-                  })
+                  <>
+                    <div className="nc-dock-popover-list" style={{ maxHeight: 210 }}>
+                      {modelGroups.map((entry) => {
+                        const isCurrent =
+                          entry.providerId === activeGroupChoice?.providerId &&
+                          entry.group.key === activeGroupChoice?.group.key;
+                        return (
+                          <button
+                            key={`${entry.providerId}:${entry.group.key}`}
+                            type="button"
+                            className={`nc-at-option ${isCurrent ? 'is-attached' : ''}`}
+                            onClick={() => {
+                              const picked = pickTierForGroup(
+                                entry.group,
+                                activeGroupChoice?.tier.effortKey,
+                                'chat'
+                              );
+                              setChatModel(picked.id, entry.providerId);
+                              if (!entry.group.hasEfforts) {
+                                setModelMenuOpen(false);
+                              }
+                            }}
+                          >
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              <span className="nc-muted" style={{ marginRight: 5 }}>
+                                {entry.providerShort}
+                              </span>
+                              {entry.group.label}
+                            </span>
+                            <span className="nc-row" style={{ gap: 5, flexShrink: 0 }}>
+                              {isCurrent && entry.group.hasEfforts && activeGroupChoice?.tier.effortLabel && (
+                                <span className="mc-cap-tag" style={{ height: 18, fontSize: 10.5 }}>
+                                  {activeGroupChoice.tier.effortLabel}
+                                </span>
+                              )}
+                              {isCurrent && <Check size={12} style={{ flexShrink: 0 }} />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {activeGroupChoice?.group.hasEfforts && (
+                      <div className="mc-popover-effort-bar">
+                        <span className="mc-effort-label">推理档位</span>
+                        <div className="mc-effort-seg" role="group" aria-label="对话推理档位">
+                          {activeGroupChoice.group.tiers.map((t) => (
+                            <button
+                              key={t.id}
+                              type="button"
+                              className={`mc-effort-btn ${
+                                activeGroupChoice.tier.id === t.id ? 'is-active' : ''
+                              }`}
+                              onClick={() => {
+                                setChatModel(t.id, activeGroupChoice.providerId);
+                                setModelMenuOpen(false);
+                              }}
+                            >
+                              {t.effortLabel}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             )}
@@ -530,8 +578,8 @@ export function AgentChatPanel() {
                     }}
                   >
                     <span className="nc-chat-model-btn-label">
-                      {activeModelChoice
-                        ? `${activeModelChoice.providerShort} · ${activeModelChoice.label}`
+                      {activeGroupChoice
+                        ? `${activeGroupChoice.providerShort} · ${activeGroupChoice.tier.label}`
                         : '未接入 CLI'}
                     </span>
                     <ChevronDown size={12} style={{ flexShrink: 0, opacity: 0.7 }} />

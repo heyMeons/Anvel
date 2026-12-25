@@ -68,32 +68,73 @@ function readAntigravityLocalHints() {
   return {};
 }
 
-function prioritizeAgyModels(models, defaultModel) {
-  const preferredOrder = [
-    'gemini-4-carbon-medium',
-    'gemini-4-carbon-high',
-    'gemini-4-neon-medium',
-    'gemini-4-neon-high',
-    'gemini-4-hydrogen-medium',
-    'gemini-4-hydrogen-high',
-    'claude-sonnet-5-5-medium',
-    'claude-sonnet-5-5-high',
-    'claude-opus-5-5-medium',
-    'claude-opus-5-5-high',
-  ];
-  const score = (id) => {
-    if (defaultModel && id === defaultModel) return -1;
-    const idx = preferredOrder.indexOf(id);
+const AGY_FAMILY_ORDER = [
+  'gemini neon',
+  'gemini 4 neon',
+  'gemini carbon',
+  'gemini 4 carbon',
+  'gemini hydrogen',
+  'gemini 4 hydrogen',
+  'gemini helium',
+  'claude opus 5.5',
+  'claude sonnet 5.5',
+  'orchestrator (neon)',
+  'orchestrator (carbon)',
+];
+
+const AGY_EFFORT_RANK = {
+  low: 0,
+  medium: 1,
+  high: 2,
+  xhigh: 3,
+  max: 4,
+};
+
+function parseAgyFamilyAndEffort(model) {
+  const label = String(model?.label || model?.id || '').trim();
+  const id = String(model?.id || '').trim();
+  const labelMatch = label.match(/^(.*?)\s*\((low|medium|high|xhigh|max)\)\s*$/i);
+  if (labelMatch) {
+    return {
+      family: labelMatch[1].trim().toLowerCase(),
+      effortRank: AGY_EFFORT_RANK[labelMatch[2].toLowerCase()] ?? 9,
+    };
+  }
+  const idMatch = id.match(/^(.+?)-(low|medium|high|xhigh|max)$/i);
+  if (idMatch) {
+    return {
+      family: label.toLowerCase(),
+      effortRank: AGY_EFFORT_RANK[idMatch[2].toLowerCase()] ?? 9,
+    };
+  }
+  return { family: label.toLowerCase(), effortRank: -1 };
+}
+
+export function sortAgyModelsByFamily(models) {
+  const familyScore = (fam) => {
+    const idx = AGY_FAMILY_ORDER.indexOf(fam);
     return idx >= 0 ? idx : 500;
   };
-  return [...models].sort((a, b) => score(a.id) - score(b.id));
+  return [...models].sort((a, b) => {
+    const pa = parseAgyFamilyAndEffort(a);
+    const pb = parseAgyFamilyAndEffort(b);
+    const fa = familyScore(pa.family);
+    const fb = familyScore(pb.family);
+    if (fa !== fb) return fa - fb;
+    if (pa.family !== pb.family) return pa.family.localeCompare(pb.family);
+    if (pa.effortRank !== pb.effortRank) return pa.effortRank - pb.effortRank;
+    return String(a.label || a.id).localeCompare(String(b.label || b.id));
+  });
+}
+
+function prioritizeAgyModels(models) {
+  return sortAgyModelsByFamily(models);
 }
 
 export async function discoverAgyModels({ timeoutMs = 10_000, binaryPath = null, customPath = null } = {}) {
   const bin = binaryPath || findAgyBinary(customPath);
   if (!bin) return ANTIGRAVITY_CLI_MODELS;
 
-  const hints = readAntigravityLocalHints();
   const inv = resolveWindowsShimInvocation(bin, ['models']);
   return new Promise((resolve) => {
     execFile(
@@ -108,9 +149,9 @@ export async function discoverAgyModels({ timeoutMs = 10_000, binaryPath = null,
       (err, stdout, stderr) => {
         const parsed = parseAgyModelsOutput(`${stdout || ''}\n${stderr || ''}`);
         if (!err && parsed.length > 0) {
-          resolve(prioritizeAgyModels(parsed, hints.defaultModel));
+          resolve(prioritizeAgyModels(parsed));
         } else if (parsed.length > 0) {
-          resolve(prioritizeAgyModels(parsed, hints.defaultModel));
+          resolve(prioritizeAgyModels(parsed));
         } else {
           resolve(ANTIGRAVITY_CLI_MODELS);
         }

@@ -1,5 +1,17 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 14:00 — Meon Canvas 1.5：修复设置弹窗横向滚动条与全站「先选模型、再拨推理档位」
+- **改动步骤**：
+  1. **根治设置弹窗底部横向滚动条**：定位到 `.mc-role-head` 右侧复位按钮误用向右展开的 `.nc-tip-left` 伪元素 Tooltip 叠加 `.nc-settings-body` 未设 `overflow-x: hidden` 导致横向溢出；改为 `.nc-tip-right` 并为 `.nc-settings-body` 增补 `overflow-x: hidden` 及弹性子项 `min-width: 0`。
+  2. **重构模型按家族归组排序**：重写 `server/providers/antigravity-cli.mjs` 的 `sortAgyModelsByFamily`，按固定家族顺序（`Gemini Neon / Carbon / Hydrogen / Helium`、`Claude Opus/Sonnet 5.5`、`Orchestrator`）归组并严格按 `Low → Medium → High → XHigh` 排列，彻底解决同模型各档位被打散错排的问题。
+  3. **全站统一「先选基础模型、再拨推理档位」交互**：新增 `src/lib/model-groups.ts` 统一聚合多档位模型，接入 `SettingsModal`（「模型设置」Tab 及 `CLI 接入` 折叠子项）、`GenerateNode` 底栏第 2 步模型弹窗与 `AgentChatPanel` 模型菜单——下拉/列表只展示去重后的基础模型（如 AGY 23 项精简为 8 项），选定多档位模型后下方自动展示独立「推理档位」分段拨杆（`Low | Medium | High | XHigh`），切换模型自动尽量保留当前档位。
+- **涉及范围**：`server/providers/antigravity-cli.mjs`、`src/lib/model-groups.ts`（新增）、`src/components/SettingsModal.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/components/AgentChatPanel.tsx`、`src/styles/app.css`、`tests/providers.test.mjs`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `4f5bdd4`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `739.20 kB` / gzip `209.40 kB`）；`npm test` **27/27** 通过（含新增 `sortAgyModelsByFamily` 单元测试）。
+  - 浏览器实测（`1280×800`，隔离临时目录，0 控制台报错）：设置弹窗「模型设置」与展开后的「CLI 接入」底部均无横向滚动条；设置下拉与生图节点底栏均有序展示 8 个基础模型，点击 `Gemini Neon` 后展示 `Low | Medium | High | XHigh` 分段拨杆并能准确切换生效。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`；已重启运行最新版 `Meon Canvas.app`。
+
 ## 2026-12-25 13:48 — Meon Canvas 1.4：关闭前强制落盘、任务中断二次确认、视角自动保存与异常中断自愈
 - **改动步骤**：
   1. **补齐自动保存与关闭前落盘闭环**：`canvas-store.ts` 新增 `hasPendingDirty`、`inflightSavePromise`、`saveViewport`（`CanvasWorkspace` 平移/缩放结束 `onMoveEnd` 自动防抖保存视角）与 `prepareForClose()`；Electron 主进程在关闭窗口或退出前先通过 `meon:window:prepare-close` 等待渲染进程把尚未过 420ms 防抖期的编辑落盘至仍存活的本地服务，避免旧版 `before-quit` 先杀服务导致最后一段编辑丢失。

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ConfigStore } from '../server/config-store.mjs';
-import { parseAgyModelsOutput } from '../server/providers/antigravity-cli.mjs';
+import { parseAgyModelsOutput, sortAgyModelsByFamily } from '../server/providers/antigravity-cli.mjs';
 import {
   discoverProviderCatalog,
   pickConnectedProvider,
@@ -273,4 +273,28 @@ test('ConfigStore persists analysisProvider and analysisModel cleanly', () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('sortAgyModelsByFamily groups variants of the same model together ordered Low to XHigh', () => {
+  const scrambled = [
+    { id: 'gemini-4-carbon-high', label: 'Gemini Carbon (High)' },
+    { id: 'gemini-4-neon-xhigh', label: 'Gemini Neon (XHigh)' },
+    { id: 'gemini-helium-low', label: 'Gemini Helium (Low)' },
+    { id: 'gemini-4-carbon-low', label: 'Gemini Carbon (Low)' },
+    { id: 'gemini-4-neon-low', label: 'Gemini Neon (Low)' },
+    { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' },
+    { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+    { id: 'gemini-4-neon-medium', label: 'Gemini Neon (Medium)' },
+  ];
+  const sorted = sortAgyModelsByFamily(scrambled).map((m) => m.id);
+  assert.deepEqual(sorted, [
+    'gemini-4-neon-low',
+    'gemini-4-neon-medium',
+    'gemini-4-neon-high',
+    'gemini-4-neon-xhigh',
+    'gemini-4-carbon-low',
+    'gemini-4-carbon-medium',
+    'gemini-4-carbon-high',
+    'gemini-helium-low',
+  ]);
 });

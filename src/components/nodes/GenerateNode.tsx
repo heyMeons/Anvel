@@ -35,6 +35,11 @@ import {
 } from '../../lib/dag';
 import { EMPTY_MEDIA_HEIGHT } from '../../lib/grid';
 import { describeJobError } from '../../lib/job-error';
+import {
+  findModelGroupSelection,
+  groupProviderModels,
+  pickTierForGroup,
+} from '../../lib/model-groups';
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { AspectRatio, GenerateNodeData, ImageCount, ProviderId } from '../../types';
@@ -991,7 +996,11 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                             />
                             <span>{p.name}</span>
                             <span className="nc-muted">
-                              {p.connected ? `(${p.models.length})` : p.installed ? '去接入' : '未安装'}
+                              {p.connected
+                                ? `(${groupProviderModels(p.models).length})`
+                                : p.installed
+                                  ? '去接入'
+                                  : '未安装'}
                             </span>
                           </span>
                           <ChevronRight size={13} style={{ opacity: 0.7 }} />
@@ -1002,57 +1011,103 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                 </div>
               )}
 
-              {/* Step 2 Popover: Choose Model for Selected CLI */}
-              {dockPanel?.type === 'model' && modelPopoverProvider && (
-                <div className="nc-dock-popover nc-glass">
-                  <div className="nc-dock-popover-head">
-                    <button
-                      type="button"
-                      className="nc-hover-action-pill"
-                      style={{ height: 22, padding: '0 6px' }}
-                      onClick={() => setDockPanel({ type: 'cli' })}
-                    >
-                      <ArrowLeft size={11} /> 返回重选 CLI
-                    </button>
-                    <span>
-                      第 2 步 · {cliShortName(modelPopoverProvider.id)} 模型 (
-                      {modelPopoverProvider.models.length})
-                    </span>
-                  </div>
+              {/* Step 2 Popover: Choose Base Model, then Reasoning Effort Toggle */}
+              {dockPanel?.type === 'model' && modelPopoverProvider && (() => {
+                const groups = groupProviderModels(modelPopoverProvider.models);
+                const selectedInProvider =
+                  currentProviderId === modelPopoverProvider.id
+                    ? findModelGroupSelection(groups, data.model)
+                    : null;
+                return (
+                  <div className="nc-dock-popover nc-glass">
+                    <div className="nc-dock-popover-head">
+                      <button
+                        type="button"
+                        className="nc-hover-action-pill"
+                        style={{ height: 22, padding: '0 6px' }}
+                        onClick={() => setDockPanel({ type: 'cli' })}
+                      >
+                        <ArrowLeft size={11} /> 返回重选 CLI
+                      </button>
+                      <span>
+                        第 2 步 · {cliShortName(modelPopoverProvider.id)} 模型 ({groups.length})
+                      </span>
+                    </div>
 
-                  <div className="nc-dock-popover-list">
-                    {modelPopoverProvider.models.map((m) => {
-                      const isCurrentModel =
-                        currentProviderId === modelPopoverProvider.id && data.model === m.id;
-                      return (
-                        <button
-                          key={m.id}
-                          type="button"
-                          className={`nc-at-option ${isCurrentModel ? 'is-attached' : ''}`}
-                          onClick={() => {
-                            updateNodeData(id, {
-                              provider: modelPopoverProvider.id,
-                              model: m.id,
-                            });
-                            setDockPanel(null);
-                          }}
-                        >
-                          <span
-                            style={{
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                              whiteSpace: 'nowrap',
+                    <div className="nc-dock-popover-list">
+                      {groups.map((g) => {
+                        const isCurrentGroup = selectedInProvider?.group.key === g.key;
+                        return (
+                          <button
+                            key={g.key}
+                            type="button"
+                            className={`nc-at-option ${isCurrentGroup ? 'is-attached' : ''}`}
+                            onClick={() => {
+                              const pickedTier = pickTierForGroup(
+                                g,
+                                selectedInProvider?.tier.effortKey,
+                                'imageGen'
+                              );
+                              updateNodeData(id, {
+                                provider: modelPopoverProvider.id,
+                                model: pickedTier.id,
+                              });
+                              if (!g.hasEfforts) {
+                                setDockPanel(null);
+                              }
                             }}
                           >
-                            {m.label}
-                          </span>
-                          {isCurrentModel && <Check size={12} style={{ flexShrink: 0 }} />}
-                        </button>
-                      );
-                    })}
+                            <span
+                              style={{
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                              }}
+                            >
+                              {g.label}
+                            </span>
+                            <span className="nc-row" style={{ gap: 6, flexShrink: 0 }}>
+                              {isCurrentGroup && g.hasEfforts && selectedInProvider?.tier.effortLabel && (
+                                <span className="mc-cap-tag" style={{ height: 18, fontSize: 10.5 }}>
+                                  {selectedInProvider.tier.effortLabel}
+                                </span>
+                              )}
+                              {isCurrentGroup && <Check size={12} style={{ flexShrink: 0 }} />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {selectedInProvider?.group.hasEfforts && (
+                      <div className="mc-popover-effort-bar">
+                        <span className="mc-effort-label">推理档位</span>
+                        <div className="mc-effort-seg" role="group" aria-label="推理档位">
+                          {selectedInProvider.group.tiers.map((t) => {
+                            const isTierActive = selectedInProvider.tier.id === t.id;
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                className={`mc-effort-btn ${isTierActive ? 'is-active' : ''}`}
+                                onClick={() => {
+                                  updateNodeData(id, {
+                                    provider: modelPopoverProvider.id,
+                                    model: t.id,
+                                  });
+                                  setDockPanel(null);
+                                }}
+                              >
+                                {t.effortLabel}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </div>
-              )}
+                );
+              })()}
 
               {/* Preset Tags Popover */}
               {dockPanel?.type === 'preset' && activePresetCategory && (
