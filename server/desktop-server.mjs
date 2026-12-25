@@ -222,6 +222,25 @@ export async function startDesktopServer({
     };
   }
 
+  function buildActivityStatus() {
+    const runningJobs = jobRunner?.getActiveCount?.() || 0;
+    const runningAnalyses = analysisRunner?.getActiveCount?.() || 0;
+    const chatStreaming = Boolean(chatRunner?.isStreaming?.());
+    const details = [];
+    if (runningJobs > 0) details.push(`${runningJobs} 个生图任务正在执行`);
+    if (runningAnalyses > 0) details.push(`${runningAnalyses} 个画面分析正在进行`);
+    if (chatStreaming) details.push('1 轮 Agent 对话正在回复');
+    return {
+      runningJobs,
+      runningAnalyses,
+      chatStreaming,
+      totalActive: runningJobs + runningAnalyses + (chatStreaming ? 1 : 0),
+      activeBoardPath,
+      activeBoardName,
+      details,
+    };
+  }
+
   function openBoardContext(relPath, { force = false } = {}) {
     const { normPath, absPath } = workspaceFs.resolvePath(relPath, {
       mustExist: true,
@@ -238,6 +257,7 @@ export async function startDesktopServer({
     abortActiveRunners();
     activeBoardPath = normPath;
     storage = new BoardStorage(absPath);
+    storage.reconcileInterruptedState();
     activeBoardName = storage.loadCanvas().name || path.basename(absPath);
     const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
 
@@ -388,6 +408,11 @@ export async function startDesktopServer({
           providers: getProviderCatalog(configStore),
           runtimeInfo: buildRuntimeInfo(),
         });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/activity') {
+        sendJson(req, res, 200, buildActivityStatus());
         return;
       }
 

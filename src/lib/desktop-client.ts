@@ -1,5 +1,15 @@
 import type { DevRuntimeInfo, ServiceStatus } from '../types';
 
+export interface PrepareCloseReport {
+  ok: boolean;
+  flushed: boolean;
+  saveError?: string | null;
+  activeJobs: number;
+  activeAnalyses: number;
+  chatStreaming: boolean;
+  activeBoardName?: string | null;
+}
+
 export interface MeonDesktopBridge {
   platform: string;
   getServiceStatus: () => Promise<ServiceStatus>;
@@ -19,6 +29,7 @@ export interface MeonDesktopBridge {
   reloadWindow: () => Promise<DevRuntimeInfo>;
   onLiveReload: (callback: (info: { source: string; path: string }) => void) => () => void;
   onServerChanged: (callback: (info: { file: string }) => void) => () => void;
+  onPrepareClose?: (callback: () => Promise<PrepareCloseReport> | PrepareCloseReport) => () => void;
   pickDirectory: (options?: { title?: string; defaultPath?: string }) => Promise<string | null>;
   pickFile: (options?: { title?: string; defaultPath?: string }) => Promise<string | null>;
   openPathInOs: (targetPath: string) => Promise<string>;
@@ -150,7 +161,9 @@ class DesktopClient {
   async stopService(): Promise<ServiceStatus> {
     if (window.meonDesktop) {
       const status = await window.meonDesktop.stopService();
-      this.setConnection('', '');
+      if (!status?.canceled) {
+        this.setConnection('', '');
+      }
       return status;
     }
     this.webRunning = false;
@@ -167,7 +180,7 @@ class DesktopClient {
   async restartService(): Promise<ServiceStatus> {
     if (window.meonDesktop) {
       const status = await window.meonDesktop.restartService();
-      if (status.running && status.httpOrigin && status.token) {
+      if (!status?.canceled && status.running && status.httpOrigin && status.token) {
         this.setConnection(status.httpOrigin, status.token);
       }
       return status;
@@ -260,6 +273,10 @@ class DesktopClient {
 
   onServerChanged(cb: (info: { file: string }) => void): () => void {
     return window.meonDesktop?.onServerChanged(cb) || (() => {});
+  }
+
+  onPrepareClose(cb: () => Promise<PrepareCloseReport> | PrepareCloseReport): () => void {
+    return window.meonDesktop?.onPrepareClose?.(cb) || (() => {});
   }
 
   async pickDirectory(options?: { title?: string; defaultPath?: string }): Promise<string | null> {

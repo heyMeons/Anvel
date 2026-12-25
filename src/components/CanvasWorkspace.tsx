@@ -103,6 +103,7 @@ function FlowInner() {
   const onEdgesChange = useCanvasStore((s) => s.onEdgesChange);
   const onConnect = useCanvasStore((s) => s.onConnect);
   const setViewport = useCanvasStore((s) => s.setViewport);
+  const saveViewport = useCanvasStore((s) => s.saveViewport);
   const addNode = useCanvasStore((s) => s.addNode);
   const cloneNodeInPlace = useCanvasStore((s) => s.cloneNodeInPlace);
   const duplicateNode = useCanvasStore((s) => s.duplicateNode);
@@ -659,7 +660,7 @@ function FlowInner() {
         connectionRadius={32}
         onNodeDragStart={handleNodeDragStart}
         onMove={(_ev, vp) => setViewport(vp)}
-        onMoveEnd={(_ev, vp) => setViewport(vp)}
+        onMoveEnd={(_ev, vp) => saveViewport(vp)}
         onPaneContextMenu={handlePaneContextMenu}
         onNodeContextMenu={handleNodeContextMenu}
         deleteKeyCode={['Backspace', 'Delete']}

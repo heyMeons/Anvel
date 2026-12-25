@@ -18,8 +18,13 @@ export class JobRunner {
     this.boardPath = boardPath;
     this.getCatalog = getCatalog || (() => getProviderCatalog(this.configStore));
     this.activeControllers = new Map(); // jobId -> AbortController
+    this.pendingJobIds = new Set(); // queued or currently executing jobIds
     this.writeLock = Promise.resolve();
     this.disposed = false;
+  }
+
+  getActiveCount() {
+    return this.pendingJobIds.size;
   }
 
   abortAll() {
@@ -28,6 +33,7 @@ export class JobRunner {
       controller.abort();
     }
     this.activeControllers.clear();
+    this.pendingJobIds.clear();
   }
 
   async #withBoardLock(fn) {
@@ -167,6 +173,7 @@ export class JobRunner {
       controller.abort();
       this.activeControllers.delete(jobId);
     }
+    this.pendingJobIds.delete(jobId);
     return this.#updateJob(jobId, {
       status: 'cancelled',
       progress: '已取消',
@@ -229,6 +236,7 @@ export class JobRunner {
         updatedAt: new Date().toISOString(),
       });
       jobByNode.set(nodeId, { job, binaryPath: execSpec.binaryPath });
+      this.pendingJobIds.add(jobId);
       createdJobs.push(job);
       this.broadcast('job:updated', job);
     }
@@ -255,7 +263,10 @@ export class JobRunner {
           const { job, binaryPath } = entry;
 
           const latestJob = this.storage.getJob(job.id);
-          if (!latestJob || latestJob.status === 'cancelled') continue;
+          if (!latestJob || latestJob.status === 'cancelled') {
+            this.pendingJobIds.delete(job.id);
+            continue;
+          }
 
           const latestCanvas = this.storage.loadCanvas();
           const resolved = latestCanvas
@@ -313,6 +324,7 @@ export class JobRunner {
             }
 
             this.activeControllers.delete(job.id);
+            this.pendingJobIds.delete(job.id);
             if (!this.disposed && !controller.signal.aborted && lastAttached) {
               this.#updateJob(job.id, {
                 status: 'succeeded',
@@ -326,6 +338,7 @@ export class JobRunner {
             }
           } catch (err) {
             this.activeControllers.delete(job.id);
+            this.pendingJobIds.delete(job.id);
             if (!this.disposed && !controller.signal.aborted) {
               this.failJob(job.id, err);
             }

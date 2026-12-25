@@ -35,6 +35,10 @@ let mainWindow = null;
 let serviceProc = null;
 let startingPromise = null;
 let syncedWorkspaceDir = null;
+let confirmedQuit = false;
+let quitCheckInProgress = false;
+let closeCheckInProgress = false;
+let allowWindowClose = false;
 let serviceState = {
   running: false,
   httpOrigin: null,
@@ -774,7 +778,18 @@ function createMainWindow() {
     }
   });
 
+  win.on('close', (event) => {
+    if (confirmedQuit || allowWindowClose) return;
+    event.preventDefault();
+    if (process.platform !== 'darwin') {
+      void handleQuitRequest();
+      return;
+    }
+    void handleMacWindowClose(win);
+  });
+
   win.on('closed', () => {
+    allowWindowClose = false;
     clearWatchers();
     if (mainWindow === win) mainWindow = null;
   });
@@ -784,11 +799,235 @@ function createMainWindow() {
   return win;
 }
 
+function queryBackendActivity(timeoutMs = 1500) {
+  if (!serviceState.running || !serviceState.httpOrigin || !serviceState.token) {
+    return Promise.resolve(null);
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (val) => {
+      if (settled) return;
+      settled = true;
+      resolve(val);
+    };
+    try {
+      const target = new URL('/api/activity', serviceState.httpOrigin);
+      const req = http.get(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: target.pathname,
+          headers: { 'X-Canvas-Token': serviceState.token },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => {
+            if (res.statusCode !== 200) {
+              done(null);
+              return;
+            }
+            try {
+              done(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            } catch {
+              done(null);
+            }
+          });
+        }
+      );
+      req.setTimeout(timeoutMs, () => {
+        req.destroy();
+        done(null);
+      });
+      req.on('error', () => done(null));
+    } catch {
+      done(null);
+    }
+  });
+}
+
+function requestRendererPrepareClose(win, timeoutMs = 3000) {
+  if (!win || win.isDestroyed() || !win.webContents || win.webContents.isDestroyed()) {
+    return Promise.resolve(null);
+  }
+  const reqId = crypto.randomUUID();
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      ipcMain.removeListener('meon:window:prepare-close-reply', onReply);
+      resolve(null);
+    }, timeoutMs);
+
+    const onReply = (_event, replyId, payload) => {
+      if (replyId !== reqId) return;
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      ipcMain.removeListener('meon:window:prepare-close-reply', onReply);
+      resolve(payload || null);
+    };
+
+    ipcMain.on('meon:window:prepare-close-reply', onReply);
+    try {
+      win.webContents.send('meon:window:prepare-close', reqId);
+    } catch {
+      clearTimeout(timer);
+      ipcMain.removeListener('meon:window:prepare-close-reply', onReply);
+      resolve(null);
+    }
+  });
+}
+
+async function inspectShutdownWork(win) {
+  // Always flush pending edits in renderer FIRST while the local HTTP server is still alive
+  const [rendererReport, backendActivity] = await Promise.all([
+    requestRendererPrepareClose(win),
+    queryBackendActivity(),
+  ]);
+
+  const runningJobs = Math.max(
+    Number(rendererReport?.activeJobs || 0),
+    Number(backendActivity?.runningJobs || 0)
+  );
+  const runningAnalyses = Math.max(
+    Number(rendererReport?.activeAnalyses || 0),
+    Number(backendActivity?.runningAnalyses || 0)
+  );
+  const chatStreaming = Boolean(rendererReport?.chatStreaming || backendActivity?.chatStreaming);
+  const totalActive = runningJobs + runningAnalyses + (chatStreaming ? 1 : 0);
+  const saveError =
+    typeof rendererReport?.saveError === 'string' && rendererReport.saveError.trim()
+      ? rendererReport.saveError.trim()
+      : null;
+
+  const lines = [];
+  if (runningJobs > 0) lines.push(`• ${runningJobs} 个生图任务正在执行`);
+  if (runningAnalyses > 0) lines.push(`• ${runningAnalyses} 个画面分析正在进行`);
+  if (chatStreaming) lines.push('• 1 轮 Agent 对话正在生成回复');
+  if (saveError) lines.push(`• 画板自动保存失败：${saveError}`);
+
+  return {
+    runningJobs,
+    runningAnalyses,
+    chatStreaming,
+    totalActive,
+    saveError,
+    lines,
+  };
+}
+
+async function confirmStopActiveService(win) {
+  const status = await inspectShutdownWork(win);
+  if (status.totalActive === 0 && !status.saveError) return true;
+  const detailParts = [
+    ...status.lines,
+    '',
+    '停止本地服务会立即中断上述未完成的任务，尚未产出的图片、分析结果或未完成的回复会丢失；此前已完成保存的画板节点与图片均已落盘，不会丢失。',
+  ];
+  const res = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
+    type: 'warning',
+    title: '确认停止本地服务',
+    message: '当前仍有任务正在运行，确定要停止本地服务吗？',
+    detail: detailParts.join('\n'),
+    buttons: ['取消', '停止并中断任务'],
+    defaultId: 0,
+    cancelId: 0,
+  });
+  return res.response === 1;
+}
+
+async function handleMacWindowClose(win) {
+  if (closeCheckInProgress) return;
+  closeCheckInProgress = true;
+  try {
+    const status = await inspectShutdownWork(win);
+    if (status.saveError) {
+      const res = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
+        type: 'warning',
+        title: '画板尚未保存',
+        message: '最近一次画板修改自动保存失败，确定关闭窗口吗？',
+        detail: `${status.lines.join('\n')}\n\n直接关闭窗口可能导致最后一段编辑未写入 canvas.json 而丢失。`,
+        buttons: ['留在此页面', '仍然关闭'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (res.response !== 1) return;
+    } else if (status.totalActive > 0) {
+      const res = await dialog.showMessageBox(win && !win.isDestroyed() ? win : undefined, {
+        type: 'info',
+        title: '当前有任务正在运行',
+        message: '关闭窗口后，后台本地服务将继续执行当前任务',
+        detail: `${status.lines.join('\n')}\n\n• 已修改的画板节点已自动保存到本地文件夹。\n• 点击程序坞 Meon Canvas 图标可随时回到窗口查看产出结果。\n• 若选择完全退出软件（⌘Q），未完成的任务将被中断。`,
+        buttons: ['保持窗口打开', '关闭窗口（后台继续运行）'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (res.response !== 1) return;
+    }
+
+    if (win && !win.isDestroyed()) {
+      allowWindowClose = true;
+      win.close();
+    }
+  } finally {
+    closeCheckInProgress = false;
+  }
+}
+
+async function handleQuitRequest() {
+  if (confirmedQuit || quitCheckInProgress) return;
+  quitCheckInProgress = true;
+  try {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    const status = await inspectShutdownWork(win);
+
+    if (status.saveError || status.totalActive > 0) {
+      const consequences = [];
+      if (status.saveError) {
+        consequences.push('• 最后一次未成功落盘的画板编辑将丢失。');
+      }
+      if (status.totalActive > 0) {
+        consequences.push('• 正在进行的生图、画面分析或 Agent 对话会被立即中断，尚未产出的图片和未完成的回复将丢失。');
+      }
+      consequences.push('• 此前已完成保存的画板、提示词与已生成图片均已自动落盘到本地文件夹，不会受影响。');
+
+      const res = await dialog.showMessageBox(win || undefined, {
+        type: 'warning',
+        title: '确认退出 Meon Canvas',
+        message:
+          status.totalActive > 0
+            ? '当前仍有任务正在执行，退出软件将中断任务'
+            : '当前画板存在未保存的修改，确定退出吗？',
+        detail: `${status.lines.join('\n')}\n\n关闭软件后：\n${consequences.join('\n')}`,
+        buttons: ['取消退出', '仍要退出'],
+        defaultId: 0,
+        cancelId: 0,
+      });
+      if (res.response !== 1) return;
+    }
+
+    confirmedQuit = true;
+    clearWatchers();
+    await stopLocalService();
+    app.quit();
+  } finally {
+    quitCheckInProgress = false;
+  }
+}
+
 function registerIpcHandlers() {
   ipcMain.handle('meon:service:status', () => ({ ...serviceState }));
   ipcMain.handle('meon:service:start', () => startLocalService());
-  ipcMain.handle('meon:service:stop', () => stopLocalService());
+  ipcMain.handle('meon:service:stop', async () => {
+    const ok = await confirmStopActiveService(mainWindow);
+    if (!ok) return { ...serviceState, canceled: true };
+    return stopLocalService();
+  });
   ipcMain.handle('meon:service:restart', async () => {
+    const ok = await confirmStopActiveService(mainWindow);
+    if (!ok) return { ...serviceState, canceled: true };
     await stopLocalService();
     return startLocalService();
   });
@@ -956,14 +1195,9 @@ if (!gotLock) {
     }
   });
 
-  let quitting = false;
   app.on('before-quit', (event) => {
-    if (quitting) return;
-    quitting = true;
-    clearWatchers();
-    if (serviceProc) {
-      event.preventDefault();
-      void stopLocalService().finally(() => app.quit());
-    }
+    if (confirmedQuit) return;
+    event.preventDefault();
+    void handleQuitRequest();
   });
 }

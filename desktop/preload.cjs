@@ -35,6 +35,22 @@ contextBridge.exposeInMainWorld('meonDesktop', {
     ipcRenderer.on('meon:server-source-changed', listener);
     return () => ipcRenderer.removeListener('meon:server-source-changed', listener);
   },
+  onPrepareClose: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = async (_event, reqId) => {
+      try {
+        const result = await callback();
+        ipcRenderer.send('meon:window:prepare-close-reply', reqId, result || { ok: true });
+      } catch (err) {
+        ipcRenderer.send('meon:window:prepare-close-reply', reqId, {
+          ok: false,
+          saveError: err instanceof Error ? err.message : String(err),
+        });
+      }
+    };
+    ipcRenderer.on('meon:window:prepare-close', listener);
+    return () => ipcRenderer.removeListener('meon:window:prepare-close', listener);
+  },
 
   pickDirectory: (options) => ipcRenderer.invoke('meon:dialog:pick-directory', options || {}),
   pickFile: (options) => ipcRenderer.invoke('meon:dialog:pick-file', options || {}),

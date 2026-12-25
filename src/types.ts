@@ -215,6 +215,7 @@ export interface DevRuntimeInfo {
 
 export interface ServiceStatus {
   running: boolean;
+  canceled?: boolean;
   httpOrigin: string | null;
   token: string | null;
   port: number | null;

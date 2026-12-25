@@ -1,5 +1,16 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 13:48 — Meon Canvas 1.4：关闭前强制落盘、任务中断二次确认、视角自动保存与异常中断自愈
+- **改动步骤**：
+  1. **补齐自动保存与关闭前落盘闭环**：`canvas-store.ts` 新增 `hasPendingDirty`、`inflightSavePromise`、`saveViewport`（`CanvasWorkspace` 平移/缩放结束 `onMoveEnd` 自动防抖保存视角）与 `prepareForClose()`；Electron 主进程在关闭窗口或退出前先通过 `meon:window:prepare-close` 等待渲染进程把尚未过 420ms 防抖期的编辑落盘至仍存活的本地服务，避免旧版 `before-quit` 先杀服务导致最后一段编辑丢失。
+  2. **新增关闭/退出/停止服务二次确认机制**：`server/desktop-server.mjs` 新增 `GET /api/activity` 汇总 `JobRunner`、`AnalysisRunner`、`AgentChatRunner` 实时活跃任务数；`desktop/main.mjs` 在 `Cmd+Q` 退出、Windows 关窗或设置中点停止/热重启且存在运行中任务或保存失败时弹出原生二次确认框，明确告知会被中断的未完成任务与已自动落盘不受影响的范围；macOS 点红叉关窗且有后台任务时提示服务将继续后台运行（按 `⌘Q` 才会中断）；用户点取消时返回 `canceled: true` 不误断 SSE 连接。
+  3. **异常崩溃/强退自愈**：`BoardStorage.reconcileInterruptedState()` 在冷打开画板时自动将上次异常退出遗留的 `queued/running/awaiting_agent` 生图任务、`analyzing` 画面分析与 `streaming` 对话转为可重试的中断状态，消除永久转圈假死。
+- **涉及范围**：`desktop/main.mjs`、`desktop/preload.cjs`、`server/storage.mjs`、`server/job-runner.mjs`、`server/analysis.mjs`、`server/agent-chat.mjs`、`server/desktop-server.mjs`、`src/lib/desktop-client.ts`、`src/store/canvas-store.ts`、`src/components/CanvasWorkspace.tsx`、`src/types.ts`、`tests/desktop-server.test.mjs`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `78530d5`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `node --check desktop/main.mjs desktop/preload.cjs` 通过；`npm run build` 通过（`dist/app.html` `732.01 kB` / gzip `207.03 kB`）；`npm test` **26/26** 通过（含新增 `/api/activity` 与异常中断冷重启自愈集成测试）。
+  - 双端打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`；已按要求重新打开最新版 `Meon Canvas.app`。
+
 ## 2026-12-25 13:41 — Meon Canvas 1.3：方案一画板加载过渡、双层桌面端标题栏规范与精简折叠版设置页
 - **改动步骤**：
   1. **落地「方案一」进入画板前轻量 Loading 过渡**：`canvas-store.ts` 扩展 `loadingLabel`/`loadingHint` 与单调递增防竞态序列 `boardTransitionSeq`，在 `openBoard` / `createBoard` / `convertFolderToBoard` 期间拉起毛玻璃 Loading 遮罩，等待 `canvas.json` 读取与目录图片同步完成且至少经过双 `requestAnimationFrame` 首帧对齐后再自动收起；切目录、返回、停止服务或删画板时同步清理状态防卡死。

@@ -58,6 +58,10 @@ export class AgentChatRunner {
     this.disposed = false;
   }
 
+  isStreaming() {
+    return Boolean(this.activeTurn);
+  }
+
   abortAll() {
     this.disposed = true;
     if (this.activeTurn) {

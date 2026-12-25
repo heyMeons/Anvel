@@ -654,4 +654,85 @@ export class BoardStorage {
     atomicWriteJson(this.chatPath, normalized);
     return normalized;
   }
+
+  /**
+   * Reconcile orphaned running/analyzing/streaming records left behind by a previous
+   * quit or unexpected crash when reopening a board cold.
+   */
+  reconcileInterruptedState() {
+    const now = new Date().toISOString();
+    let jobsFixed = 0;
+    let analysesFixed = 0;
+    let chatsFixed = 0;
+
+    // 1. Orphaned queued/running/awaiting_agent jobs
+    let jobsChanged = false;
+    for (const [jobId, job] of Object.entries(this.jobsMap)) {
+      if (
+        job &&
+        (job.status === 'queued' || job.status === 'running' || job.status === 'awaiting_agent')
+      ) {
+        this.jobsMap[jobId] = {
+          ...job,
+          status: 'failed',
+          progress: '上次关闭软件时任务已中断',
+          error: '上次关闭软件时该生图任务被中断，未产出结果，可点击重试',
+          updatedAt: now,
+          finishedAt: now,
+        };
+        jobsChanged = true;
+        jobsFixed += 1;
+      }
+    }
+    if (jobsChanged) {
+      atomicWriteJson(this.jobsIndexPath, this.jobsMap);
+    }
+
+    // 2. Orphaned analyzing image nodes in canvas.json
+    const canvas = this.loadCanvas();
+    let canvasChanged = false;
+    const nextNodes = (canvas.nodes || []).map((n) => {
+      if (n?.data?.analysis?.status === 'analyzing') {
+        canvasChanged = true;
+        analysesFixed += 1;
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            analysis: {
+              ...n.data.analysis,
+              status: 'error',
+              error: '上次关闭软件时画面分析被中断，请重新分析',
+            },
+          },
+        };
+      }
+      return n;
+    });
+    if (canvasChanged) {
+      this.saveCanvas({ ...canvas, nodes: nextNodes });
+    }
+
+    // 3. Orphaned streaming chat turns in .meon/chats/chat.json
+    const chat = this.loadChatSession();
+    let chatChanged = false;
+    const nextMessages = (chat.messages || []).map((m) => {
+      if (m?.status === 'streaming') {
+        chatChanged = true;
+        chatsFixed += 1;
+        return {
+          ...m,
+          status: 'cancelled',
+          statusNote: '上次退出时已中断',
+          text: m.text || '（上次关闭软件时本轮回复被中断）',
+        };
+      }
+      return m;
+    });
+    if (chatChanged) {
+      this.saveChatSession({ ...chat, messages: nextMessages });
+    }
+
+    return { jobsFixed, analysesFixed, chatsFixed };
+  }
 }

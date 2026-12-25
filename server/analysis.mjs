@@ -339,6 +339,10 @@ export class AnalysisRunner {
     this.disposed = false;
   }
 
+  getActiveCount() {
+    return this.running.size;
+  }
+
   abortAll() {
     this.disposed = true;
     for (const controller of this.running.values()) {

@@ -12,7 +12,7 @@ import {
   autoLayoutNodesClient,
   validateEdgeClient,
 } from '../lib/dag';
-import { desktopClient } from '../lib/desktop-client';
+import { desktopClient, type PrepareCloseReport } from '../lib/desktop-client';
 import { snapCoord, snapPosition } from '../lib/grid';
 import { describeJobError } from '../lib/job-error';
 import type {
@@ -263,6 +263,8 @@ interface CanvasStoreState {
   onEdgesChange: (changes: EdgeChange<CanvasEdge>[]) => void;
   onConnect: (connection: Connection) => void;
   setViewport: (vp: Viewport) => void;
+  saveViewport: (vp: Viewport) => void;
+  prepareForClose: () => Promise<PrepareCloseReport>;
 
   addNode: (
     type: CanvasNode['type'],
@@ -338,6 +340,9 @@ interface CanvasStoreState {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
+let inflightSavePromise: Promise<void> | null = null;
+let hasPendingDirty = false;
+let lastSavedViewport: Viewport | null = null;
 let eventSource: EventSource | null = null;
 let unsubs: Array<() => void> = [];
 let boardTransitionSeq = 0;
@@ -489,19 +494,38 @@ function pruneRestoredDismissed(currentDismissed: string[], nodes: CanvasNode[])
 
 async function flushSaveNow(state: CanvasStoreState) {
   clearPendingSave();
-  if (!state.activeBoard || !state.httpOrigin || !state.token) return;
-  await desktopClient.request('POST', '/api/board/save', {
-    path: state.activeBoard.path,
-    nodes: state.nodes,
-    edges: state.edges,
-    viewport: state.viewport,
-    dismissedFiles: state.dismissedFiles,
-    clientId: CLIENT_ID,
-  });
+  if (inflightSavePromise) {
+    await inflightSavePromise.catch(() => {});
+  }
+  if (!state.activeBoard || !state.httpOrigin || !state.token) {
+    hasPendingDirty = false;
+    return;
+  }
+  const run = desktopClient
+    .request('POST', '/api/board/save', {
+      path: state.activeBoard.path,
+      nodes: state.nodes,
+      edges: state.edges,
+      viewport: state.viewport,
+      dismissedFiles: state.dismissedFiles,
+      clientId: CLIENT_ID,
+    })
+    .then(() => {
+      hasPendingDirty = false;
+      lastSavedViewport = state.viewport ? { ...state.viewport } : null;
+    });
+  inflightSavePromise = run;
+  try {
+    await run;
+  } finally {
+    if (inflightSavePromise === run) {
+      inflightSavePromise = null;
+    }
+  }
 }
 
 function flushSaveKeepalive(state: CanvasStoreState) {
-  if (!saveTimer) return;
+  if (!saveTimer && !hasPendingDirty) return;
   clearPendingSave();
   if (!state.activeBoard || !state.httpOrigin || !state.token) return;
   try {
@@ -524,6 +548,19 @@ function flushSaveKeepalive(state: CanvasStoreState) {
   } catch {
     // ignore unload save failure
   }
+}
+
+function countActiveWork(state: CanvasStoreState) {
+  const activeJobs = Object.values(state.jobs).filter(
+    (j) => j.status === 'queued' || j.status === 'running' || j.status === 'awaiting_agent'
+  ).length;
+  const activeAnalyses = state.nodes.filter(
+    (n) => n.type === 'generate' && n.data.analysis?.status === 'analyzing'
+  ).length;
+  const chatStreaming = Boolean(
+    state.chatSession?.messages?.some((m) => m.status === 'streaming')
+  );
+  return { activeJobs, activeAnalyses, chatStreaming };
 }
 
 const TRANSIENT_UI_RESET = {
@@ -570,12 +607,17 @@ function backfillEmptyGenerateNodes(
 
 function scheduleSave(get: () => CanvasStoreState, set: (partial: Partial<CanvasStoreState>) => void) {
   if (saveTimer) clearTimeout(saveTimer);
+  hasPendingDirty = true;
   set({ savingState: 'saving' });
   saveTimer = setTimeout(async () => {
+    saveTimer = null;
     const state = get();
-    if (!state.activeBoard) return;
-    try {
-      const res = await desktopClient.request<{
+    if (!state.activeBoard) {
+      hasPendingDirty = false;
+      return;
+    }
+    const req = desktopClient
+      .request<{
         board?: BoardSummary;
         siblingBoards?: BoardSummary[];
       }>('POST', '/api/board/save', {
@@ -585,15 +627,29 @@ function scheduleSave(get: () => CanvasStoreState, set: (partial: Partial<Canvas
         viewport: state.viewport,
         dismissedFiles: state.dismissedFiles,
         clientId: CLIENT_ID,
+      })
+      .then((res) => {
+        if (!saveTimer) {
+          hasPendingDirty = false;
+          lastSavedViewport = state.viewport ? { ...state.viewport } : null;
+        }
+        set({
+          savingState: saveTimer ? 'saving' : 'saved',
+          ...(res.board ? { activeBoard: res.board } : {}),
+          ...(res.siblingBoards ? { siblingBoards: res.siblingBoards } : {}),
+        });
+      })
+      .catch((err) => {
+        set({ savingState: 'error' });
+        state.pushToast('error', `自动保存失败: ${err instanceof Error ? err.message : String(err)}`);
       });
-      set({
-        savingState: 'saved',
-        ...(res.board ? { activeBoard: res.board } : {}),
-        ...(res.siblingBoards ? { siblingBoards: res.siblingBoards } : {}),
-      });
-    } catch (err) {
-      set({ savingState: 'error' });
-      state.pushToast('error', `自动保存失败: ${err instanceof Error ? err.message : String(err)}`);
+    inflightSavePromise = req;
+    try {
+      await req;
+    } finally {
+      if (inflightSavePromise === req) {
+        inflightSavePromise = null;
+      }
     }
   }, 420);
 }
@@ -856,14 +912,27 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     for (const u of unsubs) u();
     unsubs = [];
 
-    const onUnload = () => {
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      const state = get();
+      flushSaveKeepalive(state);
+      if (!desktopClient.isElectron) {
+        const work = countActiveWork(state);
+        const busy = work.activeJobs > 0 || work.activeAnalyses > 0 || work.chatStreaming;
+        const dirty = hasPendingDirty || state.savingState === 'saving' || state.savingState === 'error';
+        if (busy || dirty) {
+          e.preventDefault();
+          e.returnValue = '';
+        }
+      }
+    };
+    const onPageHide = () => {
       flushSaveKeepalive(get());
     };
-    window.addEventListener('beforeunload', onUnload);
-    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    window.addEventListener('pagehide', onPageHide);
     unsubs.push(
-      () => window.removeEventListener('beforeunload', onUnload),
-      () => window.removeEventListener('pagehide', onUnload)
+      () => window.removeEventListener('beforeunload', onBeforeUnload),
+      () => window.removeEventListener('pagehide', onPageHide)
     );
 
     document.documentElement.setAttribute('data-platform', desktopClient.platform);
@@ -879,7 +948,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       }),
       desktopClient.onServerChanged((info) => {
         set({ serverChangedHint: info.file });
-      })
+      }),
+      desktopClient.onPrepareClose(() => get().prepareForClose())
     );
 
     const devInfo = await desktopClient.getDevRuntimeInfo();
@@ -932,11 +1002,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   stopService: async () => {
-    boardTransitionSeq += 1;
     await flushSaveNow(get()).catch(() => {});
+    const status = await desktopClient.stopService();
+    if (status?.canceled) return;
+    boardTransitionSeq += 1;
     clearPendingSave();
     disconnectSse();
-    await desktopClient.stopService();
     set({
       ...TRANSIENT_UI_RESET,
       serviceState: 'stopped',
@@ -961,10 +1032,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   restartService: async () => {
     await flushSaveNow(get()).catch(() => {});
     clearPendingSave();
-    set({ serviceState: 'starting', serverChangedHint: null });
-    disconnectSse();
     try {
       const status = await desktopClient.restartService();
+      if (status?.canceled) return;
+      set({ serviceState: 'starting', serverChangedHint: null });
+      disconnectSse();
       if (!status.running || !status.httpOrigin || !status.token) {
         throw new Error('重启本地服务失败');
       }
@@ -1467,6 +1539,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
     const theme = payload.config?.theme === 'light' ? 'light' : 'dark';
     applyThemeToDom(theme);
+    const initialVp = payload.canvas?.viewport || { x: 0, y: 0, zoom: 1 };
+    lastSavedViewport = { ...initialVp };
+    hasPendingDirty = false;
 
     set({
       ready: true,
@@ -1674,6 +1749,56 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   setViewport: (viewport) => set({ viewport }),
+
+  saveViewport: (viewport) => {
+    set({ viewport });
+    if (!get().activeBoard) return;
+    const prev = lastSavedViewport;
+    const moved =
+      !prev ||
+      Math.abs(prev.x - viewport.x) > 1 ||
+      Math.abs(prev.y - viewport.y) > 1 ||
+      Math.abs(prev.zoom - viewport.zoom) > 0.005;
+    if (moved) {
+      scheduleSave(get, set);
+    }
+  },
+
+  prepareForClose: async () => {
+    const state = get();
+    let saveError: string | null = null;
+    let flushed = true;
+
+    const needsFlush =
+      Boolean(saveTimer) ||
+      Boolean(inflightSavePromise) ||
+      hasPendingDirty ||
+      state.savingState === 'saving' ||
+      state.savingState === 'error';
+
+    if (needsFlush && state.activeBoard && state.httpOrigin && state.token) {
+      try {
+        await flushSaveNow(get());
+        set({ savingState: 'saved' });
+      } catch (err) {
+        flushed = false;
+        saveError = err instanceof Error ? err.message : String(err);
+        set({ savingState: 'error' });
+      }
+    }
+
+    const latest = get();
+    const work = countActiveWork(latest);
+    return {
+      ok: flushed && !saveError,
+      flushed,
+      saveError,
+      activeJobs: work.activeJobs,
+      activeAnalyses: work.activeAnalyses,
+      chatStreaming: work.chatStreaming,
+      activeBoardName: latest.activeBoard?.name || latest.canvasName || null,
+    };
+  },
 
   pushHistory: () => {
     const state = get();

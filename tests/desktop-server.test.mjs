@@ -621,3 +621,95 @@ test('POST /api/config/update persists role-based model selections and GET /api/
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('GET /api/activity reports live status and reopening board reconciles interrupted tasks cleanly', async () => {
+  const { BoardStorage } = await import('../server/storage.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-reconcile-test-'));
+  const server = await startDesktopServer({
+    workspaceDir: tmpDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+  try {
+    const actIdle = await apiJson(server.origin, server.token, 'GET', '/api/activity');
+    assert.equal(actIdle.status, 200);
+    assert.equal(actIdle.json.totalActive, 0);
+
+    const created = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: '',
+      name: '中断恢复测试',
+    });
+    assert.equal(created.status, 200);
+    const boardPath = created.json.board.path;
+    const boardDir = created.json.board.dirPath;
+
+    // Simulate an abrupt crash leaving orphaned running job, analyzing node, and streaming chat on disk
+    const rawStorage = new BoardStorage(boardDir);
+    const canvas = rawStorage.loadCanvas();
+    rawStorage.saveCanvas({
+      ...canvas,
+      nodes: [
+        {
+          id: 'gen-crash',
+          type: 'generate',
+          position: { x: 0, y: 0 },
+          data: {
+            title: '中断图',
+            versions: [],
+            analysis: { status: 'analyzing', expanded: true },
+          },
+        },
+      ],
+    });
+    rawStorage.createJobRecord({
+      id: 'job-crash-1',
+      nodeId: 'gen-crash',
+      nodeTitle: '中断图',
+      status: 'running',
+      createdAt: new Date().toISOString(),
+    });
+    rawStorage.saveChatSession({
+      engine: 'codex-cli',
+      model: 'gpt-6.3-astra',
+      messages: [
+        { id: 'u1', role: 'user', text: '帮我改图', status: 'done', createdAt: new Date().toISOString() },
+        { id: 'a1', role: 'assistant', text: '', status: 'streaming', statusNote: '生成中', createdAt: new Date().toISOString() },
+      ],
+    });
+
+    // Simulate reopening in a fresh server instance (cold reopen after crash/quit)
+    const freshServer = await startDesktopServer({
+      workspaceDir: tmpDir,
+      port: 0,
+      persistPointer: false,
+      htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+    });
+    try {
+      const reopened = await apiJson(freshServer.origin, freshServer.token, 'POST', '/api/board/open', {
+        path: boardPath,
+      });
+      assert.equal(reopened.status, 200);
+      const node = reopened.json.canvas.nodes.find((n) => n.id === 'gen-crash');
+      assert.equal(node.data.analysis.status, 'error');
+      assert.match(node.data.analysis.error, /中断/);
+
+      const job = reopened.json.jobs.find((j) => j.id === 'job-crash-1');
+      assert.equal(job.status, 'failed');
+      assert.match(job.error, /中断/);
+
+      const msg = reopened.json.chatSession.messages.find((m) => m.id === 'a1');
+      assert.equal(msg.status, 'cancelled');
+      assert.match(msg.text, /中断/);
+
+      const actAfter = await apiJson(freshServer.origin, freshServer.token, 'GET', '/api/activity');
+      assert.equal(actAfter.status, 200);
+      assert.equal(actAfter.json.totalActive, 0);
+    } finally {
+      await freshServer.close();
+    }
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
