@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
 
-const origin = process.env.NC_ORIGIN;
-const token = process.env.NC_TOKEN;
-const defaultCanvasId = process.env.NC_CANVAS_ID || '';
+const origin = process.env.MEON_ORIGIN || process.env.NC_ORIGIN;
+const token = process.env.MEON_TOKEN || process.env.NC_TOKEN;
+const defaultBoardPath =
+  process.env.MEON_BOARD_PATH || process.env.MEON_CANVAS_ID || process.env.NC_CANVAS_ID || '';
 
 if (!origin || !token) {
-  console.error('Missing NC_ORIGIN or NC_TOKEN environment variables.');
+  console.error('Missing MEON_ORIGIN/NC_ORIGIN or MEON_TOKEN/NC_TOKEN environment variables.');
   process.exit(1);
 }
 
@@ -53,10 +54,10 @@ async function request(method, pathStr, body = null) {
   return json;
 }
 
-const canvasId = getFlag('canvas', defaultCanvasId);
+const boardPath = getFlag('board', getFlag('canvas', defaultBoardPath));
 
 if (cmd === 'get-graph') {
-  const q = canvasId ? `?canvasId=${encodeURIComponent(canvasId)}` : '';
+  const q = boardPath ? `?path=${encodeURIComponent(boardPath)}` : '';
   const data = await request('GET', `/api/agent/graph${q}`);
   console.log(JSON.stringify(data, null, 2));
 } else if (cmd === 'mutate') {
@@ -79,7 +80,7 @@ if (cmd === 'get-graph') {
     process.exit(1);
   }
   const data = await request('POST', '/api/agent/mutate', {
-    canvasId,
+    path: boardPath || undefined,
     operations,
   });
   console.log(JSON.stringify(data, null, 2));
@@ -90,12 +91,12 @@ if (cmd === 'get-graph') {
     process.exit(1);
   }
   const data = await request('POST', '/api/agent/attach-image', {
-    canvasId,
+    path: boardPath || undefined,
     nodeId: getFlag('node', '') || null,
     imagePath: filePath,
     summary: getFlag('summary', ''),
     promptSnapshot: getFlag('prompt', ''),
-    modelLabel: getFlag('model', 'Antigravity Agent'),
+    modelLabel: getFlag('model', 'Meon Agent'),
     title: getFlag('title', 'Agent 生成图'),
   });
   console.log(JSON.stringify(data, null, 2));

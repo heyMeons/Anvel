@@ -1,5 +1,26 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 13:03 — Meon Canvas 1.1：Swarm 全面审计修复、P0 启动超时根治、嵌套文件夹与任意目录挂载升级
+- **改动步骤**：
+  1. **根治实机 P0「本地服务启动超时」**：定位并修复 `desktop/main.mjs` 中 `utilityProcess.fork` 误将 `cwd` 设为 `app.asar` 文件导致打包版静默超时的问题，改为 `useLocalServer ? devDir : (app.isPackaged ? process.resourcesPath : APP_ROOT)`；补齐 `spawn`/`error` 诊断、`startingPromise` 防重入锁、尾部 8KB `stderr` 截断与剔除透传 `ELECTRON_RUN_AS_NODE`；`package.json` 补 `NSDocumentsFolderUsageDescription` 并改 `identity: "-"` 绑定 `Info.plist` 与 `com.meon.canvas`。
+  2. **完成 4 路 Swarm 审计与全部 P0/P1/P2 修复**：
+     - 外壳与热更新：`app.asar` 排除前端冗余 `node_modules` 与多余图标（体积从 **35 MB 瘦身至 1.02 MB，-97%**）；修复 `vite emptyOutDir: true` 导致 `fs.watch` 失效（改盯 `devDir` 父目录并校 `mtimeMs`）；收紧 `will-navigate` 与 `setWindowOpenHandler`；新增 Electron 原生 `saveImage` IPC（跨源可靠另存为）与 `syncWorkspaceDir` IPC；修复画布页 macOS `hiddenInset` 缺失 `.mc-drag-bar` 拖拽盲区与全局文件拖放拦截；修复 Windows `dev-live.mjs` 空格路径与进程树清理。
+     - 服务端与跨平台 CLI：修复 `setWorkspaceDir("")` 污染 `process.cwd()`、重命名当前项目后 runner 写回旧目录、Windows 保留设备名（`CON/PRN/AUX/NUL/COM1-9/LPT1-9`）、`discoverAgyModels` 绕过 `.cmd/.bat` shim、`canvas-bridge-cli.mjs` 强依赖系统 `node`（兼容 `MEON_*`/`NC_*` 并支持 Electron `ELECTRON_RUN_AS_NODE=1` 回退）、损坏 `canvases/*.json` 500、`assets/toString` 原型崩溃、畸形 URI/大文件防护、CORS 收窄与 `timingSafeEqual`、任务预校验/取消 `queued`/跨 CLI 回退与 URL 全量重水合；删除死代码 `server/http-server.mjs` 与 `createStarterCanvas`。
+     - 前端体验与 `meon-ui-ux`：切换/新建/重命名/重启/关窗前统一 flush 420ms 防抖保存；`LightboxModal` 跨源保存、状态重置与 `Esc` 关闭；`SettingsModal` 手输自定义 CLI 路径直连「一键接入」与目录直应用；新建节点默认选中、底栏多图按视口居中阶梯错开；纯浏览器模式友好中文提示；动态跨平台快捷键 `src/lib/shortcuts.ts`；弹窗层级与 `Esc` 消费修复、浅色对比度与无障碍细节完善。
+  3. **架构升级：嵌套文件夹 + 画板即文件夹 + `projects.json` 任意目录挂载清单**：
+     - 新建 `server/workspace-fs.mjs`（替换 `project-manager.mjs`）并重构 `server/storage.mjs` 为单画板文件夹引擎 `BoardStorage`（含 `canvas.json`、`uploads/`、`outputs/`、隐藏 `.meon/{jobs,chats,logs}`）。
+     - 普通文件夹可无限嵌套；含 `canvas.json` 的文件夹即为画板；直接复制进画板文件夹的有效图片在打开/点同步时自动读入画布（删除外部图片节点记入 `dismissedFiles` 不复活且保留原图）；松散图片普通文件夹支持一键「转为画板」。
+     - 引入 `<workspaceDir>/projects.json` 独立挂载清单：新建顶层项目（文件夹/空白画板）可任选本地保存位置；支持「导入已有文件夹」零拷贝挂载他人分享来的整套嵌套画板与逻辑；顶层移除默认保留本地原文件（勾选才永久删盘）；删 `projects.json` 列表即归零。
+- **涉及范围**：`desktop/*`、`server/*`（新增 `fs-utils.mjs`、`workspace-fs.mjs`，删除 `http-server.mjs`、`project-manager.mjs`）、`scripts/*`、`package.json`、`.github/workflows/build-release.yml`、`src/*`（新增 `src/lib/shortcuts.ts`）、`tests/*`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `97f5c95`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`tsc --noEmit && vite build`，`dist/app.html` `713.61 kB` / gzip `202.82 kB`，0 外部 CDN）。
+  - `npm test` 全部通过：**21/21**（8.4s，含嵌套目录、手拷图自动同步、`dismissedFiles`、任意 `baseDir` 新建、零拷贝导入与幂等、默认安全移除、重命名/删除/容错/安全边界）。
+  - 双端打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`（102M）、`release/mac-arm64/Meon Canvas.app`（`app.asar` `1.02 MB`、`codesign --verify --deep --strict` 通过、含 `NSDocumentsFolderUsageDescription`）、`release/Meon Canvas-1.0.0-win.zip`（112M，含 `Meon Canvas.exe` 与瘦身 `app.asar`）；两包均已解包 `server/canvas-bridge-cli.mjs`。
+  - 打包版真机压测：`Meon Canvas.app` 内 `utilityProcess.fork` 连续 3 轮启停全部 `142–158 ms` 启动、`~1 ms` 退出、`exitCode=0`、零残留进程；真机启动 3.2s 干净退出。
+  - 浏览器 E2E 走查（1280×800）：启动页、空态新建/导入已有文件夹、嵌套面包屑、画板自动读入磁盘 `sample-ref.png`、0 节点空白画布与底部前 3 项顺序一致、设置 `projects.json` 与 CLI 卡片、顶层安全移除弹窗均通过，零 JS 报错与零横向溢出。
+- **后续观察项**：创建「输入提示词」节点后外层已自动 `selected`，内部 `<textarea>` 可进一步优化挂载自动 focus；浅色模式下设置弹窗内模型标签与禁用按钮对比度可微调加深；当前本机如仍有重打包前启动的旧 `Meon Canvas` 实例（PID `39425`），需先退出再打开新包。
+
 ## 2026-12-25 12:04 — Meon Canvas 1.0：续接完成纯本地跨平台桌面端、热更新外壳与双端打包
 - **改动步骤**：
   1. 从 OpenCode 停顿点（仅复制 `meon-canvas` 及 5 个顶层文件）接续，初始化本地 Git 仓库（`main` 分支，基线 `2da8774`）并安装全部依赖（402 包）。
@@ -9,10 +30,6 @@
   5. 重构前端三阶段工作流并全面更名 Meon Canvas：新增 `ServiceLauncher`、`ProjectHub`、`MeonMark`、`desktop-client.ts`，重构 `CanvasWorkspace`（0 节点居中 3 快捷按钮）、`Toolbar`（返回项目 + 多画布切换 + 全屏切换 + 底部前 3 项统一为「上传图片 / 空白图片节点 / 输入提示词」）、`SettingsModal`（4 CLI 卡片一键接入/测试/目录与热更新配置）、`AgentChatPanel` 与 `GenerateNode`（自动路由任意已接入 CLI）；修复真机走查发现的 3 处体验细节（面板展开时隐藏 Orb Tooltip、未安装 CLI 禁用一键接入、限制模型列表高度并加深浅色次要文字对比度）。
   6. 自主假设：`integrative` 按 OpenCode 已确认决策对接 Antigravity CLI（`agy`）；Windows 在 macOS 下产出免安装绿色版 `.zip`（含 `Meon Canvas.exe`），另配 `.github/workflows/build-release.yml` 供 Windows Runner 一键打 NSIS `.exe` 安装向导。
 - **涉及范围**：`package.json`、`package-lock.json`、`app.html`、`vite.config.ts`、`.github/workflows/build-release.yml`、`scripts/generate-icons.mjs`、`scripts/dev-live.mjs`、`assets/icons/*`、`desktop/*`、`server/*`（删除 `server/index.mjs`）、`src/*`（删除 `src/lib/mcp-client.ts`）、`tests/*`（删除 `tests/mcp-server.test.mjs`，新增 `tests/desktop-server.test.mjs`）；未修改隔壁 `node-canvas`。
-- **回档锚点**：Git 分支 `main`，修改前基线 Commit `2da8774`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `2da8774`（检查点 Commit `97f5c95`）。
 - **验证结果**：
-  - `npm run build`（`tsc --noEmit && vite build`）：通过，`dist/app.html` 676.96 kB（gzip 194.39 kB），零外部 CDN 资源依赖。
-  - `npm test`：17/17 全部通过（含项目管理、0 节点空白画布、多画布、图片上传封面、SSE、`canvas-bridge-cli.mjs`、CLI 一键接入与删配置重置）。
-  - 浏览器真机走查（1280×800）：启动服务页 / 项目空态 / 0 节点画布与工具栏前 3 项顺序 / 设置弹窗自动探测 `agy v1.6.4`、`codex v0.180.0-alpha.5.1`、`claude v2.1.138` 并接入测试通过 / 深浅主题无溢出、零控制台报错。
-  - 打包与冒烟：`release/Meon Canvas-1.0.0-arm64.dmg`（107M）、`release/mac-arm64/Meon Canvas.app`（实机启动存活且 `app.asar` ESM 服务健康检查返回 200）、`release/Meon Canvas-1.0.0-win.zip`（116M，含 `Meon Canvas.exe`）；两包均正确解包 `server/canvas-bridge-cli.mjs`。
-  - 环境洁净：`~/Documents/MeonCanvas` 未被测试数据污染；临时目录已清理。
+  - `npm run build` 通过（`dist/app.html` 676.96 kB），`npm test` 17/17 通过，浏览器真机走查 6/6 通过。

@@ -59,6 +59,7 @@ export async function runGeminiPrint({
   bin,
   prompt,
   cwd,
+  assetsDir,
   model,
   env,
   signal,
@@ -71,6 +72,9 @@ export async function runGeminiPrint({
   fs.mkdirSync(cwd, { recursive: true });
 
   const args = ['-p', prompt, '--yolo'];
+  if (assetsDir && fs.existsSync(assetsDir)) {
+    args.push('--include-directories', assetsDir);
+  }
   if (model) {
     args.push('-m', model);
   }

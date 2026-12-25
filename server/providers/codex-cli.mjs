@@ -135,6 +135,18 @@ function buildCodexInstruction({ prompt, negativePrompt, aspectRatio, referenceI
   return lines.join('\n');
 }
 
+let activeCodexJobs = 0;
+const claimedCodexImages = new Set();
+
+function rememberClaimedImage(filePath) {
+  if (!filePath) return;
+  claimedCodexImages.add(filePath);
+  if (claimedCodexImages.size > 200) {
+    const first = claimedCodexImages.values().next().value;
+    claimedCodexImages.delete(first);
+  }
+}
+
 export async function generateWithCodexCli({
   binaryPath,
   customPath,
@@ -193,70 +205,80 @@ export async function generateWithCodexCli({
   const startedAt = Date.now();
   let threadId = null;
   const textFragments = [];
-  onProgress?.('正在启动 Codex CLI 生图...');
+  activeCodexJobs += 1;
+  try {
+    onProgress?.('正在启动 Codex CLI 生图...');
 
-  const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
-    cwd: jobDir,
-    timeoutMs: 240_000,
-    signal,
-    onLine: (line) => {
-      try {
-        const evt = JSON.parse(line);
-        if (evt.thread_id && !threadId) {
-          threadId = evt.thread_id;
-        }
-        if (evt.type === 'thread.started' && evt.thread_id) {
-          threadId = evt.thread_id;
-          onProgress?.('Codex 会话已建立，准备生图...');
-        } else if (evt.type === 'item.started' && evt.item?.type) {
-          if (String(evt.item.type).includes('image')) {
-            onProgress?.('Codex 正在生成图像...');
+    const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
+      cwd: jobDir,
+      timeoutMs: 240_000,
+      signal,
+      onLine: (line) => {
+        try {
+          const evt = JSON.parse(line);
+          if (evt.thread_id && !threadId) {
+            threadId = evt.thread_id;
           }
-        } else if (evt.type === 'item.completed' && evt.item?.text) {
-          textFragments.push(String(evt.item.text));
+          if (evt.type === 'thread.started' && evt.thread_id) {
+            threadId = evt.thread_id;
+            onProgress?.('Codex 会话已建立，准备生图...');
+          } else if (evt.type === 'item.started' && evt.item?.type) {
+            if (String(evt.item.type).includes('image')) {
+              onProgress?.('Codex 正在生成图像...');
+            }
+          } else if (evt.type === 'item.completed' && evt.item?.text) {
+            textFragments.push(String(evt.item.text));
+          }
+        } catch {
+          textFragments.push(line);
         }
-      } catch {
-        textFragments.push(line);
+      },
+    });
+
+    const afterMs = startedAt - 2500;
+    const codexGenRoot = path.join(os.homedir(), '.codex', 'generated_images');
+    const lastMessage = fs.existsSync(lastMsgPath) ? fs.readFileSync(lastMsgPath, 'utf8') : '';
+
+    // Layer 1: file inside jobDir
+    let foundPath = findNewestImageInDir(jobDir, { afterMs, recursive: true });
+
+    // Layer 2: thread-specific generated_images folder
+    if (!foundPath && threadId) {
+      foundPath = findNewestImageInDir(path.join(codexGenRoot, threadId), {
+        afterMs,
+        recursive: true,
+      });
+    }
+
+    // Layer 3: explicit text path match first, then global ~/.codex/generated_images only when
+    // no other Codex job is running concurrently and the image has not already been claimed.
+    if (!foundPath) {
+      const candidates = extractImagePathsFromText([lastMessage, stdout, ...textFragments].join('\n'), {
+        afterMs,
+      });
+      foundPath = candidates.find((p) => !claimedCodexImages.has(p)) || null;
+    }
+    if (!foundPath && activeCodexJobs === 1) {
+      const candidate = findNewestImageInDir(codexGenRoot, { afterMs, recursive: true });
+      if (candidate && !claimedCodexImages.has(candidate)) {
+        foundPath = candidate;
       }
-    },
-  });
+    }
 
-  const afterMs = startedAt - 2500;
-  const codexGenRoot = path.join(os.homedir(), '.codex', 'generated_images');
-  const lastMessage = fs.existsSync(lastMsgPath) ? fs.readFileSync(lastMsgPath, 'utf8') : '';
+    if (!foundPath) {
+      const errPreview = (stderr || lastMessage || stdout || '').trim().slice(-400);
+      throw new Error(
+        `Codex CLI 未产出有效图片 (exit=${code})${errPreview ? `: ${errPreview}` : ''}`
+      );
+    }
 
-  // Layer 1: file inside jobDir
-  let foundPath = findNewestImageInDir(jobDir, { afterMs, recursive: true });
-
-  // Layer 2: thread-specific generated_images folder
-  if (!foundPath && threadId) {
-    foundPath = findNewestImageInDir(path.join(codexGenRoot, threadId), {
-      afterMs,
-      recursive: true,
-    });
+    rememberClaimedImage(foundPath);
+    return {
+      filePath: foundPath,
+      modelLabel: model || 'gpt-6-astra',
+      rawOutput: (lastMessage || textFragments.join('\n')).slice(0, 1000),
+    };
+  } finally {
+    activeCodexJobs = Math.max(0, activeCodexJobs - 1);
   }
-
-  // Layer 3: global ~/.codex/generated_images modified strictly after job started, or text path match
-  if (!foundPath) {
-    foundPath = findNewestImageInDir(codexGenRoot, { afterMs, recursive: true });
-  }
-  if (!foundPath) {
-    const candidates = extractImagePathsFromText([lastMessage, stdout, ...textFragments].join('\n'), {
-      afterMs,
-    });
-    foundPath = candidates[0] || null;
-  }
-
-  if (!foundPath) {
-    const errPreview = (stderr || lastMessage || stdout || '').trim().slice(-400);
-    throw new Error(
-      `Codex CLI 未产出有效图片 (exit=${code})${errPreview ? `: ${errPreview}` : ''}`
-    );
-  }
-
-  return {
-    filePath: foundPath,
-    modelLabel: model || 'gpt-6-astra',
-    rawOutput: (lastMessage || textFragments.join('\n')).slice(0, 1000),
-  };
 }

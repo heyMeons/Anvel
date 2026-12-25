@@ -216,11 +216,12 @@ async function runClaudeAnalysis({ bin, imagePath, jobDir, assetsDir, model, sig
   return { code: res.code, stderr: res.stderr, texts: [res.text, res.stdout] };
 }
 
-async function runGeminiAnalysis({ bin, imagePath, jobDir, model, signal }) {
+async function runGeminiAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal }) {
   const res = await runGeminiPrint({
     bin,
     prompt: buildAnalysisInstruction(imagePath),
     cwd: jobDir,
+    assetsDir,
     model,
     signal,
     timeoutMs: 180_000,
@@ -261,6 +262,7 @@ export async function analyzeImageFile({
   };
 
   let lastRun = null;
+  let lastError = null;
   for (const entry of ordered) {
     if (signal?.aborted) throw new Error('任务已取消');
     const useModel =
@@ -269,15 +271,21 @@ export async function analyzeImageFile({
         : undefined;
 
     let run;
-    if (entry.id === 'antigravity-cli') {
-      run = await runAgyAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
-    } else if (entry.id === 'codex-cli') {
-      run = await runCodexAnalysis({ bin: entry.binaryPath, imagePath, jobDir, model: useModel, signal });
-    } else if (entry.id === 'claude-cli') {
-      run = await runClaudeAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
-    } else if (entry.id === 'gemini-cli') {
-      run = await runGeminiAnalysis({ bin: entry.binaryPath, imagePath, jobDir, model: useModel, signal });
-    } else {
+    try {
+      if (entry.id === 'antigravity-cli') {
+        run = await runAgyAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
+      } else if (entry.id === 'codex-cli') {
+        run = await runCodexAnalysis({ bin: entry.binaryPath, imagePath, jobDir, model: useModel, signal });
+      } else if (entry.id === 'claude-cli') {
+        run = await runClaudeAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
+      } else if (entry.id === 'gemini-cli') {
+        run = await runGeminiAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
+      } else {
+        continue;
+      }
+    } catch (err) {
+      if (signal?.aborted) throw new Error('任务已取消');
+      lastError = err;
       continue;
     }
 
@@ -288,17 +296,21 @@ export async function analyzeImageFile({
     }
   }
 
+  if (!lastRun && lastError) {
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+  const errTail = lastError ? ` (${lastError instanceof Error ? lastError.message : String(lastError)})` : '';
   const preview = (lastRun?.stderr || lastRun?.texts?.find(Boolean) || '').trim().slice(-300);
-  throw new Error(`分析结果解析失败 (exit=${lastRun?.code ?? '?'})${preview ? `: ${preview}` : ''}`);
+  throw new Error(`分析结果解析失败 (exit=${lastRun?.code ?? '?'})${preview ? `: ${preview}` : ''}${errTail}`);
 }
 
 export function resolveNodeImageAsset(node) {
   if (!node) return null;
-  if (node.type === 'image') return node.data?.assetId || null;
+  if (node.type === 'image') return node.data?.file || node.data?.assetId || null;
   if (node.type === 'generate') {
     const versions = Array.isArray(node.data?.versions) ? node.data.versions : [];
     const active = versions.find((v) => v.id === node.data?.activeVersionId) || versions.at(-1);
-    return active?.assetId || null;
+    return active?.file || active?.assetId || null;
   }
   return null;
 }
@@ -321,10 +333,20 @@ export class AnalysisRunner {
     this.getCatalog = getCatalog || (() => getProviderCatalog(this.configStore));
     this.analyze = analyze;
     this.running = new Map();
+    this.disposed = false;
   }
 
-  patchAnalysis(canvasId, nodeId, patch) {
-    const canvas = this.storage.loadCanvas(canvasId);
+  abortAll() {
+    this.disposed = true;
+    for (const controller of this.running.values()) {
+      controller.abort();
+    }
+    this.running.clear();
+  }
+
+  patchAnalysis(nodeId, patch) {
+    if (this.disposed) return null;
+    const canvas = this.storage.loadCanvas();
     if (!canvas) return null;
     const idx = canvas.nodes.findIndex((n) => n.id === nodeId);
     if (idx < 0) return null;
@@ -341,9 +363,9 @@ export class AnalysisRunner {
     return saved;
   }
 
-  start({ canvasId, nodeId }) {
-    const canvas = this.storage.loadCanvas(canvasId);
-    if (!canvas) throw new Error(`Canvas not found: ${canvasId}`);
+  start({ nodeId }) {
+    const canvas = this.storage.loadCanvas();
+    if (!canvas) throw new Error('找不到当前画板');
     const node = canvas.nodes.find((n) => n.id === nodeId);
     if (!node || (node.type !== 'generate' && node.type !== 'image')) {
       throw new Error(`图片节点不存在: ${nodeId}`);
@@ -359,7 +381,7 @@ export class AnalysisRunner {
 
     const provider = node.data?.provider || '';
     const model = node.data?.model || '';
-    this.patchAnalysis(canvasId, nodeId, { status: 'analyzing', error: null, assetId });
+    this.patchAnalysis(nodeId, { status: 'analyzing', error: null, assetId });
 
     const jobDir = path.join(this.storage.jobsDir, `analysis-${crypto.randomUUID().slice(0, 8)}`);
     (async () => {
@@ -373,8 +395,8 @@ export class AnalysisRunner {
           signal: controller.signal,
           catalog: this.getCatalog(),
         });
-        if (controller.signal.aborted) return;
-        this.patchAnalysis(canvasId, nodeId, {
+        if (this.disposed || controller.signal.aborted) return;
+        this.patchAnalysis(nodeId, {
           status: 'done',
           error: null,
           legacy: false,
@@ -383,8 +405,8 @@ export class AnalysisRunner {
           engine: result.engine,
         });
       } catch (err) {
-        if (controller.signal.aborted) return;
-        this.patchAnalysis(canvasId, nodeId, {
+        if (this.disposed || controller.signal.aborted) return;
+        this.patchAnalysis(nodeId, {
           status: 'error',
           error: err instanceof Error ? err.message : String(err),
         });

@@ -214,7 +214,7 @@ export function AgentChatPanel() {
 
   return (
     <>
-      {/* Floating Liquid Glass Agent Chat Card (clean flat layout matching LibTV) */}
+      {/* Floating Liquid Glass Agent Chat Card */}
       {chatOpen && (
         <aside className="nc-chat-float-card nc-glass" aria-label="创作 Agent">
           {/* Flat Header without dividing border or noisy dropdowns */}
@@ -229,6 +229,7 @@ export function AgentChatPanel() {
                 type="button"
                 className="nc-tool-btn nc-tip nc-tip-bottom-right"
                 data-tip="开启新对话"
+                aria-label="开启新对话"
                 onClick={() => void resetChatSession()}
               >
                 <RotateCcw size={14} />
@@ -238,6 +239,7 @@ export function AgentChatPanel() {
                 type="button"
                 className="nc-tool-btn nc-tip nc-tip-bottom-right"
                 data-tip="收起"
+                aria-label="收起对话面板"
                 onClick={toggleChat}
               >
                 <X size={15} />
@@ -272,7 +274,7 @@ export function AgentChatPanel() {
                 ) : (
                   <>
                     <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--nc-text)' }}>
-                      让 创作Agent 辅助你的无限创意
+                      创作 Agent 助手
                     </div>
                     <div className="nc-chat-quick-list">
                       {quickPrompts.map((qp) => (
@@ -299,7 +301,7 @@ export function AgentChatPanel() {
                   {msg.attachedNodes && msg.attachedNodes.length > 0 && (
                     <div className="nc-row" style={{ flexWrap: 'wrap', gap: 4, marginBottom: 4 }}>
                       {msg.attachedNodes.map((an) => (
-                        <span key={an.nodeId} className="nc-pill" style={{ fontSize: 10.5 }}>
+                        <span key={an.nodeId} className="nc-pill" style={{ fontSize: 11 }}>
                           @{an.title}
                         </span>
                       ))}
@@ -355,7 +357,7 @@ export function AgentChatPanel() {
                   <button
                     type="button"
                     className="nc-hover-action-pill"
-                    style={{ height: 21, fontSize: 10.5 }}
+                    style={{ height: 21, fontSize: 11 }}
                     onClick={() => {
                       attachSelectedNodesToChat();
                       setAtMenuOpen(false);
@@ -469,6 +471,7 @@ export function AgentChatPanel() {
                       <button
                         type="button"
                         className="nc-at-chip-remove"
+                        aria-label={`移除引用 ${n.title}`}
                         onClick={() => detachChatNode(n.id)}
                       >
                         <X size={11} />
@@ -494,6 +497,7 @@ export function AgentChatPanel() {
                     className={`nc-tool-btn nc-tip nc-tip-left ${atMenuOpen ? 'is-active' : ''}`}
                     style={{ width: 28, height: 28 }}
                     data-tip="引用画布节点 (@)"
+                    aria-label="引用画布节点"
                     onClick={() => {
                       setAtQuery('');
                       setModelMenuOpen(false);
@@ -525,6 +529,7 @@ export function AgentChatPanel() {
                     type="button"
                     className="nc-chat-send-btn is-stop nc-tip nc-tip-right"
                     data-tip="停止"
+                    aria-label="停止生成"
                     onClick={() => void stopChatTurn()}
                   >
                     <Square size={12} />
@@ -533,6 +538,7 @@ export function AgentChatPanel() {
                   <button
                     type="button"
                     className="nc-chat-send-btn"
+                    aria-label="发送消息"
                     disabled={!draft.trim()}
                     onClick={() => void handleSend()}
                   >

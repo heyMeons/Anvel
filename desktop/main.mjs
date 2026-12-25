@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
@@ -19,9 +20,21 @@ const ICON_PNG = path.join(APP_ROOT, 'assets', 'icons', 'icon.png');
 const BUNDLED_HTML = path.join(APP_ROOT, 'dist', 'app.html');
 const BUNDLED_SERVER = path.join(APP_ROOT, 'server', 'desktop-server.mjs');
 const DEFAULT_VITE_URL = 'http://127.0.0.1:5173/app.html';
+const MAX_STDERR_BYTES = 8 * 1024;
+const MAX_SAVE_IMAGE_BYTES = 26 * 1024 * 1024;
+
+const MIME_TO_EXT = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+};
 
 let mainWindow = null;
 let serviceProc = null;
+let startingPromise = null;
+let syncedWorkspaceDir = null;
 let serviceState = {
   running: false,
   httpOrigin: null,
@@ -41,6 +54,11 @@ let htmlWatcher = null;
 let serverWatcher = null;
 let htmlReloadTimer = null;
 let serverChangeTimer = null;
+let lastDistHtmlMtimeMs = null;
+
+function isEnvOverride() {
+  return Boolean(process.env.MEON_DEV_URL?.trim() || process.env.MEON_DEV_DIR?.trim());
+}
 
 function readJsonSafe(filePath) {
   try {
@@ -49,6 +67,53 @@ function readJsonSafe(filePath) {
   } catch {
     return null;
   }
+}
+
+function isDirectorySafe(dirPath) {
+  if (!dirPath || typeof dirPath !== 'string') return false;
+  try {
+    return fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function syncSleepMs(ms) {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      // fallback
+    }
+  }
+}
+
+function atomicWriteJson(filePath, data) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  let lastErr = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (err && (err.code === 'EPERM' || err.code === 'EBUSY' || err.code === 'EACCES') && attempt < 4) {
+        syncSleepMs(25 * (attempt + 1));
+        continue;
+      }
+      break;
+    }
+  }
+  try {
+    fs.rmSync(tmpPath, { force: true });
+  } catch {
+    // ignore cleanup error
+  }
+  throw lastErr;
 }
 
 function getPointerFilePath() {
@@ -63,13 +128,22 @@ function getPointerFilePath() {
   return path.join(base, 'meon-canvas', 'workspace.json');
 }
 
+function readWorkspacePointer() {
+  const pointer = readJsonSafe(getPointerFilePath());
+  const candidate = typeof pointer?.workspaceDir === 'string' ? pointer.workspaceDir.trim() : '';
+  if (!candidate) return null;
+  const resolved = path.resolve(candidate);
+  return isDirectorySafe(resolved) ? resolved : null;
+}
+
 function resolveWorkspaceDir() {
   const envHome = process.env.MEON_CANVAS_HOME?.trim();
   if (envHome) return path.resolve(envHome);
-  const pointer = readJsonSafe(getPointerFilePath());
-  if (pointer?.workspaceDir && fs.existsSync(pointer.workspaceDir)) {
-    return path.resolve(pointer.workspaceDir);
+  if (syncedWorkspaceDir && isDirectorySafe(syncedWorkspaceDir)) {
+    return syncedWorkspaceDir;
   }
+  const pointed = readWorkspacePointer();
+  if (pointed) return pointed;
   return path.join(app.getPath('documents'), 'MeonCanvas');
 }
 
@@ -80,8 +154,13 @@ function getWorkspaceConfigPath() {
 function isValidDevSourceDir(dirPath) {
   if (!dirPath || typeof dirPath !== 'string') return false;
   const resolved = path.resolve(dirPath.trim());
+  if (!isDirectorySafe(resolved)) return false;
   const serverEntry = path.join(resolved, 'server', 'desktop-server.mjs');
-  return fs.existsSync(serverEntry);
+  try {
+    return fs.existsSync(serverEntry) && fs.statSync(serverEntry).isFile();
+  } catch {
+    return false;
+  }
 }
 
 function resolveEffectiveDevDir() {
@@ -96,6 +175,16 @@ function resolveEffectiveDevDir() {
   return null;
 }
 
+function getDevRuntimeInfoPayload() {
+  return {
+    ...activeDevState,
+    appRoot: APP_ROOT,
+    isPackaged: app.isPackaged,
+    serverSource: serviceState.serverSource,
+    envOverride: isEnvOverride(),
+  };
+}
+
 function probeUrlOk(url, timeoutMs = 240) {
   return new Promise((resolve) => {
     const req = http.get(url, (res) => {
@@ -108,6 +197,14 @@ function probeUrlOk(url, timeoutMs = 240) {
       resolve(false);
     });
   });
+}
+
+function getMtimeMsSafe(filePath) {
+  try {
+    return fs.existsSync(filePath) ? fs.statSync(filePath).mtimeMs : null;
+  } catch {
+    return null;
+  }
 }
 
 function clearWatchers() {
@@ -139,17 +236,23 @@ function clearWatchers() {
 
 function setupLiveWatchers(devDir) {
   clearWatchers();
-  if (!devDir) return;
+  if (!devDir || !isDirectorySafe(devDir)) return;
 
-  const distDir = path.join(devDir, 'dist');
-  const distHtml = path.join(distDir, 'app.html');
-  if (fs.existsSync(distDir) && activeDevState.frontendMode === 'local-dist') {
+  const distHtml = path.join(devDir, 'dist', 'app.html');
+  lastDistHtmlMtimeMs = getMtimeMsSafe(distHtml);
+
+  // Watch devDir (parent of dist/) so `emptyOutDir: true` recreating dist/ does not orphan the watcher
+  if (activeDevState.frontendMode === 'local-dist') {
     try {
-      htmlWatcher = fs.watch(distDir, (_event, filename) => {
-        if (filename && filename !== 'app.html') return;
+      htmlWatcher = fs.watch(devDir, { recursive: false }, (_event, filename) => {
+        const name = filename ? String(filename) : '';
+        if (name && name !== 'dist' && name !== 'app.html') return;
         if (htmlReloadTimer) clearTimeout(htmlReloadTimer);
         htmlReloadTimer = setTimeout(() => {
-          if (mainWindow && !mainWindow.isDestroyed() && fs.existsSync(distHtml)) {
+          const nextMtime = getMtimeMsSafe(distHtml);
+          if (nextMtime === null || nextMtime === lastDistHtmlMtimeMs) return;
+          lastDistHtmlMtimeMs = nextMtime;
+          if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('meon:live-reload', {
               source: 'local-dist',
               path: distHtml,
@@ -158,13 +261,21 @@ function setupLiveWatchers(devDir) {
           }
         }, 320);
       });
+      htmlWatcher.on('error', () => {
+        try {
+          htmlWatcher?.close();
+        } catch {
+          // ignore
+        }
+        htmlWatcher = null;
+      });
     } catch {
       // ignore watch failure on restricted filesystems
     }
   }
 
   const serverDir = path.join(devDir, 'server');
-  if (fs.existsSync(serverDir)) {
+  if (isDirectorySafe(serverDir)) {
     try {
       serverWatcher = fs.watch(serverDir, { recursive: true }, (_event, filename) => {
         if (!filename || !/\.(mjs|js|cjs)$/i.test(String(filename))) return;
@@ -176,6 +287,14 @@ function setupLiveWatchers(devDir) {
             });
           }
         }, 450);
+      });
+      serverWatcher.on('error', () => {
+        try {
+          serverWatcher?.close();
+        } catch {
+          // ignore
+        }
+        serverWatcher = null;
       });
     } catch {
       // ignore recursive watch failure on unsupported platforms
@@ -242,6 +361,7 @@ function stopLocalService() {
   return new Promise((resolve) => {
     const proc = serviceProc;
     serviceProc = null;
+    startingPromise = null;
     serviceState = {
       running: false,
       httpOrigin: null,
@@ -294,9 +414,12 @@ function startLocalService() {
   if (serviceState.running && serviceProc) {
     return Promise.resolve(serviceState);
   }
+  if (startingPromise) {
+    return startingPromise;
+  }
 
   const devDir = resolveEffectiveDevDir();
-  const useLocalServer = Boolean(devDir && fs.existsSync(path.join(devDir, 'server', 'desktop-server.mjs')));
+  const useLocalServer = Boolean(devDir && isValidDevSourceDir(devDir));
   const serverEntry = useLocalServer
     ? path.join(devDir, 'server', 'desktop-server.mjs')
     : BUNDLED_SERVER;
@@ -305,29 +428,39 @@ function startLocalService() {
       ? path.join(devDir, 'dist', 'app.html')
       : BUNDLED_HTML;
   const workspaceDir = resolveWorkspaceDir();
+  // Never pass app.asar (a file) as cwd to utilityProcess.fork
+  const serviceCwd = useLocalServer ? devDir : app.isPackaged ? process.resourcesPath : APP_ROOT;
 
-  return new Promise((resolve, reject) => {
-    const proc = utilityProcess.fork(
-      serverEntry,
-      [
-        '--port=0',
-        `--workspace=${workspaceDir}`,
-        `--html=${htmlForServer}`,
-        `--version=${app.getVersion() || '1.0.0'}`,
-      ],
-      {
-        cwd: useLocalServer ? devDir : APP_ROOT,
-        stdio: 'pipe',
-        serviceName: 'meon-canvas-local-server',
-        env: {
-          ...process.env,
-          MEON_CANVAS_HTML: htmlForServer,
-        },
-      }
-    );
+  const childEnv = { ...process.env };
+  delete childEnv.ELECTRON_RUN_AS_NODE;
+  childEnv.MEON_CANVAS_HTML = htmlForServer;
+
+  const promise = new Promise((resolve, reject) => {
+    let proc;
+    try {
+      proc = utilityProcess.fork(
+        serverEntry,
+        [
+          '--port=0',
+          `--workspace=${workspaceDir}`,
+          `--html=${htmlForServer}`,
+          `--version=${app.getVersion() || '1.0.0'}`,
+        ],
+        {
+          cwd: serviceCwd,
+          stdio: 'pipe',
+          serviceName: 'meon-canvas-local-server',
+          env: childEnv,
+        }
+      );
+    } catch (err) {
+      reject(new Error(`无法启动本地服务进程（cwd=${serviceCwd}）: ${err instanceof Error ? err.message : String(err)}`));
+      return;
+    }
 
     serviceProc = proc;
     let settled = false;
+    let spawned = false;
     let stdoutBuf = '';
     let stderrBuf = '';
 
@@ -364,8 +497,26 @@ function startLocalService() {
       } catch {
         // ignore
       }
-      fail(new Error(`本地服务启动超时${stderrBuf ? `: ${stderrBuf.slice(-300)}` : ''}`));
+      const tail = stderrBuf.trim().slice(-400);
+      fail(
+        new Error(
+          `本地服务启动超时（spawned=${spawned}, pid=${proc.pid ?? 'none'}, cwd=${serviceCwd}）${tail ? `: ${tail}` : ''}`
+        )
+      );
     }, 12_000);
+
+    proc.on('spawn', () => {
+      spawned = true;
+    });
+
+    proc.on('error', (err) => {
+      const tail = stderrBuf.trim().slice(-300);
+      fail(
+        new Error(
+          `本地服务进程错误（cwd=${serviceCwd}）: ${err instanceof Error ? err.message : String(err)}${tail ? ` | ${tail}` : ''}`
+        )
+      );
+    });
 
     proc.on('message', (msg) => {
       if (msg?.type === 'ready' && msg.httpOrigin && msg.token) {
@@ -392,6 +543,9 @@ function startLocalService() {
 
     proc.stderr?.on('data', (chunk) => {
       stderrBuf += chunk.toString('utf8');
+      if (stderrBuf.length > MAX_STDERR_BYTES) {
+        stderrBuf = stderrBuf.slice(-MAX_STDERR_BYTES);
+      }
     });
 
     proc.once('exit', (code) => {
@@ -400,8 +554,99 @@ function startLocalService() {
         serviceState = { ...serviceState, running: false, httpOrigin: null, token: null, port: null };
       }
       if (!settled) {
-        fail(new Error(`本地服务异常退出 (code=${code})${stderrBuf ? `: ${stderrBuf.slice(-300)}` : ''}`));
+        const tail = stderrBuf.trim().slice(-400);
+        fail(new Error(`本地服务异常退出 (code=${code}, cwd=${serviceCwd})${tail ? `: ${tail}` : ''}`));
       }
+    });
+  });
+
+  startingPromise = promise.finally(() => {
+    if (startingPromise === promise) {
+      startingPromise = null;
+    }
+  });
+  return startingPromise;
+}
+
+function isAllowedNavigation(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    if (activeDevState.frontendMode === 'vite') {
+      const target = new URL(activeDevState.frontendTarget);
+      if (parsed.origin !== target.origin) return false;
+      return (
+        parsed.pathname === target.pathname ||
+        parsed.pathname === '/' ||
+        parsed.pathname === '/app.html'
+      );
+    }
+    if (parsed.protocol !== 'file:') return false;
+    const navPath = path.resolve(fileURLToPath(parsed));
+    const entryPath = path.resolve(activeDevState.frontendTarget);
+    if (process.platform === 'win32') {
+      return navPath.toLowerCase() === entryPath.toLowerCase();
+    }
+    return navPath === entryPath;
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeDownloadName(name, fallback = 'meon-image.png') {
+  const base = path.basename(String(name || '')).replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').trim();
+  if (!base || base === '.' || base === '..') return fallback;
+  return base.slice(0, 120);
+}
+
+function downloadLocalAssetToFile(assetUrl, destPath, token) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(assetUrl);
+    const req = http.get(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port,
+        path: `${parsed.pathname}${parsed.search}`,
+        headers: token ? { 'X-Canvas-Token': token } : undefined,
+      },
+      (res) => {
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+          res.resume();
+          reject(new Error(`读取图片失败 (HTTP ${res.statusCode || '?'})`));
+          return;
+        }
+        const chunks = [];
+        let total = 0;
+        res.on('data', (chunk) => {
+          total += chunk.length;
+          if (total > MAX_SAVE_IMAGE_BYTES) {
+            req.destroy();
+            reject(new Error('图片体积超过保存上限（26MB）'));
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on('end', () => {
+          try {
+            const contentType = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+            const ext = path.extname(destPath);
+            let finalPath = destPath;
+            if (!ext && MIME_TO_EXT[contentType]) {
+              finalPath = `${destPath}.${MIME_TO_EXT[contentType]}`;
+            }
+            fs.writeFileSync(finalPath, Buffer.concat(chunks));
+            resolve(finalPath);
+          } catch (err) {
+            reject(err);
+          }
+        });
+        res.on('error', reject);
+      }
+    );
+    req.on('error', reject);
+    req.setTimeout(15_000, () => {
+      req.destroy(new Error('读取图片超时'));
     });
   });
 }
@@ -450,13 +695,16 @@ function setupMinimalMenu() {
 
 function createMainWindow() {
   const isMac = process.platform === 'darwin';
+  const cfg = readJsonSafe(getWorkspaceConfigPath());
+  const bg = cfg?.theme === 'light' ? '#f5f6f8' : '#0a0b0f';
+
   const win = new BrowserWindow({
     width: 1360,
     height: 860,
     minWidth: 960,
     minHeight: 640,
     title: 'Meon Canvas',
-    backgroundColor: '#0a0b0f',
+    backgroundColor: bg,
     show: false,
     icon: fs.existsSync(ICON_PNG) ? ICON_PNG : undefined,
     autoHideMenuBar: !isMac,
@@ -503,23 +751,31 @@ function createMainWindow() {
     }
   });
 
-  // Prevent browser shell from navigating to external sites or spawning popup windows
+  // Never open local loopback or token-bearing URLs in the external browser
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:\/\//i.test(url)) {
-      void shell.openExternal(url);
+    try {
+      const parsed = new URL(url);
+      const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+      const isLoopback = ['127.0.0.1', 'localhost', '[::1]'].includes(parsed.hostname.toLowerCase());
+      const hasToken = parsed.searchParams.has('token');
+      if (isHttp && !isLoopback && !hasToken) {
+        void shell.openExternal(url);
+      }
+    } catch {
+      // ignore invalid URLs
     }
     return { action: 'deny' };
   });
+
+  // Restrict navigation strictly to the current frontend entry URL / file path
   win.webContents.on('will-navigate', (event, url) => {
-    const allowedLocal =
-      url.startsWith('file://') ||
-      (activeDevState.frontendMode === 'vite' && url.startsWith('http://127.0.0.1:'));
-    if (!allowedLocal) {
+    if (!isAllowedNavigation(url)) {
       event.preventDefault();
     }
   });
 
   win.on('closed', () => {
+    clearWatchers();
     if (mainWindow === win) mainWindow = null;
   });
 
@@ -548,15 +804,10 @@ function registerIpcHandlers() {
     if (mainWindow && !mainWindow.isDestroyed()) {
       await loadFrontendIntoWindow(mainWindow);
     }
-    return { ...activeDevState };
+    return getDevRuntimeInfoPayload();
   });
 
-  ipcMain.handle('meon:dev:info', () => ({
-    ...activeDevState,
-    appRoot: APP_ROOT,
-    isPackaged: app.isPackaged,
-    serverSource: serviceState.serverSource,
-  }));
+  ipcMain.handle('meon:dev:info', () => getDevRuntimeInfoPayload());
 
   ipcMain.handle('meon:dev:set-source-dir', async (_event, dirPath) => {
     const cleaned = typeof dirPath === 'string' && dirPath.trim() ? path.resolve(dirPath.trim()) : null;
@@ -564,15 +815,46 @@ function registerIpcHandlers() {
       throw new Error('所选目录缺少 server/desktop-server.mjs，请选择有效的 Meon Canvas 源码根目录');
     }
     const cfgPath = getWorkspaceConfigPath();
-    fs.mkdirSync(path.dirname(cfgPath), { recursive: true });
     const existing = readJsonSafe(cfgPath) || { version: 1, workspaceDir: resolveWorkspaceDir() };
     const nextCfg = { ...existing, devSourceDir: cleaned };
-    fs.writeFileSync(cfgPath, JSON.stringify(nextCfg, null, 2), 'utf8');
+    atomicWriteJson(cfgPath, nextCfg);
 
-    if (mainWindow && !mainWindow.isDestroyed()) {
+    const envOverride = isEnvOverride();
+    if (!envOverride && mainWindow && !mainWindow.isDestroyed()) {
       await loadFrontendIntoWindow(mainWindow);
     }
-    return { ...activeDevState };
+    return { ...getDevRuntimeInfoPayload(), envOverride };
+  });
+
+  ipcMain.handle('meon:dev:sync-workspace', async (_event, dirPath) => {
+    const raw = typeof dirPath === 'string' ? dirPath.trim() : '';
+    if (!raw) {
+      throw new Error('工作目录路径不能为空');
+    }
+    const resolved = path.resolve(raw);
+    if (!isDirectorySafe(resolved)) {
+      throw new Error(`工作目录不存在或不可访问: ${resolved}`);
+    }
+    syncedWorkspaceDir = resolved;
+    if (!process.env.MEON_CANVAS_HOME?.trim()) {
+      try {
+        atomicWriteJson(getPointerFilePath(), {
+          workspaceDir: resolved,
+          updatedAt: new Date().toISOString(),
+        });
+      } catch {
+        // Keep in-memory workspace dir synced even if pointer write fails
+      }
+    }
+    const nextDevDir = resolveEffectiveDevDir();
+    activeDevState = {
+      ...activeDevState,
+      devSourceDir: nextDevDir,
+    };
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      setupLiveWatchers(nextDevDir);
+    }
+    return getDevRuntimeInfoPayload();
   });
 
   ipcMain.handle('meon:dialog:pick-directory', async (_event, options = {}) => {
@@ -598,6 +880,46 @@ function registerIpcHandlers() {
   ipcMain.handle('meon:shell:open-path', async (_event, targetPath) => {
     if (!targetPath) return '';
     return shell.openPath(String(targetPath));
+  });
+
+  ipcMain.handle('meon:shell:save-image', async (_event, url, suggestedName) => {
+    if (!url || typeof url !== 'string') {
+      return { saved: false, error: '图片地址无效' };
+    }
+    if (!serviceState.running || !serviceState.httpOrigin) {
+      return { saved: false, error: '本地服务尚未启动' };
+    }
+    let parsed;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return { saved: false, error: '图片地址格式错误' };
+    }
+    if (
+      parsed.protocol !== 'http:' ||
+      parsed.hostname !== '127.0.0.1' ||
+      parsed.origin !== serviceState.httpOrigin
+    ) {
+      return { saved: false, error: '仅允许保存当前本地服务提供的图片' };
+    }
+
+    const safeName = sanitizeDownloadName(suggestedName, 'meon-image.png');
+    const defaultDir = app.getPath('downloads');
+    const saveRes = await dialog.showSaveDialog(mainWindow || undefined, {
+      title: '保存图片',
+      defaultPath: path.join(defaultDir, safeName),
+      filters: [{ name: '图片', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'] }],
+    });
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { saved: false, canceled: true };
+    }
+
+    try {
+      const filePath = await downloadLocalAssetToFile(url, saveRes.filePath, serviceState.token);
+      return { saved: true, filePath };
+    } catch (err) {
+      return { saved: false, error: err instanceof Error ? err.message : String(err) };
+    }
   });
 }
 

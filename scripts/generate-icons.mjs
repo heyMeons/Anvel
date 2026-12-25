@@ -9,6 +9,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
@@ -352,7 +353,7 @@ fs.writeFileSync(
 // Write ICNS (macOS)
 const icnsPath = path.join(OUT_DIR, 'icon.icns');
 if (process.platform === 'darwin') {
-  const iconsetDir = path.join(OUT_DIR, 'MeonCanvas.iconset');
+  const iconsetDir = path.join(os.tmpdir(), `MeonCanvas-${process.pid}-${Date.now()}.iconset`);
   fs.rmSync(iconsetDir, { recursive: true, force: true });
   fs.mkdirSync(iconsetDir, { recursive: true });
   const pairs = [

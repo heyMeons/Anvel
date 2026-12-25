@@ -1,25 +1,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { atomicWriteJson, createHttpError, readJsonSafe } from './fs-utils.mjs';
 
 export const CLI_PROVIDER_IDS = ['antigravity-cli', 'codex-cli', 'claude-cli', 'gemini-cli'];
-
-function atomicWriteJson(filePath, data) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
-}
-
-function readJsonSafe(filePath, fallback) {
-  try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return fallback;
-  }
-}
 
 export function getPointerFilePath() {
   if (process.platform === 'win32') {
@@ -48,8 +32,9 @@ export function readWorkspacePointer() {
 }
 
 export function writeWorkspacePointer(workspaceDir) {
-  const resolved = path.resolve(String(workspaceDir || '').trim());
-  if (!resolved) return;
+  const raw = String(workspaceDir ?? '').trim();
+  if (!raw) throw createHttpError('工作目录路径不能为空', 400);
+  const resolved = path.resolve(raw);
   atomicWriteJson(getPointerFilePath(), {
     workspaceDir: resolved,
     updatedAt: new Date().toISOString(),
@@ -174,8 +159,12 @@ export class ConfigStore {
   }
 
   setWorkspaceDir(nextDir) {
-    const resolved = path.resolve(String(nextDir || '').trim());
-    if (!resolved) throw new Error('工作目录路径不能为空');
+    const raw = String(nextDir ?? '').trim();
+    if (!raw) throw createHttpError('工作目录路径不能为空', 400);
+    const resolved = path.resolve(raw);
+    if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) {
+      throw createHttpError('工作目录路径不是有效文件夹', 400);
+    }
     fs.mkdirSync(resolved, { recursive: true });
     const prev = this.getConfig();
     this.workspaceDir = resolved;
@@ -206,7 +195,7 @@ export class ConfigStore {
 
   setCliIntegration(providerId, patch = {}) {
     if (!CLI_PROVIDER_IDS.includes(providerId)) {
-      throw new Error(`未知 CLI 提供方: ${providerId}`);
+      throw createHttpError(`未知 CLI 提供方: ${providerId}`, 400);
     }
     const current = this.getConfig();
     const prev = current.cliIntegrations[providerId] || {

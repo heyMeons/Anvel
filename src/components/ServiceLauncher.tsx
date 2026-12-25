@@ -2,6 +2,13 @@ import { Loader2, Maximize2, Minimize2, Moon, Play, RotateCw, Sun } from 'lucide
 import { useCanvasStore } from '../store/canvas-store';
 import { MeonMark } from './MeonMark';
 
+function cleanServiceError(raw: string): string {
+  return raw
+    .replace(/^Error invoking remote method '[^']+':\s*/i, '')
+    .replace(/^Error:\s*/i, '')
+    .trim();
+}
+
 export function ServiceLauncher() {
   const serviceState = useCanvasStore((s) => s.serviceState);
   const serviceError = useCanvasStore((s) => s.serviceError);
@@ -71,7 +78,7 @@ export function ServiceLauncher() {
 
         {serviceState === 'error' && serviceError && (
           <div className="mc-launcher-error" role="alert">
-            {serviceError}
+            {cleanServiceError(serviceError)}
           </div>
         )}
       </main>

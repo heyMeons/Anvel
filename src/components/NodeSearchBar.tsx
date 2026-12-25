@@ -66,6 +66,7 @@ export function NodeSearchBar() {
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Escape') {
       e.preventDefault();
+      e.stopPropagation();
       setSearchOpen(false);
       return;
     }
@@ -106,6 +107,7 @@ export function NodeSearchBar() {
             className="nc-btn nc-btn-ghost nc-btn-icon"
             style={{ width: 24, height: 24 }}
             onClick={() => setSearchOpen(false)}
+            aria-label="关闭搜索"
           >
             <X size={13} />
           </button>
@@ -148,7 +150,7 @@ export function NodeSearchBar() {
                     {n.data?.title || n.id}
                   </span>
                 </span>
-                <span className="nc-pill" style={{ height: 20, fontSize: 10 }}>
+                <span className="nc-pill" style={{ height: 20, fontSize: 11 }}>
                   {nodeTypeLabel(n.type)}
                 </span>
               </button>

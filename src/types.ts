@@ -10,6 +10,7 @@ export type DesktopView = 'launcher' | 'projects' | 'canvas';
 export interface GeneratedVersion {
   id: string;
   assetId: string;
+  file?: string;
   url: string;
   createdAt: string;
   provider: ProviderId | string;
@@ -41,6 +42,7 @@ export interface ConcatNodeData extends Record<string, unknown> {
 
 export interface InlineRefImage {
   assetId: string;
+  file?: string;
   url: string;
   filename: string;
   role: ImageRole;
@@ -85,12 +87,35 @@ export type CanvasNode =
 
 export type CanvasEdge = Edge;
 
-export interface CanvasSummary {
-  id: string;
+export interface FsBreadcrumb {
   name: string;
-  createdAt?: string;
-  updatedAt?: string;
+  path: string;
+}
+
+export interface FolderSummary {
+  kind: 'folder';
+  path: string;
+  name: string;
+  dirPath: string;
+  isRoot?: boolean;
+  folderCount: number;
+  boardCount: number;
+  looseImageCount: number;
+  previewUrls: string[];
+  updatedAt: string;
+}
+
+export interface BoardSummary {
+  kind: 'board';
+  path: string;
+  name: string;
+  dirPath: string;
+  isRoot?: boolean;
   nodeCount: number;
+  imageCount: number;
+  promptCount: number;
+  coverUrl: string | null;
+  updatedAt: string;
 }
 
 export interface CanvasDocument {
@@ -101,6 +126,7 @@ export interface CanvasDocument {
   viewport: Viewport;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  dismissedFiles?: string[];
 }
 
 export interface ProviderModelOption {
@@ -160,27 +186,15 @@ export interface AppConfig {
   cliIntegrations: Record<ProviderId, CliIntegrationConfig>;
 }
 
-export interface ProjectSummary {
-  id: string;
-  name: string;
-  folderName: string;
-  dirPath: string;
-  canvasCount: number;
-  nodeCount: number;
-  imageCount: number;
-  coverAssetId: string | null;
-  coverUrl: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface RuntimeInfo {
   workspaceDir: string;
+  projectsRegistryPath?: string;
   httpOrigin: string;
   appVersion?: string;
-  projectId?: string | null;
-  projectName?: string | null;
-  projectDir?: string | null;
+  boardPath?: string | null;
+  boardName?: string | null;
+  boardDir?: string | null;
+  parentPath?: string | null;
 }
 
 export interface DevRuntimeInfo {
@@ -188,6 +202,7 @@ export interface DevRuntimeInfo {
   frontendTarget: string;
   devSourceDir: string | null;
   serverMode: 'local-source' | 'bundled';
+  envOverride?: boolean;
   appRoot?: string;
   isPackaged?: boolean;
   serverSource?: 'local-source' | 'bundled';
@@ -202,9 +217,13 @@ export interface ServiceStatus {
   serverSource?: 'local-source' | 'bundled';
 }
 
-export interface ProjectsPayload {
+export interface FsListPayload {
   workspaceDir: string;
-  projects: ProjectSummary[];
+  currentPath: string;
+  breadcrumbs: FsBreadcrumb[];
+  folders: FolderSummary[];
+  boards: BoardSummary[];
+  looseImagesCount: number;
   config: AppConfig;
   providers: ProviderInfo[];
   runtimeInfo: RuntimeInfo;
@@ -278,19 +297,20 @@ export interface ChatSession {
   updatedAt?: string;
 }
 
-export interface BootstrapPayload {
+export interface BoardBootstrapPayload {
   httpOrigin: string;
   token: string;
-  project: ProjectSummary;
-  projects: ProjectSummary[];
-  canvases: CanvasSummary[];
-  activeCanvasId: string;
+  board: BoardSummary;
+  parentPath: string;
+  breadcrumbs: FsBreadcrumb[];
+  siblingBoards: BoardSummary[];
   canvas: CanvasDocument;
   jobs: GenerationJob[];
   providers: ProviderInfo[];
   config: AppConfig;
   chatSession?: ChatSession | null;
   runtimeInfo?: RuntimeInfo;
+  newlyImportedCount?: number;
 }
 
 export interface LightboxState {

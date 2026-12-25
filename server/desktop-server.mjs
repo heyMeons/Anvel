@@ -1,8 +1,7 @@
 #!/usr/bin/env node
 /**
  * Meon Canvas local desktop HTTP/SSE server.
- * Pure local file-backed projects, zero cloud server, multi-CLI auto-routing.
- * Supports both direct Node/Electron utilityProcess execution and programmatic import.
+ * Nested folders + board-is-a-folder architecture: zero cloud, multi-CLI auto-routing.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -12,6 +11,7 @@ import { URL, fileURLToPath } from 'node:url';
 import { AgentChatRunner } from './agent-chat.mjs';
 import { AnalysisRunner } from './analysis.mjs';
 import { ConfigStore, resolveDefaultWorkspaceDir } from './config-store.mjs';
+import { createHttpError, isReadablePermissionError } from './fs-utils.mjs';
 import {
   applyCanvasMutations,
   attachImageToNode,
@@ -19,52 +19,126 @@ import {
   summarizeCanvasGraph,
 } from './graph-mutations.mjs';
 import { JobRunner } from './job-runner.mjs';
-import { ProjectManager } from './project-manager.mjs';
 import {
   discoverProviderCatalog,
   getProviderCatalog,
   testProviderConnection,
 } from './providers/index.mjs';
-import { CanvasStorage } from './storage.mjs';
+import { BoardStorage, hydrateJobUrls, readBoardAsset } from './storage.mjs';
+import {
+  WorkspaceFs,
+  getParentRelPath,
+  isBoardDir,
+  normalizeRelPath,
+} from './workspace-fs.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
-function setCorsHeaders(res) {
-  res.setHeader('Access-Control-Allow-Origin', '*');
+function isAllowedCorsOrigin(reqOrigin) {
+  if (!reqOrigin || typeof reqOrigin !== 'string') return false;
+  if (reqOrigin === 'null' || reqOrigin.startsWith('file://')) return true;
+  return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(reqOrigin);
+}
+
+function setCorsHeaders(req, res) {
+  const reqOrigin = req?.headers?.origin;
+  if (reqOrigin && isAllowedCorsOrigin(reqOrigin)) {
+    res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+    res.setHeader('Vary', 'Origin');
+  }
   res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Canvas-Token, X-File-Name');
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
 }
 
-function sendJson(res, statusCode, payload) {
-  setCorsHeaders(res);
-  res.writeHead(statusCode, { 'Content-Type': 'application/json; charset=utf-8' });
+function sendJson(req, res, statusCode, payload) {
+  setCorsHeaders(req, res);
+  const headers = { 'Content-Type': 'application/json; charset=utf-8' };
+  if (statusCode === 413) {
+    headers.Connection = 'close';
+  }
+  res.writeHead(statusCode, headers);
   res.end(JSON.stringify(payload));
+  if (statusCode === 413) {
+    res.once('finish', () => req.destroy());
+  }
+}
+
+function tokensEqual(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const bufA = Buffer.from(a, 'utf8');
+  const bufB = Buffer.from(b, 'utf8');
+  if (bufA.length !== bufB.length) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
+
+function safeDecodeUriComponent(raw, label = '参数') {
+  try {
+    return decodeURIComponent(String(raw ?? ''));
+  } catch {
+    throw createHttpError(`非法${label}编码`, 400);
+  }
+}
+
+function buildContentDisposition(rawName, fallback = 'image.png') {
+  const cleaned = path.basename(String(rawName || '')).replace(/[\\/:*?"<>|\x00-\x1f]/g, '-').trim();
+  const finalName = cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned.slice(0, 120) : fallback;
+  const asciiFallback = finalName.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || fallback;
+  return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalName)}`;
+}
+
+function serveAsset(res, asset, parsedUrl) {
+  const headers = {
+    'Content-Type': asset.mimeType || 'image/png',
+    'Content-Length': asset.size,
+    'Cache-Control': 'public, max-age=31536000, immutable',
+  };
+  if (parsedUrl.searchParams.get('download') === '1') {
+    const requestedName =
+      parsedUrl.searchParams.get('name') || asset.filename || asset.storedName || 'image.png';
+    headers['Content-Disposition'] = buildContentDisposition(
+      requestedName,
+      asset.storedName || 'image.png'
+    );
+  }
+  res.writeHead(200, headers);
+  fs.createReadStream(asset.filePath).pipe(res);
 }
 
 function readRawBody(req, maxBytes = 26 * 1024 * 1024) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let total = 0;
+    let failed = false;
     req.on('data', (chunk) => {
+      if (failed) return;
       total += chunk.length;
       if (total > maxBytes) {
-        reject(new Error('请求体过大（上限 26MB）'));
-        req.destroy();
+        failed = true;
+        chunks.length = 0;
+        reject(createHttpError('请求体过大（上限 26MB）', 413));
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks)));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (!failed) resolve(Buffer.concat(chunks));
+    });
+    req.on('error', (err) => {
+      if (!failed) reject(err);
+    });
   });
 }
 
 async function readJsonBody(req, maxBytes = 6 * 1024 * 1024) {
   const raw = await readRawBody(req, maxBytes);
   if (raw.length === 0) return {};
-  return JSON.parse(raw.toString('utf8'));
+  try {
+    return JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw createHttpError('请求体 JSON 格式错误', 400);
+  }
 }
 
 function parseArgValue(argv, name) {
@@ -85,12 +159,12 @@ export async function startDesktopServer({
   appVersion = '1.0.0',
 } = {}) {
   const configStore = new ConfigStore(workspaceDir, { persistPointer });
-  const projectManager = new ProjectManager(configStore);
+  const workspaceFs = new WorkspaceFs(configStore);
   const sseClients = new Set();
 
   let origin = '';
-  let activeProjectId = null;
-  let activeProjectMeta = null;
+  let activeBoardPath = null;
+  let activeBoardName = null;
   let storage = null;
   let jobRunner = null;
   let analysisRunner = null;
@@ -107,41 +181,72 @@ export async function startDesktopServer({
     }
   }
 
-  function formatAssetUrl(assetId, projectId = activeProjectId) {
-    if (projectId) {
-      return `${origin}/api/projects/${encodeURIComponent(projectId)}/assets/${encodeURIComponent(assetId)}?token=${encodeURIComponent(token)}`;
-    }
-    return `${origin}/api/assets/${encodeURIComponent(assetId)}?token=${encodeURIComponent(token)}`;
-  }
-
-  function formatCoverUrl(projectId, assetId) {
-    return formatAssetUrl(assetId, projectId);
+  function formatBoardAssetUrl(boardRelPath, relFile) {
+    return `${origin}/api/board/asset?board=${encodeURIComponent(boardRelPath)}&file=${encodeURIComponent(relFile)}&token=${encodeURIComponent(token)}`;
   }
 
   function authorize(req, parsedUrl) {
     const qToken = parsedUrl.searchParams.get('token');
-    const hToken = req.headers['x-canvas-token'];
-    return qToken === token || hToken === token;
+    const hToken = Array.isArray(req.headers['x-canvas-token'])
+      ? req.headers['x-canvas-token'][0]
+      : req.headers['x-canvas-token'];
+    return tokensEqual(qToken, token) || tokensEqual(hToken, token);
   }
 
-  function openProjectContext(projectId) {
-    const entry = projectManager.findProjectEntry(projectId);
-    if (!entry) throw new Error(`找不到项目: ${projectId}`);
-    if (activeProjectId === projectId && storage) {
-      activeProjectMeta = entry.meta;
-      return entry;
+  function abortActiveRunners() {
+    jobRunner?.abortAll?.();
+    analysisRunner?.abortAll?.();
+    chatRunner?.abortAll?.();
+  }
+
+  function resetActiveContext() {
+    abortActiveRunners();
+    activeBoardPath = null;
+    activeBoardName = null;
+    storage = null;
+    jobRunner = null;
+    analysisRunner = null;
+    chatRunner = null;
+  }
+
+  function buildRuntimeInfo() {
+    return {
+      workspaceDir: configStore.workspaceDir,
+      projectsRegistryPath: workspaceFs.registryPath,
+      httpOrigin: origin,
+      appVersion,
+      boardPath: activeBoardPath,
+      boardName: activeBoardName,
+      boardDir: storage?.dataDir || null,
+      parentPath: activeBoardPath !== null ? getParentRelPath(activeBoardPath) : '',
+    };
+  }
+
+  function openBoardContext(relPath, { force = false } = {}) {
+    const { normPath, absPath } = workspaceFs.resolvePath(relPath, {
+      mustExist: true,
+      mustBeDir: true,
+      allowRoot: false,
+    });
+    if (!isBoardDir(absPath)) {
+      throw createHttpError(`该目录不是画板（缺少 canvas.json）: ${normPath}`, 404);
+    }
+    if (!force && activeBoardPath === normPath && storage) {
+      return { normPath, absPath };
     }
 
-    activeProjectId = entry.meta.id;
-    activeProjectMeta = entry.meta;
-    storage = new CanvasStorage(entry.dirPath);
-    const localAssetUrl = (aid) => formatAssetUrl(aid, entry.meta.id);
+    abortActiveRunners();
+    activeBoardPath = normPath;
+    storage = new BoardStorage(absPath);
+    activeBoardName = storage.loadCanvas().name || path.basename(absPath);
+    const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
 
     jobRunner = new JobRunner({
       storage,
       broadcast,
       formatAssetUrl: localAssetUrl,
       configStore,
+      boardPath: normPath,
     });
     analysisRunner = new AnalysisRunner({
       storage,
@@ -156,82 +261,75 @@ export async function startDesktopServer({
       token,
       broadcast,
       formatAssetUrl: localAssetUrl,
+      boardPath: normPath,
       configStore,
     });
 
-    return entry;
+    return { normPath, absPath };
   }
 
-  function ensureActiveProject(requestedProjectId = null) {
-    if (requestedProjectId) {
-      return openProjectContext(requestedProjectId);
+  function ensureActiveBoard(requestedPath = null) {
+    if (requestedPath !== null && requestedPath !== undefined && requestedPath !== '') {
+      return openBoardContext(requestedPath);
     }
-    if (activeProjectId && storage) {
-      const stillExists = projectManager.findProjectEntry(activeProjectId);
-      if (stillExists) return stillExists;
-      activeProjectId = null;
-      activeProjectMeta = null;
-      storage = null;
-      jobRunner = null;
-      analysisRunner = null;
-      chatRunner = null;
+    if (activeBoardPath !== null && storage) {
+      try {
+        const check = workspaceFs.resolvePath(activeBoardPath, {
+          mustExist: true,
+          mustBeDir: true,
+          allowRoot: false,
+        });
+        if (isBoardDir(check.absPath)) return check;
+      } catch {
+        // fall through to reset
+      }
+      resetActiveContext();
     }
-    throw new Error('请先打开或创建一个项目');
+    throw createHttpError('请先打开或创建一个画板', 400);
   }
 
-  function buildProjectsPayload() {
+  function buildListPayload(relPath = '') {
+    const listing = workspaceFs.listDir(relPath, formatBoardAssetUrl);
     return {
-      workspaceDir: configStore.workspaceDir,
-      projects: projectManager.listProjects(formatCoverUrl),
+      ...listing,
       config: configStore.getConfig(),
       providers: getProviderCatalog(configStore),
-      runtimeInfo: {
-        workspaceDir: configStore.workspaceDir,
-        httpOrigin: origin,
-        appVersion,
-        projectId: activeProjectId,
-        projectName: activeProjectMeta?.name || null,
-        projectDir: storage?.dataDir || null,
-      },
+      runtimeInfo: buildRuntimeInfo(),
     };
   }
 
-  function buildBootstrapPayload(projectId = null, canvasId = null) {
-    const entry = ensureActiveProject(projectId);
-    const targetId =
-      canvasId && storage.canvasExists(canvasId) ? canvasId : storage.getActiveCanvasId();
-    if (targetId) storage.setActiveCanvasId(targetId);
-    const rawCanvas = storage.loadCanvas(targetId);
-    const localAssetUrl = (aid) => formatAssetUrl(aid, entry.meta.id);
-    const canvas = hydrateCanvasUrls(rawCanvas, localAssetUrl);
-    const summary = projectManager.getProjectSummary(entry.meta.id, formatCoverUrl);
+  function buildBoardBootstrapPayload(relPath, { newlyImportedCount = 0 } = {}) {
+    const { normPath } = openBoardContext(relPath);
+    const syncRes =
+      newlyImportedCount > 0
+        ? { canvas: storage.loadCanvas(), newlyImportedCount }
+        : storage.syncExternalImages();
+    const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
+    const canvas = hydrateCanvasUrls(syncRes.canvas, localAssetUrl);
+    const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
+    activeBoardName = board.name;
+    const parentPath = getParentRelPath(normPath);
 
     return {
       httpOrigin: origin,
       token,
-      project: summary,
-      projects: projectManager.listProjects(formatCoverUrl),
-      canvases: storage.listCanvases(),
-      activeCanvasId: targetId,
+      board,
+      parentPath,
+      breadcrumbs: workspaceFs.buildBreadcrumbs(parentPath),
+      siblingBoards: workspaceFs.getSiblingBoards(normPath, formatBoardAssetUrl),
       canvas,
-      jobs: storage.listJobs(targetId),
+      jobs: storage.listJobs(localAssetUrl),
       providers: getProviderCatalog(configStore),
       config: configStore.getConfig(),
-      chatSession: targetId ? chatRunner.getSession(targetId) : null,
-      runtimeInfo: {
-        workspaceDir: configStore.workspaceDir,
-        httpOrigin: origin,
-        appVersion,
-        projectId: entry.meta.id,
-        projectName: entry.meta.name,
-        projectDir: entry.dirPath,
-      },
+      chatSession: chatRunner.getSession(),
+      runtimeInfo: buildRuntimeInfo(),
+      newlyImportedCount: syncRes.newlyImportedCount,
     };
   }
 
   const server = http.createServer(async (req, res) => {
     try {
-      setCorsHeaders(res);
+      setCorsHeaders(req, res);
       if (req.method === 'OPTIONS') {
         res.writeHead(204);
         res.end();
@@ -256,18 +354,17 @@ export async function startDesktopServer({
       }
 
       if (pathname === '/api/health') {
-        sendJson(res, 200, {
+        sendJson(req, res, 200, {
           ok: true,
           app: 'meon-canvas',
           version: appVersion,
-          workspaceDir: configStore.workspaceDir,
         });
         return;
       }
 
       if (pathname.startsWith('/api/')) {
         if (!authorize(req, parsedUrl)) {
-          sendJson(res, 401, { error: 'Unauthorized' });
+          sendJson(req, res, 401, { error: 'Unauthorized' });
           return;
         }
       }
@@ -284,64 +381,231 @@ export async function startDesktopServer({
         return;
       }
 
-      // Project-scoped asset serving (works for ProjectHub covers even when another project is open)
-      const projAssetMatch = pathname.match(/^\/api\/projects\/([^/]+)\/assets\/([^/]+)$/);
-      if (req.method === 'GET' && projAssetMatch) {
-        const projectId = decodeURIComponent(projAssetMatch[1]);
-        const assetId = decodeURIComponent(projAssetMatch[2]);
-        const projectDir = projectManager.getProjectDir(projectId);
-        if (!projectDir) {
-          sendJson(res, 404, { error: 'Project not found' });
-          return;
-        }
-        const tempStorage =
-          activeProjectId === projectId && storage ? storage : new CanvasStorage(projectDir);
-        const asset = tempStorage.getAsset(assetId);
-        if (!asset) {
-          sendJson(res, 404, { error: 'Asset not found' });
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': asset.mimeType || 'image/png',
-          'Content-Length': asset.size,
-          'Cache-Control': 'public, max-age=31536000, immutable',
+      if (req.method === 'GET' && pathname === '/api/config') {
+        sendJson(req, res, 200, {
+          workspaceDir: configStore.workspaceDir,
+          config: configStore.getConfig(),
+          providers: getProviderCatalog(configStore),
+          runtimeInfo: buildRuntimeInfo(),
         });
-        fs.createReadStream(asset.filePath).pipe(res);
         return;
       }
 
-      if (req.method === 'GET' && pathname.startsWith('/api/assets/')) {
-        ensureActiveProject();
-        const assetId = decodeURIComponent(pathname.slice('/api/assets/'.length));
-        const asset = storage.getAsset(assetId);
-        if (!asset) {
-          sendJson(res, 404, { error: 'Asset not found' });
-          return;
-        }
-        res.writeHead(200, {
-          'Content-Type': asset.mimeType || 'image/png',
-          'Content-Length': asset.size,
-          'Cache-Control': 'public, max-age=31536000, immutable',
-        });
-        fs.createReadStream(asset.filePath).pipe(res);
+      // ---- Nested Folders & Board Filesystem API ----
+      if (req.method === 'GET' && pathname === '/api/fs/list') {
+        const rawPath = parsedUrl.searchParams.get('path') || '';
+        const normPath = normalizeRelPath(rawPath);
+        sendJson(req, res, 200, buildListPayload(normPath));
         return;
       }
 
-      if (req.method === 'POST' && pathname === '/api/assets/upload') {
-        const entry = ensureActiveProject(parsedUrl.searchParams.get('projectId') || null);
+      if (req.method === 'POST' && pathname === '/api/fs/create-folder') {
+        const body = await readJsonBody(req);
+        const result = workspaceFs.createFolder(
+          body.parentPath || '',
+          body.name || '新建文件夹',
+          body.baseDir || null,
+          formatBoardAssetUrl
+        );
+        sendJson(req, res, 200, {
+          ...result,
+          config: configStore.getConfig(),
+          providers: getProviderCatalog(configStore),
+          runtimeInfo: buildRuntimeInfo(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/fs/create-board') {
+        const body = await readJsonBody(req);
+        const created = workspaceFs.createBoard(
+          body.parentPath || '',
+          body.name || '新画板',
+          body.baseDir || null
+        );
+        sendJson(req, res, 200, buildBoardBootstrapPayload(created.relPath, { newlyImportedCount: 0 }));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/fs/import-root') {
+        const body = await readJsonBody(req);
+        const imported = workspaceFs.importRoot(body.dirPath, formatBoardAssetUrl);
+        sendJson(req, res, 200, {
+          ...imported,
+          config: configStore.getConfig(),
+          providers: getProviderCatalog(configStore),
+          runtimeInfo: buildRuntimeInfo(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/fs/convert-to-board') {
+        const body = await readJsonBody(req);
+        const converted = workspaceFs.convertToBoard(body.path);
+        sendJson(
+          req,
+          res,
+          200,
+          buildBoardBootstrapPayload(converted.relPath, {
+            newlyImportedCount: converted.newlyImportedCount,
+          })
+        );
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/fs/rename') {
+        const body = await readJsonBody(req);
+        const normOld = normalizeRelPath(body.path);
+        if (!normOld) throw createHttpError('不能重命名工作空间根目录', 400);
+
+        const isActiveTarget = activeBoardPath === normOld;
+        const isActiveAncestor = Boolean(activeBoardPath && activeBoardPath.startsWith(`${normOld}/`));
+        if (isActiveTarget || isActiveAncestor) {
+          abortActiveRunners();
+        }
+
+        const renamed = workspaceFs.renameEntry(normOld, body.name, formatBoardAssetUrl);
+
+        if (isActiveTarget) {
+          openBoardContext(renamed.nextPath, { force: true });
+        } else if (isActiveAncestor) {
+          const suffix = activeBoardPath.slice(normOld.length);
+          openBoardContext(`${renamed.nextPath}${suffix}`, { force: true });
+        }
+
+        sendJson(req, res, 200, {
+          ...renamed,
+          config: configStore.getConfig(),
+          providers: getProviderCatalog(configStore),
+          runtimeInfo: buildRuntimeInfo(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/fs/delete') {
+        const body = await readJsonBody(req);
+        const normTarget = normalizeRelPath(body.path);
+        if (!normTarget) throw createHttpError('不能删除工作空间根目录', 400);
+
+        const affectsActive =
+          activeBoardPath === normTarget ||
+          Boolean(activeBoardPath && activeBoardPath.startsWith(`${normTarget}/`));
+        if (affectsActive) {
+          abortActiveRunners();
+        }
+
+        const deleted = workspaceFs.deleteEntry(
+          normTarget,
+          { deleteFromDisk: Boolean(body.deleteFromDisk) },
+          formatBoardAssetUrl
+        );
+        if (affectsActive) {
+          resetActiveContext();
+        }
+
+        sendJson(req, res, 200, {
+          ...deleted,
+          config: configStore.getConfig(),
+          providers: getProviderCatalog(configStore),
+          runtimeInfo: buildRuntimeInfo(),
+        });
+        return;
+      }
+
+      // ---- Single-Board API ----
+      if (req.method === 'POST' && pathname === '/api/board/open') {
+        const body = await readJsonBody(req);
+        sendJson(req, res, 200, buildBoardBootstrapPayload(body.path));
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/board/sync-files') {
+        const body = await readJsonBody(req);
+        const { normPath } = ensureActiveBoard(body.path);
+        const syncRes = storage.syncExternalImages();
+        const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
+        const canvas = hydrateCanvasUrls(syncRes.canvas, localAssetUrl);
+        const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
+        if (syncRes.newlyImportedCount > 0) {
+          broadcast('canvas:updated', { canvas, source: 'folder-sync' });
+        }
+        sendJson(req, res, 200, {
+          canvas,
+          newlyImportedCount: syncRes.newlyImportedCount,
+          board,
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/board/save') {
+        const body = await readJsonBody(req);
+        const { normPath } = ensureActiveBoard(body.path);
+        const existing = storage.loadCanvas();
+        const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
+        const saved = hydrateCanvasUrls(
+          storage.saveCanvas({
+            ...existing,
+            nodes: body.nodes ?? existing.nodes,
+            edges: body.edges ?? existing.edges,
+            viewport: body.viewport ?? existing.viewport,
+            dismissedFiles:
+              body.dismissedFiles !== undefined ? body.dismissedFiles : existing.dismissedFiles,
+          }),
+          localAssetUrl
+        );
+        const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
+        activeBoardName = board.name;
+        broadcast('canvas:updated', { canvas: saved, source: body.clientId || 'client' });
+        sendJson(req, res, 200, {
+          canvas: saved,
+          board,
+          siblingBoards: workspaceFs.getSiblingBoards(normPath, formatBoardAssetUrl),
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/board/asset') {
+        const boardParam = parsedUrl.searchParams.get('board');
+        const fileParam = parsedUrl.searchParams.get('file');
+        if (boardParam === null || fileParam === null) {
+          sendJson(req, res, 400, { error: '缺少 board 或 file 参数' });
+          return;
+        }
+        const { absPath } = workspaceFs.resolvePath(boardParam, {
+          mustExist: true,
+          mustBeDir: true,
+          allowRoot: false,
+        });
+        const asset = readBoardAsset(absPath, fileParam);
+        if (!asset) {
+          sendJson(req, res, 404, { error: 'Asset not found' });
+          return;
+        }
+        serveAsset(res, asset, parsedUrl);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/board/upload') {
+        const boardParam = parsedUrl.searchParams.get('board');
+        const { normPath } = ensureActiveBoard(boardParam || null);
         const raw = await readRawBody(req);
         const contentType = String(req.headers['content-type'] || '').toLowerCase();
         let buffer = raw;
-        let filename = decodeURIComponent(String(req.headers['x-file-name'] || 'upload.png'));
+        let filename = safeDecodeUriComponent(req.headers['x-file-name'] || 'upload.png', '文件名');
         let mimeType = contentType.startsWith('image/') ? contentType.split(';')[0] : null;
 
         if (contentType.includes('application/json')) {
-          const body = JSON.parse(raw.toString('utf8'));
+          let body;
+          try {
+            body = JSON.parse(raw.toString('utf8'));
+          } catch {
+            throw createHttpError('请求体 JSON 格式错误', 400);
+          }
           filename = body.filename || filename;
           const dataUrl = String(body.dataUrl || '');
           const match = /^data:([^;]+);base64,(.+)$/i.exec(dataUrl);
           if (!match) {
-            sendJson(res, 400, { error: 'Invalid dataUrl payload' });
+            sendJson(req, res, 400, { error: 'Invalid dataUrl payload' });
             return;
           }
           mimeType = match[1];
@@ -352,11 +616,12 @@ export async function startDesktopServer({
           filename,
           mimeType,
           source: 'upload',
+          bucket: 'uploads',
         });
-        projectManager.touchProject(entry.meta.id);
-        sendJson(res, 200, {
+        sendJson(req, res, 200, {
           assetId: saved.assetId,
-          url: formatAssetUrl(saved.assetId, entry.meta.id),
+          file: saved.file,
+          url: formatBoardAssetUrl(normPath, saved.file),
           filePath: saved.filePath,
           filename: saved.filename,
           mimeType: saved.mimeType,
@@ -365,86 +630,30 @@ export async function startDesktopServer({
         return;
       }
 
-      // Workspace & Projects API
-      if (pathname === '/api/projects' && req.method === 'GET') {
-        sendJson(res, 200, buildProjectsPayload());
-        return;
-      }
-
-      if (pathname === '/api/projects/create' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const created = projectManager.createProject(body.name || '新项目', formatCoverUrl);
-        const bootstrap = buildBootstrapPayload(created.id, null);
-        sendJson(res, 200, { ...bootstrap, createdProject: created });
-        return;
-      }
-
-      if (pathname === '/api/projects/open' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const bootstrap = buildBootstrapPayload(body.projectId, body.canvasId || null);
-        sendJson(res, 200, bootstrap);
-        return;
-      }
-
-      if (pathname === '/api/projects/rename' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const updated = projectManager.renameProject(body.projectId, body.name, formatCoverUrl);
-        if (activeProjectId === body.projectId) {
-          activeProjectMeta = { ...activeProjectMeta, name: updated.name, folderName: updated.folderName };
-          storage = new CanvasStorage(updated.dirPath);
-        }
-        sendJson(res, 200, {
-          project: updated,
-          ...buildProjectsPayload(),
-        });
-        return;
-      }
-
-      if (pathname === '/api/projects/delete' && req.method === 'POST') {
-        const body = await readJsonBody(req);
-        const result = projectManager.deleteProject(body.projectId);
-        if (activeProjectId === body.projectId) {
-          activeProjectId = null;
-          activeProjectMeta = null;
-          storage = null;
-          jobRunner = null;
-          analysisRunner = null;
-          chatRunner = null;
-        }
-        sendJson(res, 200, {
-          ...result,
-          ...buildProjectsPayload(),
-        });
-        return;
-      }
-
+      // ---- Workspace & Config ----
       if (pathname === '/api/workspace/set' && req.method === 'POST') {
         const body = await readJsonBody(req);
+        abortActiveRunners();
         configStore.setWorkspaceDir(body.workspaceDir);
-        activeProjectId = null;
-        activeProjectMeta = null;
-        storage = null;
-        jobRunner = null;
-        analysisRunner = null;
-        chatRunner = null;
-        sendJson(res, 200, buildProjectsPayload());
+        resetActiveContext();
+        sendJson(req, res, 200, buildListPayload(''));
         return;
       }
 
       if (pathname === '/api/config/update' && req.method === 'POST') {
         const body = await readJsonBody(req);
         const config = configStore.updateConfig(body);
-        sendJson(res, 200, {
+        sendJson(req, res, 200, {
           config,
           providers: getProviderCatalog(configStore),
         });
         return;
       }
 
-      // Providers (CLI auto-discovery & one-click integration)
+      // ---- Providers (CLI auto-discovery & one-click integration) ----
       if (pathname === '/api/providers/refresh' && req.method === 'POST') {
         const providers = await discoverProviderCatalog({ forceRefresh: true, configStore });
-        sendJson(res, 200, { providers, config: configStore.getConfig() });
+        sendJson(req, res, 200, { providers, config: configStore.getConfig() });
         return;
       }
 
@@ -455,7 +664,7 @@ export async function startDesktopServer({
           configStore,
         });
         if (!test.ok) {
-          sendJson(res, 400, { error: test.message, test });
+          sendJson(req, res, 400, { error: test.message, test });
           return;
         }
         configStore.setCliIntegration(body.providerId, {
@@ -463,7 +672,7 @@ export async function startDesktopServer({
           customPath: body.customPath !== undefined ? body.customPath : undefined,
         });
         const providers = await discoverProviderCatalog({ forceRefresh: false, configStore });
-        sendJson(res, 200, { providers, config: configStore.getConfig(), test });
+        sendJson(req, res, 200, { providers, config: configStore.getConfig(), test });
         return;
       }
 
@@ -471,7 +680,7 @@ export async function startDesktopServer({
         const body = await readJsonBody(req);
         configStore.setCliIntegration(body.providerId, { enabled: false });
         const providers = getProviderCatalog(configStore);
-        sendJson(res, 200, { providers, config: configStore.getConfig() });
+        sendJson(req, res, 200, { providers, config: configStore.getConfig() });
         return;
       }
 
@@ -483,7 +692,7 @@ export async function startDesktopServer({
           }
         }
         const providers = getProviderCatalog(configStore);
-        sendJson(res, 200, { providers, config: configStore.getConfig() });
+        sendJson(req, res, 200, { providers, config: configStore.getConfig() });
         return;
       }
 
@@ -497,25 +706,23 @@ export async function startDesktopServer({
           configStore.setCliIntegration(body.providerId, { customPath: body.customPath });
         }
         const providers = getProviderCatalog(configStore);
-        sendJson(res, 200, { test, providers, config: configStore.getConfig() });
+        sendJson(req, res, 200, { test, providers, config: configStore.getConfig() });
         return;
       }
 
-      // Agent Bridge CLI endpoints (called by connected local CLIs)
+      // ---- Agent Bridge CLI endpoints ----
       if (pathname.startsWith('/api/agent/')) {
-        const entry = ensureActiveProject();
-        const localAssetUrl = (aid) => formatAssetUrl(aid, entry.meta.id);
-        const action = pathname.slice('/api/agent/'.length);
         const body =
           req.method === 'POST'
             ? await readJsonBody(req, 4 * 1024 * 1024)
             : Object.fromEntries(parsedUrl.searchParams.entries());
-        const targetId = body.canvasId || storage.getActiveCanvasId();
-        const canvas = storage.loadCanvas(targetId);
-        if (!canvas) throw new Error(`Canvas not found: ${targetId}`);
+        const { normPath } = ensureActiveBoard(body.path || body.boardPath || null);
+        const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
+        const action = pathname.slice('/api/agent/'.length);
+        const canvas = storage.loadCanvas();
 
         if (action === 'graph') {
-          sendJson(res, 200, summarizeCanvasGraph(canvas, storage, localAssetUrl));
+          sendJson(req, res, 200, summarizeCanvasGraph(canvas, storage, localAssetUrl, normPath));
           return;
         }
         if (action === 'mutate') {
@@ -525,10 +732,9 @@ export async function startDesktopServer({
             storage,
             localAssetUrl
           );
-          projectManager.touchProject(entry.meta.id);
           broadcast('canvas:updated', { canvas: saved, source: 'agent-chat' });
-          sendJson(res, 200, {
-            canvasId: saved.id,
+          sendJson(req, res, 200, {
+            boardPath: normPath,
             applied,
             nodeCount: saved.nodes.length,
             edgeCount: saved.edges.length,
@@ -537,118 +743,81 @@ export async function startDesktopServer({
         }
         if (action === 'attach-image') {
           const result = attachImageToNode(canvas, body, storage, localAssetUrl);
-          projectManager.touchProject(entry.meta.id);
           broadcast('canvas:updated', { canvas: result.canvas, source: 'agent-chat' });
-          chatRunner.recordAttachedImage(result.canvas.id, {
+          chatRunner.recordAttachedImage({
             nodeId: result.nodeId,
             assetId: result.asset.assetId,
+            file: result.asset.file,
             url: result.asset.url,
             versionId: result.version.id,
             filename: result.asset.filename,
           });
-          sendJson(res, 200, {
-            canvasId: result.canvas.id,
+          sendJson(req, res, 200, {
+            boardPath: normPath,
             nodeId: result.nodeId,
             versionId: result.version.id,
             assetId: result.asset.assetId,
+            file: result.asset.file,
             url: result.asset.url,
           });
           return;
         }
-        sendJson(res, 404, { error: `Unknown agent action: ${action}` });
+        sendJson(req, res, 404, { error: `Unknown agent action: ${action}` });
         return;
       }
 
-      // Canvas & Execution APIs
+      // ---- Execution & Chat APIs ----
       if (req.method === 'POST' && pathname.startsWith('/api/')) {
         const body = await readJsonBody(req);
-        if (pathname === '/api/canvas/bootstrap') {
-          sendJson(res, 200, buildBootstrapPayload(body.projectId || null, body.canvasId || null));
-          return;
-        }
-        if (pathname === '/api/canvas/save') {
-          const entry = ensureActiveProject(body.projectId || null);
-          const existing = storage.loadCanvas(body.canvasId);
-          if (!existing) throw new Error(`Canvas not found: ${body.canvasId}`);
-          const localAssetUrl = (aid) => formatAssetUrl(aid, entry.meta.id);
-          const saved = hydrateCanvasUrls(
-            storage.saveCanvas({
-              ...existing,
-              nodes: body.nodes ?? existing.nodes,
-              edges: body.edges ?? existing.edges,
-              viewport: body.viewport ?? existing.viewport,
-            }),
-            localAssetUrl
-          );
-          projectManager.touchProject(entry.meta.id);
-          broadcast('canvas:updated', { canvas: saved, source: body.clientId || 'client' });
-          sendJson(res, 200, {
-            canvas: saved,
-            canvases: storage.listCanvases(),
-          });
-          return;
-        }
-        if (pathname === '/api/canvas/create') {
-          const entry = ensureActiveProject(body.projectId || null);
-          const created = storage.createCanvas(body.name || '新画布', 'blank');
-          projectManager.touchProject(entry.meta.id);
-          sendJson(res, 200, buildBootstrapPayload(entry.meta.id, created.id));
-          return;
-        }
-        if (pathname === '/api/canvas/rename') {
-          const entry = ensureActiveProject(body.projectId || null);
-          storage.renameCanvas(body.canvasId, body.name);
-          projectManager.touchProject(entry.meta.id);
-          sendJson(res, 200, buildBootstrapPayload(entry.meta.id, body.canvasId));
-          return;
-        }
-        if (pathname === '/api/canvas/delete') {
-          const entry = ensureActiveProject(body.projectId || null);
-          const nextId = storage.deleteCanvas(body.canvasId);
-          projectManager.touchProject(entry.meta.id);
-          sendJson(res, 200, buildBootstrapPayload(entry.meta.id, nextId));
-          return;
-        }
         if (pathname === '/api/run') {
-          ensureActiveProject(body.projectId || null);
-          sendJson(res, 200, await jobRunner.runNodes(body.canvasId, body.nodeIds));
+          ensureActiveBoard(body.path || null);
+          sendJson(req, res, 200, await jobRunner.runNodes(body.nodeIds));
           return;
         }
         if (pathname === '/api/cancel') {
-          ensureActiveProject(body.projectId || null);
-          sendJson(res, 200, { job: jobRunner.cancelJob(body.jobId) });
+          ensureActiveBoard(body.path || null);
+          sendJson(req, res, 200, { job: jobRunner.cancelJob(body.jobId) });
           return;
         }
         if (pathname === '/api/analyze') {
-          ensureActiveProject(body.projectId || null);
-          sendJson(res, 200, analysisRunner.start({ canvasId: body.canvasId, nodeId: body.nodeId }));
+          ensureActiveBoard(body.path || null);
+          sendJson(req, res, 200, analysisRunner.start({ nodeId: body.nodeId }));
           return;
         }
         if (pathname === '/api/chat/get') {
-          ensureActiveProject(body.projectId || null);
-          sendJson(res, 200, { session: chatRunner.getSession(body.canvasId || storage.getActiveCanvasId()) });
+          ensureActiveBoard(body.path || null);
+          sendJson(req, res, 200, { session: chatRunner.getSession() });
           return;
         }
         if (pathname === '/api/chat/send') {
-          ensureActiveProject(body.projectId || null);
-          sendJson(res, 200, await chatRunner.sendMessage(body));
+          ensureActiveBoard(body.path || null);
+          sendJson(req, res, 200, await chatRunner.sendMessage(body));
           return;
         }
         if (pathname === '/api/chat/stop') {
-          ensureActiveProject(body.projectId || null);
-          sendJson(res, 200, { session: chatRunner.stopTurn(body.canvasId || storage.getActiveCanvasId()) });
+          ensureActiveBoard(body.path || null);
+          sendJson(req, res, 200, { session: chatRunner.stopTurn() });
           return;
         }
         if (pathname === '/api/chat/reset') {
-          ensureActiveProject(body.projectId || null);
-          sendJson(res, 200, { session: chatRunner.resetSession(body.canvasId || storage.getActiveCanvasId()) });
+          ensureActiveBoard(body.path || null);
+          sendJson(req, res, 200, { session: chatRunner.resetSession() });
           return;
         }
       }
 
-      sendJson(res, 404, { error: 'Not found' });
+      sendJson(req, res, 404, { error: 'Not found' });
     } catch (err) {
-      sendJson(res, 500, {
+      const permMsg = isReadablePermissionError(err);
+      if (permMsg) {
+        sendJson(req, res, 403, { error: permMsg });
+        return;
+      }
+      const status =
+        typeof err?.statusCode === 'number' && err.statusCode >= 400 && err.statusCode < 600
+          ? err.statusCode
+          : 500;
+      sendJson(req, res, status, {
         error: err instanceof Error ? err.message : String(err),
       });
     }
@@ -674,7 +843,6 @@ export async function startDesktopServer({
   const actualPort = typeof addr === 'object' && addr ? addr.port : port;
   origin = `http://127.0.0.1:${actualPort}`;
 
-  // Warm up local CLI scan asynchronously so server startup responds instantly
   void discoverProviderCatalog({ forceRefresh: false, configStore }).catch(() => {});
 
   return {
@@ -683,9 +851,10 @@ export async function startDesktopServer({
     origin,
     token,
     configStore,
-    projectManager,
+    workspaceFs,
     broadcast,
     close: async () => {
+      abortActiveRunners();
       clearInterval(heartbeat);
       for (const res of sseClients) {
         try {
@@ -704,57 +873,69 @@ export async function startDesktopServer({
 // Run standalone when invoked directly (node / Electron utilityProcess.fork)
 const isDirectMain = (() => {
   try {
-    return process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    if (!process.argv[1]) return false;
+    const norm = (p) => (process.platform === 'win32' ? p.toLowerCase() : p);
+    return norm(path.resolve(process.argv[1])) === norm(fileURLToPath(import.meta.url));
   } catch {
     return false;
   }
 })();
 
 if (isDirectMain) {
-  const argv = process.argv.slice(2);
-  const workspaceDir = parseArgValue(argv, 'workspace') || resolveDefaultWorkspaceDir();
-  const port = Number(parseArgValue(argv, 'port') || process.env.MEON_CANVAS_PORT || 0);
-  const token = parseArgValue(argv, 'token') || crypto.randomBytes(24).toString('hex');
-  const htmlPath = parseArgValue(argv, 'html') || process.env.MEON_CANVAS_HTML || path.join(PROJECT_ROOT, 'dist', 'app.html');
-  const appVersion = parseArgValue(argv, 'version') || '1.0.0';
+  try {
+    const argv = process.argv.slice(2);
+    const workspaceDir = parseArgValue(argv, 'workspace') || resolveDefaultWorkspaceDir();
+    const port = Number(parseArgValue(argv, 'port') || process.env.MEON_CANVAS_PORT || 0);
+    const token = parseArgValue(argv, 'token') || crypto.randomBytes(24).toString('hex');
+    const htmlPath =
+      parseArgValue(argv, 'html') ||
+      process.env.MEON_CANVAS_HTML ||
+      path.join(PROJECT_ROOT, 'dist', 'app.html');
+    const appVersion = parseArgValue(argv, 'version') || '1.0.0';
 
-  const instance = await startDesktopServer({
-    workspaceDir,
-    port,
-    token,
-    htmlPath,
-    appVersion,
-  });
-
-  const readyPayload = {
-    type: 'ready',
-    ok: true,
-    httpOrigin: instance.origin,
-    token: instance.token,
-    port: instance.port,
-    workspaceDir: instance.configStore.workspaceDir,
-  };
-
-  if (process.parentPort?.postMessage) {
-    process.parentPort.postMessage(readyPayload);
-  }
-  console.log(`__MEON_SERVER_READY__:${JSON.stringify(readyPayload)}`);
-  console.log(`[Meon Canvas] Local server listening at ${instance.origin}`);
-
-  const shutdown = async () => {
-    try {
-      await instance.close();
-    } finally {
-      process.exit(0);
-    }
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
-  if (process.parentPort?.on) {
-    process.parentPort.on('message', (evt) => {
-      if (evt?.data?.type === 'shutdown') {
-        void shutdown();
-      }
+    const instance = await startDesktopServer({
+      workspaceDir,
+      port,
+      token,
+      htmlPath,
+      appVersion,
     });
+
+    const readyPayload = {
+      type: 'ready',
+      ok: true,
+      httpOrigin: instance.origin,
+      token: instance.token,
+      port: instance.port,
+      workspaceDir: instance.configStore.workspaceDir,
+    };
+
+    if (process.parentPort?.postMessage) {
+      process.parentPort.postMessage(readyPayload);
+    }
+    console.log(`__MEON_SERVER_READY__:${JSON.stringify(readyPayload)}`);
+    console.log(`[Meon Canvas] Local server listening at ${instance.origin}`);
+
+    const shutdown = async () => {
+      try {
+        await instance.close();
+      } finally {
+        process.exit(0);
+      }
+    };
+    process.on('SIGINT', shutdown);
+    process.on('SIGTERM', shutdown);
+    if (process.parentPort?.on) {
+      process.parentPort.on('message', (evt) => {
+        if (evt?.data?.type === 'shutdown') {
+          void shutdown();
+        }
+      });
+    }
+  } catch (err) {
+    const permMsg = isReadablePermissionError(err);
+    const msg = permMsg || (err instanceof Error ? err.message : String(err));
+    console.error(`[Meon Canvas] 本地服务启动失败: ${msg}`);
+    process.exit(1);
   }
 }

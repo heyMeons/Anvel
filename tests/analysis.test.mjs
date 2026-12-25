@@ -6,7 +6,7 @@ import test from 'node:test';
 import { AnalysisRunner, buildAnalysisInstruction, parseAnalysisOutput } from '../server/analysis.mjs';
 import { getAnalysisOutputText, resolveGenerateInputs, validateEdge } from '../server/dag.mjs';
 import { auxReferenceRule } from '../server/providers/utils.mjs';
-import { CanvasStorage } from '../server/storage.mjs';
+import { BoardStorage } from '../server/storage.mjs';
 
 const DIMS = [
   { key: 'pose', label: '人物动作', prompt: '人物侧身回眸，单手扶额' },
@@ -88,19 +88,24 @@ test('single dimension from image A + subject image B: A contributes text only, 
 
 test('AnalysisRunner stores analysis on the image node itself and broadcasts', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-analysis-'));
-  const storage = new CanvasStorage(dir);
+  const storage = new BoardStorage(dir, { name: 't' });
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
     'base64'
   );
   const asset = storage.saveAssetFromBuffer(png, { filename: 'a.png', mimeType: 'image/png' });
-  const canvas = storage.createCanvas('t', 'blank');
+  const canvas = storage.loadCanvas();
   canvas.nodes = [
     {
       id: 'img',
       type: 'generate',
       position: { x: 0, y: 0 },
-      data: { provider: 'antigravity-cli', versions: [{ id: 'v1', assetId: asset.assetId }], activeVersionId: 'v1', analysis: { expanded: true } },
+      data: {
+        provider: 'antigravity-cli',
+        versions: [{ id: 'v1', assetId: asset.assetId, file: asset.file }],
+        activeVersionId: 'v1',
+        analysis: { expanded: true },
+      },
     },
     { id: 'empty', type: 'generate', position: { x: 0, y: 500 }, data: { versions: [] } },
   ];
@@ -118,17 +123,17 @@ test('AnalysisRunner stores analysis on the image node itself and broadcasts', a
     },
   });
 
-  assert.equal(runner.start({ canvasId: canvas.id, nodeId: 'img' }).status, 'analyzing');
+  assert.equal(runner.start({ nodeId: 'img' }).status, 'analyzing');
   await new Promise((r) => setTimeout(r, 30));
 
   assert.equal(calledWith.imagePath, asset.filePath);
-  const node = storage.loadCanvas(canvas.id).nodes.find((n) => n.id === 'img');
+  const node = storage.loadCanvas().nodes.find((n) => n.id === 'img');
   assert.equal(node.data.analysis.status, 'done');
   assert.equal(node.data.analysis.dimensions.length, 3);
   assert.equal(node.data.analysis.assetId, asset.assetId);
   assert.equal(node.data.analysis.expanded, true, 'UI collapse state is preserved');
   assert.ok(events.length >= 2 && events.every((e) => e.event === 'canvas:updated' && e.data.source === 'analysis'));
 
-  assert.throws(() => runner.start({ canvasId: canvas.id, nodeId: 'empty' }), /还没有图片/);
+  assert.throws(() => runner.start({ nodeId: 'empty' }), /还没有图片/);
   fs.rmSync(dir, { recursive: true, force: true });
 });

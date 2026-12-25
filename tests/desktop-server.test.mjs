@@ -1,16 +1,18 @@
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
-
-const execFileAsync = promisify(execFile);
+import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { ConfigStore, writeWorkspacePointer } from '../server/config-store.mjs';
 import { startDesktopServer } from '../server/desktop-server.mjs';
+import { BoardStorage, readBoardAsset } from '../server/storage.mjs';
+import { sanitizeSegmentName } from '../server/workspace-fs.mjs';
 
+const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
@@ -71,10 +73,10 @@ function openSseClient(url) {
   };
 }
 
-test('desktop server manages folder-based projects, 0-node blank canvases, multi-canvas, CLI integrations, SSE, and delete-to-reset', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-canvas-test-'));
-  const sampleImgPath = path.join(tmpDir, 'sample.png');
-  fs.writeFileSync(sampleImgPath, SAMPLE_PNG);
+test('nested folders & board-is-a-folder lifecycle with projects.json root registry', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-folder-board-test-'));
+  const extImgPath = path.join(tmpDir, 'external-output.png');
+  fs.writeFileSync(extImgPath, SAMPLE_PNG);
 
   const server = await startDesktopServer({
     workspaceDir: tmpDir,
@@ -85,72 +87,100 @@ test('desktop server manages folder-based projects, 0-node blank canvases, multi
 
   let sse = null;
   try {
-    // 1. Fresh empty workspace: 0 projects, all CLIs disconnected initially
-    const initRes = await apiJson(server.origin, server.token, 'GET', '/api/projects');
+    // 1. Fresh empty root
+    const initRes = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
     assert.equal(initRes.status, 200);
-    assert.equal(initRes.json.projects.length, 0);
-    assert.equal(initRes.json.providers.length, 4);
+    assert.equal(initRes.json.folders.length, 0);
+    assert.equal(initRes.json.boards.length, 0);
+    assert.deepEqual(initRes.json.breadcrumbs, [{ name: '全部项目', path: '' }]);
+    assert.equal(initRes.json.runtimeInfo.projectsRegistryPath, path.join(tmpDir, 'projects.json'));
     assert.ok(initRes.json.providers.every((p) => p.connected === false));
 
-    // 2. Unauthorized API request is rejected
-    const unauth = await fetch(`${server.origin}/api/projects`);
+    // Auth guard
+    const unauth = await fetch(`${server.origin}/api/fs/list`);
     assert.equal(unauth.status, 401);
 
-    // 3. Create first project -> real folder created & starts with 0-node blank canvas
-    const created = await apiJson(server.origin, server.token, 'POST', '/api/projects/create', {
-      name: '海边海报',
+    // 2. Create top-level folder -> registered in projects.json with stable rootId
+    const f1 = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: '',
+      name: '品牌升级',
     });
-    assert.equal(created.status, 200);
-    const project = created.json.project;
-    assert.equal(project.name, '海边海报');
-    assert.ok(fs.existsSync(project.dirPath), 'project folder should exist on disk');
-    assert.equal(created.json.canvas.nodes.length, 0, 'new project canvas must start with 0 nodes');
-    assert.equal(created.json.canvas.edges.length, 0, 'new project canvas must start with 0 edges');
-    assert.equal(created.json.canvases.length, 1);
+    assert.equal(f1.status, 200);
+    assert.equal(f1.json.created.kind, 'folder');
+    assert.equal(f1.json.created.isRoot, true);
+    const rootId = f1.json.created.path;
+    assert.ok(rootId.startsWith('root-'));
+    assert.ok(fs.existsSync(path.join(tmpDir, 'projects.json')));
 
-    // 4. Create second sub-canvas inside the same project -> also 0 nodes
-    const subCanvas = await apiJson(server.origin, server.token, 'POST', '/api/canvas/create', {
-      projectId: project.id,
-      name: '方案二',
+    // Nested subfolder inside rootId
+    const f2 = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: rootId,
+      name: '视觉探索',
     });
-    assert.equal(subCanvas.status, 200);
-    assert.equal(subCanvas.json.canvases.length, 2);
-    assert.equal(subCanvas.json.canvas.nodes.length, 0);
-    const canvasId = subCanvas.json.activeCanvasId;
+    assert.equal(f2.status, 200);
+    assert.equal(f2.json.created.isRoot, false);
+    assert.equal(f2.json.created.path, `${rootId}/视觉探索`);
+    assert.deepEqual(f2.json.breadcrumbs, [
+      { name: '全部项目', path: '' },
+      { name: '品牌升级', path: rootId },
+    ]);
 
-    // 5. Connect SSE
+    // 3. Create 0-node blank board inside <rootId>/视觉探索
+    const createdBoard = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: `${rootId}/视觉探索`,
+      name: '海报方案 A',
+    });
+    assert.equal(createdBoard.status, 200);
+    const boardPath = createdBoard.json.board.path;
+    const boardDir = createdBoard.json.board.dirPath;
+    assert.equal(boardPath, `${rootId}/视觉探索/海报方案 A`);
+    assert.ok(fs.existsSync(path.join(boardDir, 'canvas.json')));
+    assert.ok(fs.existsSync(path.join(boardDir, 'uploads')));
+    assert.ok(fs.existsSync(path.join(boardDir, 'outputs')));
+    assert.ok(fs.existsSync(path.join(boardDir, '.meon')));
+    assert.equal(createdBoard.json.canvas.nodes.length, 0);
+    assert.equal(createdBoard.json.canvas.edges.length, 0);
+    assert.equal(createdBoard.json.runtimeInfo.boardPath, boardPath);
+
+    // 4. Upload image -> stored under uploads/ with readable filename (duplicate gets -2)
     sse = openSseClient(`${server.origin}/api/events?token=${encodeURIComponent(server.token)}`);
     await sse.ready;
 
-    // 6. Upload image -> asset served + shows up as project cover
-    const uploadRes = await fetch(
-      `${server.origin}/api/assets/upload?token=${encodeURIComponent(server.token)}&projectId=${encodeURIComponent(project.id)}`,
+    const up1 = await fetch(
+      `${server.origin}/api/board/upload?board=${encodeURIComponent(boardPath)}&token=${encodeURIComponent(server.token)}`,
       {
         method: 'POST',
-        headers: { 'Content-Type': 'image/png', 'X-File-Name': 'cover.png' },
+        headers: { 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('主图.png') },
         body: SAMPLE_PNG,
       }
     );
-    assert.equal(uploadRes.status, 200);
-    const uploaded = await uploadRes.json();
-    assert.ok(uploaded.assetId);
+    assert.equal(up1.status, 200);
+    const up1Json = await up1.json();
+    assert.equal(up1Json.file, 'uploads/主图.png');
 
-    const assetFetch = await fetch(uploaded.url);
-    assert.equal(assetFetch.status, 200);
-    assert.deepEqual(Buffer.from(await assetFetch.arrayBuffer()), SAMPLE_PNG);
+    const up2 = await fetch(
+      `${server.origin}/api/board/upload?board=${encodeURIComponent(boardPath)}&token=${encodeURIComponent(server.token)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'image/png', 'X-File-Name': encodeURIComponent('主图.png') },
+        body: SAMPLE_PNG,
+      }
+    );
+    const up2Json = await up2.json();
+    assert.equal(up2Json.file, 'uploads/主图-2.png');
 
-    const listAfterUpload = await apiJson(server.origin, server.token, 'GET', '/api/projects');
-    assert.equal(listAfterUpload.json.projects.length, 1);
-    assert.equal(listAfterUpload.json.projects[0].imageCount, 1);
-    assert.ok(listAfterUpload.json.projects[0].coverUrl);
+    const dlRes = await fetch(`${up1Json.url}&download=1&name=${encodeURIComponent('导出海报.png')}`);
+    assert.equal(dlRes.status, 200);
+    assert.deepEqual(Buffer.from(await dlRes.arrayBuffer()), SAMPLE_PNG);
+    assert.ok((dlRes.headers.get('content-disposition') || '').startsWith('attachment;'));
 
-    // 7. Test canvas-bridge-cli.mjs mutation + attach-image & SSE delivery
+    // 5. canvas-bridge-cli.mjs mutate + attach-image (outputs/) & SSE delivery
     const bridgePath = path.join(PROJECT_ROOT, 'server', 'canvas-bridge-cli.mjs');
     const bridgeEnv = {
       ...process.env,
-      NC_ORIGIN: server.origin,
-      NC_TOKEN: server.token,
-      NC_CANVAS_ID: canvasId,
+      MEON_ORIGIN: server.origin,
+      MEON_TOKEN: server.token,
+      MEON_BOARD_PATH: boardPath,
     };
     const { stdout: mutateOut } = await execFileAsync(
       process.execPath,
@@ -158,7 +188,7 @@ test('desktop server manages folder-based projects, 0-node blank canvases, multi
         bridgePath,
         'mutate',
         '--json',
-        JSON.stringify([{ op: 'add_node', id: 'p-1', type: 'prompt', data: { title: '主提示词', text: '海岸日落' } }]),
+        JSON.stringify([{ op: 'add_node', id: 'p-1', type: 'prompt', data: { title: '主提示词', text: '极简海浪' } }]),
       ],
       { env: bridgeEnv, encoding: 'utf8' }
     );
@@ -166,49 +196,388 @@ test('desktop server manages folder-based projects, 0-node blank canvases, multi
 
     const { stdout: attachOut } = await execFileAsync(
       process.execPath,
-      [bridgePath, 'attach-image', '--file', sampleImgPath, '--title', '测试图'],
+      [bridgePath, 'attach-image', '--file', extImgPath, '--title', 'AI出图'],
       { env: bridgeEnv, encoding: 'utf8' }
     );
-    assert.ok(JSON.parse(attachOut).assetId);
+    const attached = JSON.parse(attachOut);
+    assert.ok(attached.file.startsWith('outputs/'));
+    assert.ok(fs.existsSync(path.join(boardDir, attached.file)));
 
     await new Promise((r) => setTimeout(r, 80));
     assert.ok(sse.events.some((e) => e.event === 'canvas:updated'));
 
-    // 8. CLI connect/disconnect persistence + delete config.json resets to fresh state
-    const providersRes = await apiJson(server.origin, server.token, 'POST', '/api/providers/refresh');
-    const installedCli = providersRes.json.providers.find((p) => p.installed);
-    if (installedCli) {
-      const conn = await apiJson(server.origin, server.token, 'POST', '/api/providers/connect', {
-        providerId: installedCli.id,
-      });
-      assert.equal(conn.status, 200);
-      assert.equal(conn.json.providers.find((p) => p.id === installedCli.id).connected, true);
-
-      // Delete config.json -> immediately behaves as brand-new app
-      fs.rmSync(path.join(tmpDir, 'config.json'), { force: true });
-      const fresh = await apiJson(server.origin, server.token, 'GET', '/api/projects');
-      assert.equal(fresh.json.providers.find((p) => p.id === installedCli.id).connected, false);
-    }
-
-    // 9. Rename project & delete folder directly from disk -> project disappears immediately
-    const renamed = await apiJson(server.origin, server.token, 'POST', '/api/projects/rename', {
-      projectId: project.id,
-      name: '海边海报-改',
+    // 6. Copy loose PNG straight into board root -> auto-imports as node
+    fs.writeFileSync(path.join(boardDir, '手动参考图.png'), SAMPLE_PNG);
+    const syncRes = await apiJson(server.origin, server.token, 'POST', '/api/board/sync-files', {
+      path: boardPath,
     });
-    assert.equal(renamed.status, 200);
-    assert.equal(renamed.json.project.name, '海边海报-改');
+    assert.equal(syncRes.status, 200);
+    assert.ok(syncRes.json.newlyImportedCount >= 1);
+    const importedNode = syncRes.json.canvas.nodes.find((n) =>
+      n.data?.versions?.some((v) => v.file === '手动参考图.png')
+    );
+    assert.ok(importedNode);
 
-    fs.rmSync(renamed.json.project.dirPath, { recursive: true, force: true });
-    const afterDiskDelete = await apiJson(server.origin, server.token, 'GET', '/api/projects');
-    assert.equal(afterDiskDelete.json.projects.length, 0);
+    // 7. Delete external image node & record in dismissedFiles -> must NOT resurrect on re-sync
+    const remainingNodes = syncRes.json.canvas.nodes.filter((n) => n.id !== importedNode.id);
+    await apiJson(server.origin, server.token, 'POST', '/api/board/save', {
+      path: boardPath,
+      nodes: remainingNodes,
+      edges: syncRes.json.canvas.edges,
+      viewport: syncRes.json.canvas.viewport,
+      dismissedFiles: ['手动参考图.png'],
+    });
+    assert.ok(fs.existsSync(path.join(boardDir, '手动参考图.png')));
 
-    // 10. Standalone browser preview injects __MEON_CANVAS_BOOT__
-    const htmlRes = await fetch(`${server.origin}/`);
-    assert.equal(htmlRes.status, 200);
-    const html = await htmlRes.text();
-    assert.ok(html.includes('__MEON_CANVAS_BOOT__'));
+    const resync = await apiJson(server.origin, server.token, 'POST', '/api/board/sync-files', {
+      path: boardPath,
+    });
+    assert.equal(resync.json.newlyImportedCount, 0);
+
+    // 8. Parent folder previewUrls bubbles up board cover thumbnails
+    const rootList = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    const brandFolder = rootList.json.folders.find((f) => f.path === rootId);
+    assert.ok(brandFolder);
+    assert.ok(brandFolder.previewUrls.length >= 1);
+
+    // 9. Loose-image subfolder -> convert-to-board imports loose PNGs immediately
+    const looseDir = path.join(f1.json.created.dirPath, '素材袋');
+    fs.mkdirSync(looseDir, { recursive: true });
+    fs.writeFileSync(path.join(looseDir, '灵感1.png'), SAMPLE_PNG);
+    fs.writeFileSync(path.join(looseDir, '灵感2.png'), SAMPLE_PNG);
+    const converted = await apiJson(server.origin, server.token, 'POST', '/api/fs/convert-to-board', {
+      path: `${rootId}/素材袋`,
+    });
+    assert.equal(converted.status, 200);
+    assert.equal(converted.json.newlyImportedCount, 2);
+    assert.equal(converted.json.canvas.nodes.length, 2);
+
+    // 10. Rename top-level root keeps rootId, updates projects.json dirPath & name, rebuilds active runner
+    await apiJson(server.origin, server.token, 'POST', '/api/board/open', { path: boardPath });
+    const renameRoot = await apiJson(server.origin, server.token, 'POST', '/api/fs/rename', {
+      path: rootId,
+      name: '品牌升级-2026',
+    });
+    assert.equal(renameRoot.status, 200);
+    assert.equal(renameRoot.json.folderRenamed, true);
+    assert.equal(renameRoot.json.nextPath, rootId, 'rootId must remain stable after top-level rename');
+    const regAfterRename = JSON.parse(fs.readFileSync(path.join(tmpDir, 'projects.json'), 'utf8'));
+    const renamedEntry = regAfterRename.roots.find((r) => r.id === rootId);
+    assert.equal(renamedEntry.name, '品牌升级-2026');
+    assert.equal(path.basename(renamedEntry.dirPath), '品牌升级-2026');
+    assert.equal(fs.existsSync(path.join(tmpDir, '品牌升级')), false);
+
+    // Active child board runner still works after ancestor rename
+    const graphAfterRename = await apiJson(server.origin, server.token, 'GET', '/api/agent/graph');
+    assert.equal(graphAfterRename.status, 200);
+    assert.equal(graphAfterRename.json.boardPath, boardPath);
+
+    // 11. Rename active board directly
+    const renameBoard = await apiJson(server.origin, server.token, 'POST', '/api/fs/rename', {
+      path: boardPath,
+      name: '海报终稿',
+    });
+    assert.equal(renameBoard.status, 200);
+    assert.equal(renameBoard.json.folderRenamed, true);
+    assert.equal(renameBoard.json.nextPath, `${rootId}/视觉探索/海报终稿`);
+
+    // 12. Delete config.json resets CLI links
+    fs.rmSync(path.join(tmpDir, 'config.json'), { force: true });
+    const afterDelCfg = await apiJson(server.origin, server.token, 'GET', '/api/config');
+    assert.equal(afterDelCfg.status, 200);
+    assert.ok(afterDelCfg.json.providers.every((p) => !p.connected));
   } finally {
     sse?.close();
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('projects.json arbitrary baseDir creation, zero-copy import-root, idempotency, safe unmount vs deleteFromDisk, registry reset & auto-prune', async () => {
+  const workspaceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-ws-'));
+  const externalBase = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-ext-base-'));
+  const sharedRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-shared-pack-'));
+
+  const server = await startDesktopServer({
+    workspaceDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+
+  try {
+    // 1. Create top-level folder & board in arbitrary external baseDir
+    const extFolder = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: '',
+      name: '外置项目',
+      baseDir: externalBase,
+    });
+    assert.equal(extFolder.status, 200);
+    const extFolderDir = path.join(externalBase, '外置项目');
+    assert.ok(fs.existsSync(extFolderDir));
+    assert.equal(extFolder.json.created.dirPath, extFolderDir);
+    assert.equal(extFolder.json.created.isRoot, true);
+
+    const extBoard = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: '',
+      name: '外置独立画板',
+      baseDir: externalBase,
+    });
+    assert.equal(extBoard.status, 200);
+    const extBoardDir = path.join(externalBase, '外置独立画板');
+    assert.ok(fs.existsSync(path.join(extBoardDir, 'canvas.json')));
+    assert.equal(extBoard.json.board.isRoot, true);
+
+    // 2. Simulate a shared folder from someone else (nested dir + board + image + prompt)
+    const sharedBoardDir = path.join(sharedRoot, '分镜', '第一幕');
+    fs.mkdirSync(path.join(sharedBoardDir, 'uploads'), { recursive: true });
+    fs.writeFileSync(path.join(sharedBoardDir, 'uploads', '角色设定.png'), SAMPLE_PNG);
+    fs.writeFileSync(
+      path.join(sharedBoardDir, 'canvas.json'),
+      JSON.stringify({
+        version: 1,
+        name: '第一幕',
+        nodes: [
+          { id: 'p1', type: 'prompt', position: { x: 0, y: 0 }, data: { title: '剧情', text: '雨夜重逢' } },
+          {
+            id: 'g1',
+            type: 'generate',
+            position: { x: 300, y: 0 },
+            data: {
+              title: '角色',
+              versions: [{ id: 'v1', file: 'uploads/角色设定.png', assetId: 'uploads/角色设定.png' }],
+              activeVersionId: 'v1',
+            },
+          },
+        ],
+        edges: [],
+        dismissedFiles: [],
+      }),
+      'utf8'
+    );
+
+    const imp1 = await apiJson(server.origin, server.token, 'POST', '/api/fs/import-root', {
+      dirPath: sharedRoot,
+    });
+    assert.equal(imp1.status, 200);
+    assert.equal(imp1.json.alreadyExisted, false);
+    assert.equal(imp1.json.imported.dirPath, sharedRoot);
+    const sharedRootId = imp1.json.imported.path;
+
+    // Duplicate import is idempotent
+    const imp2 = await apiJson(server.origin, server.token, 'POST', '/api/fs/import-root', {
+      dirPath: sharedRoot,
+    });
+    assert.equal(imp2.status, 200);
+    assert.equal(imp2.json.alreadyExisted, true);
+    assert.equal(imp2.json.imported.path, sharedRootId);
+
+    // Zero-copy read of nested board, prompt, and image asset
+    const openedShared = await apiJson(server.origin, server.token, 'POST', '/api/board/open', {
+      path: `${sharedRootId}/分镜/第一幕`,
+    });
+    assert.equal(openedShared.status, 200);
+    assert.equal(openedShared.json.canvas.nodes.find((n) => n.id === 'p1').data.text, '雨夜重逢');
+    const sharedImgUrl = openedShared.json.canvas.nodes.find((n) => n.id === 'g1').data.versions[0].url;
+    const imgFetch = await fetch(sharedImgUrl);
+    assert.equal(imgFetch.status, 200);
+    assert.deepEqual(Buffer.from(await imgFetch.arrayBuffer()), SAMPLE_PNG);
+
+    // Invalid import-root returns 400
+    const badImp = await apiJson(server.origin, server.token, 'POST', '/api/fs/import-root', {
+      dirPath: path.join(workspaceDir, 'does-not-exist'),
+    });
+    assert.equal(badImp.status, 400);
+
+    // 3. Default top-level delete unmounts from projects.json WITHOUT deleting disk files
+    const unmount = await apiJson(server.origin, server.token, 'POST', '/api/fs/delete', {
+      path: sharedRootId,
+    });
+    assert.equal(unmount.status, 200);
+    assert.equal(unmount.json.deletedFromDisk, false);
+    assert.ok(fs.existsSync(sharedRoot), 'default top-level remove must preserve disk folder');
+    assert.ok(!unmount.json.folders.some((f) => f.path === sharedRootId));
+
+    // 4. Explicit deleteFromDisk: true removes disk directory too
+    const delHard = await apiJson(server.origin, server.token, 'POST', '/api/fs/delete', {
+      path: extFolder.json.created.path,
+      deleteFromDisk: true,
+    });
+    assert.equal(delHard.status, 200);
+    assert.equal(delHard.json.deletedFromDisk, true);
+    assert.equal(fs.existsSync(extFolderDir), false);
+
+    // 5. Removing a mounted folder directly from OS auto-prunes it on next list
+    fs.rmSync(extBoardDir, { recursive: true, force: true });
+    const afterOsDelete = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    assert.equal(afterOsDelete.status, 200);
+    assert.equal(afterOsDelete.json.boards.length, 0);
+
+    // 6. Deleting projects.json resets top-level list to completely empty without harming disk
+    await apiJson(server.origin, server.token, 'POST', '/api/fs/import-root', { dirPath: sharedRoot });
+    fs.rmSync(path.join(workspaceDir, 'projects.json'), { force: true });
+    const afterDelReg = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    assert.equal(afterDelReg.status, 200);
+    assert.equal(afterDelReg.json.folders.length, 0);
+    assert.equal(afterDelReg.json.boards.length, 0);
+    assert.ok(fs.existsSync(sharedRoot), 'deleting projects.json must leave original folders intact');
+  } finally {
+    await server.close();
+    fs.rmSync(workspaceDir, { recursive: true, force: true });
+    fs.rmSync(externalBase, { recursive: true, force: true });
+    fs.rmSync(sharedRoot, { recursive: true, force: true });
+  }
+});
+
+test('server hardening & port-change URL rehydration for BoardStorage and WorkspaceFs', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-board-hardening-'));
+  const origCwdConfig = path.join(process.cwd(), 'config.json');
+  const hadCwdConfig = fs.existsSync(origCwdConfig);
+
+  const server = await startDesktopServer({
+    workspaceDir: tmpDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+
+  try {
+    const healthRes = await fetch(`${server.origin}/api/health`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    assert.equal(healthRes.status, 200);
+    assert.equal(healthRes.headers.get('access-control-allow-origin'), null);
+    assert.equal('workspaceDir' in (await healthRes.json()), false);
+
+    const cfgStore = new ConfigStore(tmpDir, { persistPointer: false });
+    assert.throws(() => cfgStore.setWorkspaceDir(''), /不能为空/);
+    assert.throws(() => cfgStore.setWorkspaceDir('   '), /不能为空/);
+    assert.throws(() => writeWorkspacePointer(''), /不能为空/);
+    const wsBad = await apiJson(server.origin, server.token, 'POST', '/api/workspace/set', {
+      workspaceDir: '   ',
+    });
+    assert.equal(wsBad.status, 400);
+    assert.equal(fs.existsSync(origCwdConfig), hadCwdConfig);
+
+    assert.equal(sanitizeSegmentName('CON'), 'proj-CON');
+    assert.equal(sanitizeSegmentName('nul'), 'proj-nul');
+    assert.equal(sanitizeSegmentName('PRN.txt'), 'proj-PRN.txt');
+    assert.equal(sanitizeSegmentName('COM1'), 'proj-COM1');
+
+    const trav1 = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=..%2Fetc');
+    assert.equal(trav1.status, 400);
+    const trav2 = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=.meon');
+    assert.equal(trav2.status, 400);
+    const badJson = await fetch(`${server.origin}/api/fs/create-folder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Canvas-Token': server.token },
+      body: '{bad',
+    });
+    assert.equal(badJson.status, 400);
+
+    const b = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: '',
+      name: '安全测试',
+    });
+    assert.equal(b.status, 200);
+    const boardPath = b.json.board.path;
+    const boardDir = b.json.board.dirPath;
+
+    const assetHidden = await fetch(
+      `${server.origin}/api/board/asset?board=${encodeURIComponent(boardPath)}&file=${encodeURIComponent('.meon/jobs/index.json')}&token=${encodeURIComponent(server.token)}`
+    );
+    assert.equal(assetHidden.status, 404);
+    assert.equal(readBoardAsset(boardDir, 'toString'), null);
+    assert.equal(readBoardAsset(boardDir, '../secret.png'), null);
+
+    fs.writeFileSync(
+      path.join(boardDir, 'canvas.json'),
+      JSON.stringify({ name: '损坏画板', nodes: 'oops', edges: null, dismissedFiles: 'bad' }),
+      'utf8'
+    );
+    const openCorrupt = await apiJson(server.origin, server.token, 'POST', '/api/board/open', {
+      path: boardPath,
+    });
+    assert.equal(openCorrupt.status, 200);
+    assert.deepEqual(openCorrupt.json.canvas.nodes, []);
+    assert.deepEqual(openCorrupt.json.canvas.edges, []);
+    assert.deepEqual(openCorrupt.json.canvas.dismissedFiles, []);
+
+    const storage = new BoardStorage(boardDir);
+    const bigFile = path.join(tmpDir, 'huge.png');
+    fs.writeFileSync(bigFile, Buffer.alloc(0));
+    fs.truncateSync(bigFile, 26 * 1024 * 1024);
+    assert.throws(() => storage.importAssetFromFile(bigFile), /25MB/);
+
+    const uploaded = storage.saveAssetFromBuffer(SAMPLE_PNG, { filename: 'rehydrate.png', bucket: 'uploads' });
+    storage.saveCanvas({
+      name: '安全测试',
+      nodes: [
+        {
+          id: 'g1',
+          type: 'generate',
+          position: { x: 0, y: 0 },
+          data: {
+            versions: [{ id: 'v1', file: uploaded.file, assetId: uploaded.file, url: 'http://127.0.0.1:9999/old' }],
+            activeVersionId: 'v1',
+            inlineRefs: [{ file: uploaded.file, assetId: uploaded.file, url: 'http://127.0.0.1:9999/old-inline' }],
+          },
+        },
+      ],
+      edges: [],
+    });
+    storage.createJobRecord({
+      id: 'job-old-port',
+      nodeId: 'g1',
+      status: 'succeeded',
+      resultFile: uploaded.file,
+      resultAssetId: uploaded.file,
+      resultUrl: 'http://127.0.0.1:9999/old-job',
+      resolved: {
+        referenceImages: [{ nodeId: 'g1', file: uploaded.file, assetId: uploaded.file, url: 'http://127.0.0.1:9999/old-ref' }],
+      },
+      createdAt: new Date().toISOString(),
+    });
+    storage.saveChatSession({
+      engine: 'codex-cli',
+      model: 'gpt-6-astra',
+      messages: [
+        {
+          id: 'm1',
+          role: 'user',
+          text: 'hi',
+          attachedNodes: [{ nodeId: 'g1', type: 'generate', title: '图', file: uploaded.file, assetId: uploaded.file, url: 'http://127.0.0.1:8888/stale-a' }],
+          generatedImages: [{ nodeId: 'g1', file: uploaded.file, assetId: uploaded.file, url: 'http://127.0.0.1:8888/stale-g' }],
+        },
+      ],
+    });
+
+    const restarted = await startDesktopServer({
+      workspaceDir: tmpDir,
+      port: 0,
+      persistPointer: false,
+      htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+    });
+    try {
+      const reOpen = await apiJson(restarted.origin, restarted.token, 'POST', '/api/board/open', {
+        path: boardPath,
+      });
+      assert.equal(reOpen.status, 200);
+      assert.ok(reOpen.json.canvas.nodes[0].data.versions[0].url.startsWith(restarted.origin));
+      assert.ok(reOpen.json.canvas.nodes[0].data.inlineRefs[0].url.startsWith(restarted.origin));
+      const hydratedJob = reOpen.json.jobs.find((j) => j.id === 'job-old-port');
+      assert.ok(hydratedJob.resultUrl.startsWith(restarted.origin));
+      assert.ok(hydratedJob.resolved.referenceImages[0].url.startsWith(restarted.origin));
+      assert.ok(reOpen.json.chatSession.messages[0].attachedNodes[0].url.startsWith(restarted.origin));
+      assert.ok(reOpen.json.chatSession.messages[0].generatedImages[0].url.startsWith(restarted.origin));
+    } finally {
+      await restarted.close();
+    }
+
+    const htmlRes = await fetch(`${server.origin}/`);
+    assert.equal(htmlRes.status, 200);
+    assert.ok((await htmlRes.text()).includes('__MEON_CANVAS_BOOT__'));
+  } finally {
     await server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

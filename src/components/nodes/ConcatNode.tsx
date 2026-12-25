@@ -101,7 +101,10 @@ export function ConcatNode({ id, data, selected }: NodeProps & { data: ConcatNod
           onChange={(e) => updateNodeData(id, { title: e.target.value })}
         />
         {slots.length > 0 && (
-          <span className="nc-pill" style={{ height: 19, padding: '0 6px', fontSize: 10 }}>
+          <span
+            className="nc-pill"
+            style={{ height: 19, padding: '0 6px', fontSize: 11, fontVariantNumeric: 'tabular-nums' }}
+          >
             {slots.length} 插槽
           </span>
         )}
@@ -145,7 +148,9 @@ export function ConcatNode({ id, data, selected }: NodeProps & { data: ConcatNod
                       }`}
                     >
                       <GripVertical size={12} className="nc-concat-grip" />
-                      <span className="nc-concat-rank">#{idx + 1}</span>
+                      <span className="nc-concat-rank" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        #{idx + 1}
+                      </span>
                       {roleLabel && <span className="nc-concat-role">{roleLabel}</span>}
                       <span className="nc-concat-slot-text">
                         {slot.text || slot.title || '空提示词'}

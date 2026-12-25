@@ -41,12 +41,12 @@ export function describeJobError(input?: string | null, failedAt?: string | null
     const reset = formatResetIn(raw, failedAt);
     return {
       title: '模型额度已用完',
-      hint: `${reset ? `${reset}，` : ''}可在下方切换到 Codex 或其他模型后重试`,
+      hint: `${reset ? `${reset}，` : ''}可在下方切换到其他已接入模型后重试`,
       raw,
     };
   }
   if (test(/No prompt provided via stdin/i)) {
-    return { title: 'Codex 未收到提示词', hint: '该问题已修复，请直接重试', raw };
+    return { title: 'CLI 未收到提示词', hint: '请直接重试或切换其他已接入 CLI', raw };
   }
   if (test(/任务已取消|aborted|cancel/i)) {
     return { title: '任务已取消', hint: '可点击重试重新生成', raw };
@@ -55,7 +55,7 @@ export function describeJobError(input?: string | null, failedAt?: string | null
     return { title: '生成超时', hint: '模型响应过慢，可稍后重试或换一个模型', raw };
   }
   if (test(/未找到本地|ENOENT|command not found/i)) {
-    return { title: '找不到本地 CLI', hint: '请确认 agy / codex 已安装，或在下方切换生成方式', raw };
+    return { title: '找不到本地 CLI', hint: '请确认对应本地 CLI 已安装，或在下方切换生成方式', raw };
   }
   if (test(/unauthenticated|unauthorized|\b401\b|not logged in|sign.?in|login required/i)) {
     return { title: 'CLI 未登录', hint: '请先在终端登录对应 CLI 后重试', raw };
@@ -70,7 +70,15 @@ export function describeJobError(input?: string | null, failedAt?: string | null
     return { title: '参考图缺失', hint: short.slice(0, 120), raw };
   }
   if (test(/未产出有效图片/)) {
-    const engine = raw.startsWith('Codex') ? 'Codex' : raw.startsWith('Antigravity') ? 'Antigravity' : '模型';
+    const engine = raw.startsWith('Codex')
+      ? 'Codex'
+      : raw.startsWith('Antigravity')
+        ? 'Antigravity'
+        : raw.startsWith('Claude')
+          ? 'Claude Code'
+          : raw.startsWith('Gemini')
+            ? 'Gemini CLI'
+            : '模型';
     return { title: `${engine} 没有返回图片`, hint: '可重试，或换一个模型 / 生成方式', raw };
   }
   const hasChinese = /[\u4e00-\u9fa5]/.test(short);

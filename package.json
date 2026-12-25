@@ -50,7 +50,8 @@
       "desktop/**/*",
       "dist/**/*",
       "server/**/*",
-      "assets/icons/**/*",
+      "assets/icons/icon.png",
+      "!node_modules/**/*",
       "package.json"
     ],
     "asar": true,
@@ -60,7 +61,10 @@
     "mac": {
       "category": "public.app-category.graphics-design",
       "icon": "assets/icons/icon.icns",
-      "identity": null,
+      "identity": "-",
+      "extendInfo": {
+        "NSDocumentsFolderUsageDescription": "Meon Canvas 需要在「文稿」目录中创建并读写你的本地项目与画布文件。"
+      },
       "target": [
         "dmg",
         "dir"
@@ -74,6 +78,18 @@
     "win": {
       "icon": "assets/icons/icon.ico",
       "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        },
         {
           "target": "zip",
           "arch": [

@@ -1,8 +1,15 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { atomicWriteJson, createHttpError, readJsonSafe } from './fs-utils.mjs';
 
-const MAX_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MiB
+export const MAX_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MiB
+export const CANVAS_FILENAME = 'canvas.json';
+export const BOARD_META_DIR = '.meon';
+export const UPLOADS_DIR = 'uploads';
+export const OUTPUTS_DIR = 'outputs';
+
+const WIN_RESERVED_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i;
 
 const MIME_TO_EXT = {
   'image/png': 'png',
@@ -25,7 +32,6 @@ const EXT_TO_MIME = {
  */
 export function detectImageMime(buffer) {
   if (!Buffer.isBuffer(buffer) || buffer.length < 12) return null;
-  // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
     buffer[0] === 0x89 &&
     buffer[1] === 0x50 &&
@@ -38,11 +44,9 @@ export function detectImageMime(buffer) {
   ) {
     return 'image/png';
   }
-  // JPEG: FF D8 FF
   if (buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
     return 'image/jpeg';
   }
-  // GIF: GIF87a / GIF89a
   if (
     buffer[0] === 0x47 &&
     buffer[1] === 0x49 &&
@@ -53,7 +57,6 @@ export function detectImageMime(buffer) {
   ) {
     return 'image/gif';
   }
-  // WEBP: RIFF....WEBP
   if (
     buffer[0] === 0x52 &&
     buffer[1] === 0x49 &&
@@ -69,337 +72,505 @@ export function detectImageMime(buffer) {
   return null;
 }
 
-export function isValidImageFile(filePath) {
+export function detectImageMimeFromFile(filePath) {
   try {
+    const lst = fs.lstatSync(filePath);
+    if (lst.isSymbolicLink()) return null;
     const st = fs.statSync(filePath);
-    if (!st.isFile() || st.size < 12 || st.size > MAX_IMAGE_BYTES) return false;
+    if (!st.isFile() || st.size < 12 || st.size > MAX_IMAGE_BYTES) return null;
     const fd = fs.openSync(filePath, 'r');
     try {
       const head = Buffer.alloc(16);
       fs.readSync(fd, head, 0, 16, 0);
-      return Boolean(detectImageMime(head));
+      return detectImageMime(head);
     } finally {
       fs.closeSync(fd);
     }
   } catch {
-    return false;
+    return null;
   }
 }
 
-function atomicWriteJson(filePath, data) {
-  const dir = path.dirname(filePath);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
-  fs.writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmpPath, filePath);
+export function isValidImageFile(filePath) {
+  return Boolean(detectImageMimeFromFile(filePath));
 }
 
-function readJsonSafe(filePath, fallback) {
-  try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-  } catch {
-    return fallback;
+export function normalizeRelFilePath(rawRel) {
+  if (rawRel === null || rawRel === undefined) {
+    throw createHttpError('文件路径不能为空', 400);
   }
+  const raw = String(rawRel).trim();
+  if (!raw || raw.includes('\0')) {
+    throw createHttpError('文件路径无效', 400);
+  }
+  if (raw.startsWith('/') || raw.startsWith('\\') || /^[a-zA-Z]:/.test(raw)) {
+    throw createHttpError('仅允许画板内的相对文件路径', 400);
+  }
+  const posix = raw.replace(/\\/g, '/').replace(/\/+$/g, '');
+  if (!posix) throw createHttpError('文件路径无效', 400);
+  const parts = posix.split('/');
+  for (const seg of parts) {
+    if (!seg || seg === '.' || seg === '..' || seg.startsWith('.')) {
+      throw createHttpError('非法文件路径段', 400);
+    }
+  }
+  return parts.join('/');
 }
 
-export function createStarterCanvas(id = 'canvas-default', name = '创意生图画布') {
-  const now = new Date().toISOString();
+function sanitizeFilenameStem(rawStem, fallback = 'image') {
+  const cleaned = String(rawStem || '')
+    .trim()
+    .replace(/[\\/:*?"<>|\x00-\x1f]/g, '-')
+    .replace(/\s+/g, '-')
+    .replace(/^[.\s-]+|[.\s-]+$/g, '')
+    .slice(0, 60);
+  const base = cleaned || fallback;
+  return WIN_RESERVED_RE.test(base) ? `img-${base}` : base;
+}
+
+function formatTimestampShort(date = new Date()) {
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}`;
+}
+
+export function pickUniqueFilePath(dirPath, desiredStem, ext) {
+  const cleanExt = ext.startsWith('.') ? ext.toLowerCase() : `.${ext.toLowerCase()}`;
+  const stem = sanitizeFilenameStem(desiredStem, 'image');
+  let candidate = `${stem}${cleanExt}`;
+  let counter = 2;
+  while (fs.existsSync(path.join(dirPath, candidate))) {
+    candidate = `${stem}-${counter}${cleanExt}`;
+    counter += 1;
+  }
   return {
-    id,
-    name,
-    createdAt: now,
-    updatedAt: now,
-    viewport: { x: 40, y: 40, zoom: 0.9 },
-    nodes: [
-      {
-        id: 'prompt-style',
-        type: 'prompt',
-        position: { x: 60, y: 60 },
-        data: {
-          title: '风格预设',
-          role: 'style',
-          text: '电影级胶片光影，湿润地面霓虹倒影，极浅景深，8K 超清细节',
-        },
-      },
-      {
-        id: 'image-ref-1',
-        type: 'generate',
-        position: { x: 60, y: 180 },
-        data: {
-          title: '参考图 1 · 主体',
-          role: 'subject',
-          provider: 'antigravity-cli',
-          model: 'gemini-4-carbon-medium',
-          aspectRatio: 'auto',
-          count: 1,
-          extraPrompt: '',
-          inlineRefs: [],
-          versions: [],
-          activeVersionId: null,
-        },
-      },
-      {
-        id: 'image-ref-2',
-        type: 'generate',
-        position: { x: 60, y: 580 },
-        data: {
-          title: '参考图 2 · 场景氛围',
-          role: 'style',
-          provider: 'antigravity-cli',
-          model: 'gemini-4-carbon-medium',
-          aspectRatio: 'auto',
-          count: 1,
-          extraPrompt: '',
-          inlineRefs: [],
-          versions: [],
-          activeVersionId: null,
-        },
-      },
-      {
-        id: 'gen-main',
-        type: 'generate',
-        position: { x: 500, y: 180 },
-        data: {
-          title: '图片节点 1',
-          role: 'reference',
-          provider: 'antigravity-cli',
-          model: 'gemini-4-carbon-medium',
-          aspectRatio: '16:9',
-          count: 1,
-          extraPrompt: '让 @图1 的主体置身于 @图2 的雨夜东京街头氛围中，手持发光霓虹雨伞，电影级特写镜头',
-          inlineRefs: [],
-          versions: [],
-          activeVersionId: null,
-        },
-      },
-    ],
-    edges: [
-      {
-        id: 'edge-p1-gen',
-        source: 'prompt-style',
-        sourceHandle: 'prompt-out',
-        target: 'gen-main',
-        targetHandle: 'any-in',
-        type: 'typed',
-      },
-      {
-        id: 'edge-img1-gen',
-        source: 'image-ref-1',
-        sourceHandle: 'image-out',
-        target: 'gen-main',
-        targetHandle: 'any-in',
-        type: 'typed',
-      },
-      {
-        id: 'edge-img2-gen',
-        source: 'image-ref-2',
-        sourceHandle: 'image-out',
-        target: 'gen-main',
-        targetHandle: 'any-in',
-        type: 'typed',
-      },
-    ],
+    filename: candidate,
+    filePath: path.join(dirPath, candidate),
   };
 }
 
-export function createBlankCanvas(id, name = '主画布') {
+export function createBlankCanvasDoc(name = '未命名画板') {
   const now = new Date().toISOString();
   return {
-    id,
-    name,
+    version: 1,
+    name: String(name || '').trim() || '未命名画板',
     createdAt: now,
     updatedAt: now,
     viewport: { x: 0, y: 0, zoom: 1 },
     nodes: [],
     edges: [],
+    dismissedFiles: [],
   };
 }
 
-export class CanvasStorage {
-  constructor(dataDir) {
-    this.dataDir = path.resolve(dataDir);
-    this.canvasesDir = path.join(this.dataDir, 'canvases');
-    this.assetsDir = path.join(this.dataDir, 'assets');
-    this.jobsDir = path.join(this.dataDir, 'jobs');
-    this.chatsDir = path.join(this.dataDir, 'chats');
-    this.logsDir = path.join(this.dataDir, 'logs');
-    this.assetsIndexPath = path.join(this.assetsDir, 'index.json');
-    this.jobsIndexPath = path.join(this.jobsDir, 'index.json');
-    this.metaPath = path.join(this.dataDir, 'meta.json');
+function normalizeCanvasDoc(raw, fallbackName = '未命名画板') {
+  const now = new Date().toISOString();
+  const base = raw && typeof raw === 'object' ? raw : {};
+  const dismissed = Array.isArray(base.dismissedFiles)
+    ? Array.from(
+        new Set(
+          base.dismissedFiles
+            .map((item) => {
+              try {
+                return normalizeRelFilePath(item);
+              } catch {
+                return null;
+              }
+            })
+            .filter(Boolean)
+        )
+      )
+    : [];
+  return {
+    ...base,
+    version: 1,
+    name: typeof base.name === 'string' && base.name.trim() ? base.name.trim() : fallbackName,
+    createdAt: base.createdAt || now,
+    updatedAt: base.updatedAt || base.createdAt || now,
+    viewport:
+      base.viewport && typeof base.viewport === 'object'
+        ? {
+            x: Number.isFinite(Number(base.viewport.x)) ? Number(base.viewport.x) : 0,
+            y: Number.isFinite(Number(base.viewport.y)) ? Number(base.viewport.y) : 0,
+            zoom: Number.isFinite(Number(base.viewport.zoom)) ? Number(base.viewport.zoom) : 1,
+          }
+        : { x: 0, y: 0, zoom: 1 },
+    nodes: Array.isArray(base.nodes) ? base.nodes : [],
+    edges: Array.isArray(base.edges) ? base.edges : [],
+    dismissedFiles: dismissed,
+  };
+}
 
-    fs.mkdirSync(this.canvasesDir, { recursive: true });
-    fs.mkdirSync(this.assetsDir, { recursive: true });
+export function hydrateJobUrls(job, formatAssetUrl) {
+  if (!job || typeof formatAssetUrl !== 'function') return job;
+  const resultRef = job.resultFile || job.resultAssetId;
+  const resultUrl = resultRef ? formatAssetUrl(resultRef) : job.resultUrl;
+  let resolved = job.resolved;
+  if (resolved && Array.isArray(resolved.referenceImages)) {
+    resolved = {
+      ...resolved,
+      referenceImages: resolved.referenceImages.map((ref) => {
+        const refId = ref?.file || ref?.assetId;
+        return {
+          ...ref,
+          ...(refId ? { assetId: refId, file: refId, url: formatAssetUrl(refId) } : {}),
+        };
+      }),
+    };
+  }
+  return {
+    ...job,
+    ...(resultRef ? { resultAssetId: resultRef, resultFile: resultRef } : {}),
+    resultUrl,
+    resolved,
+  };
+}
+
+/**
+ * Pure read-only lookup for an image file inside a board directory (zero mkdir / zero writes).
+ */
+export function readBoardAsset(boardDir, relFile) {
+  if (!boardDir || typeof relFile !== 'string') return null;
+  let safeRel;
+  try {
+    safeRel = normalizeRelFilePath(relFile);
+  } catch {
+    return null;
+  }
+  const absRoot = path.resolve(boardDir);
+  const absFile = path.resolve(absRoot, safeRel.split('/').join(path.sep));
+  const relCheck = path.relative(absRoot, absFile);
+  if (!relCheck || relCheck.startsWith('..') || path.isAbsolute(relCheck)) return null;
+
+  try {
+    const lst = fs.lstatSync(absFile);
+    if (lst.isSymbolicLink()) return null;
+    const st = fs.statSync(absFile);
+    if (!st.isFile() || st.size === 0 || st.size > MAX_IMAGE_BYTES) return null;
+    const detected = detectImageMimeFromFile(absFile);
+    if (!detected) return null;
+    const ext = path.extname(absFile).toLowerCase();
+    return {
+      assetId: safeRel,
+      file: safeRel,
+      filename: path.basename(absFile),
+      storedName: path.basename(absFile),
+      mimeType: detected || EXT_TO_MIME[ext] || 'image/png',
+      size: st.size,
+      filePath: absFile,
+      mtimeMs: st.mtimeMs,
+      createdAt: (st.birthtime || st.mtime).toISOString(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Scan valid images directly in board root, `uploads/`, and `outputs/` (skipping hidden/symlinks).
+ */
+export function listBoardImages(boardDir) {
+  if (!boardDir) return [];
+  const absRoot = path.resolve(boardDir);
+  const results = [];
+  const seen = new Set();
+
+  const scanFolder = (relPrefix) => {
+    const targetDir = relPrefix ? path.join(absRoot, relPrefix) : absRoot;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(targetDir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith('.')) continue;
+      if (!entry.isFile()) continue; // skips dirs and symlinks
+      const relFile = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      if (seen.has(relFile)) continue;
+      const asset = readBoardAsset(absRoot, relFile);
+      if (!asset) continue;
+      seen.add(relFile);
+      results.push(asset);
+    }
+  };
+
+  scanFolder('');
+  scanFolder(UPLOADS_DIR);
+  scanFolder(OUTPUTS_DIR);
+  results.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return results;
+}
+
+function collectReferencedFiles(canvas) {
+  const refs = new Set();
+  const addRef = (val) => {
+    if (typeof val !== 'string' || !val.trim()) return;
+    try {
+      refs.add(normalizeRelFilePath(val));
+    } catch {
+      // ignore non-relative legacy identifiers
+    }
+  };
+
+  for (const node of canvas.nodes || []) {
+    if (!node || typeof node !== 'object') continue;
+    addRef(node.data?.file);
+    addRef(node.data?.assetId);
+    if (Array.isArray(node.data?.versions)) {
+      for (const v of node.data.versions) {
+        addRef(v?.file);
+        addRef(v?.assetId);
+      }
+    }
+    if (Array.isArray(node.data?.inlineRefs)) {
+      for (const r of node.data.inlineRefs) {
+        addRef(r?.file);
+        addRef(r?.assetId);
+      }
+    }
+  }
+  for (const dismissed of canvas.dismissedFiles || []) {
+    addRef(dismissed);
+  }
+  return refs;
+}
+
+export class BoardStorage {
+  constructor(boardDir, { name = null } = {}) {
+    this.dataDir = path.resolve(boardDir);
+    this.canvasPath = path.join(this.dataDir, CANVAS_FILENAME);
+    this.uploadsDir = path.join(this.dataDir, UPLOADS_DIR);
+    this.outputsDir = path.join(this.dataDir, OUTPUTS_DIR);
+    this.assetsDir = this.dataDir; // CLI tools get read access to root images, uploads/, and outputs/
+    this.meonDir = path.join(this.dataDir, BOARD_META_DIR);
+    this.jobsDir = path.join(this.meonDir, 'jobs');
+    this.chatsDir = path.join(this.meonDir, 'chats');
+    this.logsDir = path.join(this.meonDir, 'logs');
+    this.jobsIndexPath = path.join(this.jobsDir, 'index.json');
+    this.chatPath = path.join(this.chatsDir, 'chat.json');
+
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.mkdirSync(this.uploadsDir, { recursive: true });
+    fs.mkdirSync(this.outputsDir, { recursive: true });
     fs.mkdirSync(this.jobsDir, { recursive: true });
     fs.mkdirSync(this.chatsDir, { recursive: true });
     fs.mkdirSync(this.logsDir, { recursive: true });
 
-    this.assetsIndex = readJsonSafe(this.assetsIndexPath, {});
     this.jobsMap = readJsonSafe(this.jobsIndexPath, {});
-    this.meta = readJsonSafe(this.metaPath, { activeCanvasId: null });
-
-    this.#ensureDefaultCanvas();
-  }
-
-  #ensureDefaultCanvas() {
-    const existing = this.listCanvases();
-    if (existing.length === 0) {
-      const blank = createBlankCanvas('canvas-main', '主画布');
-      this.saveCanvas(blank);
-      this.setActiveCanvasId(blank.id);
-    } else if (!this.meta.activeCanvasId || !this.canvasExists(this.meta.activeCanvasId)) {
-      this.setActiveCanvasId(existing[0].id);
+    if (!this.jobsMap || typeof this.jobsMap !== 'object' || Array.isArray(this.jobsMap)) {
+      this.jobsMap = {};
     }
+
+    this.#ensureCanvasDoc(name || path.basename(this.dataDir));
   }
 
-  getActiveCanvasId() {
-    if (this.meta.activeCanvasId && this.canvasExists(this.meta.activeCanvasId)) {
-      return this.meta.activeCanvasId;
+  #ensureCanvasDoc(fallbackName) {
+    if (!fs.existsSync(this.canvasPath)) {
+      atomicWriteJson(this.canvasPath, createBlankCanvasDoc(fallbackName));
+      return;
     }
-    const list = this.listCanvases();
-    return list[0]?.id || null;
-  }
-
-  setActiveCanvasId(canvasId) {
-    this.meta.activeCanvasId = canvasId;
-    atomicWriteJson(this.metaPath, this.meta);
-  }
-
-  canvasFilePath(canvasId) {
-    const safeId = String(canvasId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    if (!safeId) throw new Error('Invalid canvasId');
-    return path.join(this.canvasesDir, `${safeId}.json`);
-  }
-
-  canvasExists(canvasId) {
-    try {
-      return fs.existsSync(this.canvasFilePath(canvasId));
-    } catch {
-      return false;
-    }
-  }
-
-  listCanvases() {
-    const files = fs.readdirSync(this.canvasesDir).filter((f) => f.endsWith('.json'));
-    const list = [];
-    for (const file of files) {
-      const data = readJsonSafe(path.join(this.canvasesDir, file), null);
-      if (data && data.id) {
-        list.push({
-          id: data.id,
-          name: data.name || '未命名画布',
-          createdAt: data.createdAt,
-          updatedAt: data.updatedAt,
-          nodeCount: Array.isArray(data.nodes) ? data.nodes.length : 0,
-        });
+    const existing = readJsonSafe(this.canvasPath, null);
+    if (!existing || typeof existing !== 'object' || Array.isArray(existing)) {
+      try {
+        fs.renameSync(this.canvasPath, `${this.canvasPath}.corrupt-${Date.now()}.bak`);
+      } catch {
+        // ignore backup error
       }
+      atomicWriteJson(this.canvasPath, createBlankCanvasDoc(fallbackName));
     }
-    list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-    return list;
   }
 
-  loadCanvas(canvasId) {
-    const targetId = canvasId || this.getActiveCanvasId();
-    if (!targetId) return null;
-    const canvas = readJsonSafe(this.canvasFilePath(targetId), null);
-    if (!canvas) return null;
-    return canvas;
+  loadCanvas() {
+    const raw = readJsonSafe(this.canvasPath, null);
+    return normalizeCanvasDoc(raw, path.basename(this.dataDir));
   }
 
   saveCanvas(canvas) {
-    if (!canvas || !canvas.id) throw new Error('Canvas object must include id');
+    const current = this.loadCanvas();
     const now = new Date().toISOString();
-    const normalized = {
-      ...canvas,
-      updatedAt: now,
-      createdAt: canvas.createdAt || now,
-      nodes: Array.isArray(canvas.nodes) ? canvas.nodes : [],
-      edges: Array.isArray(canvas.edges) ? canvas.edges : [],
-      viewport: canvas.viewport || { x: 40, y: 40, zoom: 1 },
-    };
-    atomicWriteJson(this.canvasFilePath(normalized.id), normalized);
-    return normalized;
+    const merged = normalizeCanvasDoc(
+      {
+        ...current,
+        ...(canvas || {}),
+        name:
+          typeof canvas?.name === 'string' && canvas.name.trim()
+            ? canvas.name.trim()
+            : current.name,
+        createdAt: canvas?.createdAt || current.createdAt || now,
+        updatedAt: now,
+        dismissedFiles:
+          canvas?.dismissedFiles !== undefined ? canvas.dismissedFiles : current.dismissedFiles,
+      },
+      current.name
+    );
+    atomicWriteJson(this.canvasPath, merged);
+    return merged;
   }
 
-  createCanvas(name = '新画布', fromTemplate = 'blank') {
-    const id = `canvas-${crypto.randomUUID().slice(0, 8)}`;
-    const canvas =
-      fromTemplate === 'starter' ? createStarterCanvas(id, name) : createBlankCanvas(id, name);
-    this.saveCanvas(canvas);
-    this.setActiveCanvasId(canvas.id);
-    return canvas;
+  listImages() {
+    return listBoardImages(this.dataDir);
   }
 
-  renameCanvas(canvasId, name) {
-    const canvas = this.loadCanvas(canvasId);
-    if (!canvas) throw new Error(`Canvas not found: ${canvasId}`);
-    canvas.name = String(name || '').trim() || canvas.name;
-    return this.saveCanvas(canvas);
-  }
+  /**
+   * Scan board root + uploads/ + outputs/ for unreferenced, non-dismissed images and add them
+   * as unified `generate` image nodes in `canvas.json`.
+   */
+  syncExternalImages() {
+    const canvas = this.loadCanvas();
+    const referenced = collectReferencedFiles(canvas);
+    const images = this.listImages();
+    const newImages = images.filter((img) => !referenced.has(img.file));
 
-  deleteCanvas(canvasId) {
-    const fp = this.canvasFilePath(canvasId);
-    if (fs.existsSync(fp)) fs.unlinkSync(fp);
-    this.#ensureDefaultCanvas();
-    return this.getActiveCanvasId();
-  }
-
-  getLatestImageAssetId() {
-    let latestId = null;
-    let latestTime = '';
-    for (const rec of Object.values(this.assetsIndex)) {
-      if (!rec || !rec.storedName || !rec.assetId) continue;
-      if (!fs.existsSync(path.join(this.assetsDir, rec.storedName))) continue;
-      const t = String(rec.createdAt || '');
-      if (t >= latestTime) {
-        latestTime = t;
-        latestId = rec.assetId;
-      }
+    if (newImages.length === 0) {
+      return { canvas, newlyImportedCount: 0, importedFiles: [] };
     }
-    return latestId;
+
+    // Place newly discovered files neatly below existing nodes (or starting near origin on empty board)
+    const nodes = [...canvas.nodes];
+    let baseY = 120;
+    if (nodes.length > 0) {
+      const maxY = nodes.reduce((m, n) => Math.max(m, Number(n?.position?.y) || 0), 0);
+      baseY = Math.ceil((maxY + 320) / 40) * 40;
+    }
+
+    const now = new Date().toISOString();
+    const importedFiles = [];
+
+    // Import oldest-first so reading order matches copy order
+    const ordered = [...newImages].sort((a, b) => a.mtimeMs - b.mtimeMs);
+    ordered.forEach((img, idx) => {
+      const col = idx % 4;
+      const row = Math.floor(idx / 4);
+      const posX = 120 + col * 320;
+      const posY = baseY + row * 320;
+      const title = path.parse(img.filename).name || img.filename;
+      const versionId = `ver-${crypto.randomUUID().slice(0, 8)}`;
+      nodes.push({
+        id: `img-${crypto.randomUUID().slice(0, 8)}`,
+        type: 'generate',
+        position: { x: posX, y: posY },
+        data: {
+          title,
+          role: 'reference',
+          provider: '',
+          model: '',
+          aspectRatio: 'auto',
+          count: 1,
+          extraPrompt: '',
+          inlineRefs: [],
+          versions: [
+            {
+              id: versionId,
+              assetId: img.file,
+              file: img.file,
+              url: '',
+              createdAt: img.createdAt || now,
+              provider: 'folder',
+              model: '本地文件',
+              promptSnapshot: '',
+              summary: '',
+            },
+          ],
+          activeVersionId: versionId,
+        },
+      });
+      importedFiles.push(img.file);
+    });
+
+    const saved = this.saveCanvas({ ...canvas, nodes });
+    return {
+      canvas: saved,
+      newlyImportedCount: importedFiles.length,
+      importedFiles,
+    };
   }
 
-  saveAssetFromBuffer(buffer, { filename = 'image.png', mimeType = null, source = 'upload' } = {}) {
+  saveAssetFromBuffer(
+    buffer,
+    { filename = 'image.png', mimeType = null, source = 'upload', bucket = null, label = null } = {}
+  ) {
     if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-      throw new Error('图片内容为空');
+      throw createHttpError('图片内容为空', 400);
     }
     if (buffer.length > MAX_IMAGE_BYTES) {
-      throw new Error('图片体积超过 25MB 上限');
+      throw createHttpError('图片体积超过 25MB 上限', 413);
     }
     const detected = detectImageMime(buffer);
     if (!detected) {
-      throw new Error('不支持的图片格式（仅支持 PNG / JPEG / WEBP / GIF）');
+      throw createHttpError('不支持的图片格式（仅支持 PNG / JPEG / WEBP / GIF）', 400);
     }
+
     const finalMime = MIME_TO_EXT[detected] ? detected : mimeType || 'image/png';
     const ext = MIME_TO_EXT[finalMime] || 'png';
-    const assetId = `asset-${crypto.randomUUID().slice(0, 12)}`;
-    const storedName = `${assetId}.${ext}`;
-    const destPath = path.join(this.assetsDir, storedName);
+    const resolvedBucket =
+      bucket === OUTPUTS_DIR || bucket === UPLOADS_DIR
+        ? bucket
+        : source === 'upload' || source === 'import' || source === 'folder'
+          ? UPLOADS_DIR
+          : OUTPUTS_DIR;
+    const targetDir = resolvedBucket === OUTPUTS_DIR ? this.outputsDir : this.uploadsDir;
+    fs.mkdirSync(targetDir, { recursive: true });
 
+    let desiredStem;
+    if (resolvedBucket === OUTPUTS_DIR) {
+      const hint = label || (filename && filename !== 'result.png' ? path.parse(filename).name : 'output');
+      desiredStem = `${formatTimestampShort()}-${sanitizeFilenameStem(hint, 'output').slice(0, 32)}`;
+    } else {
+      desiredStem = path.parse(path.basename(filename || 'image')).name || 'image';
+    }
+
+    const { filename: storedName, filePath: destPath } = pickUniqueFilePath(targetDir, desiredStem, ext);
     fs.writeFileSync(destPath, buffer);
+    const relFile = `${resolvedBucket}/${storedName}`;
 
-    const record = {
-      assetId,
-      filename: path.basename(filename || storedName),
+    return {
+      assetId: relFile,
+      file: relFile,
+      filename: storedName,
       storedName,
       mimeType: finalMime,
       size: buffer.length,
       source,
       createdAt: new Date().toISOString(),
-    };
-    this.assetsIndex[assetId] = record;
-    atomicWriteJson(this.assetsIndexPath, this.assetsIndex);
-    return {
-      ...record,
       filePath: destPath,
     };
   }
 
-  importAssetFromFile(srcPath, { filename = null, source = 'import' } = {}) {
+  importAssetFromFile(
+    srcPath,
+    { filename = null, source = 'import', bucket = null, label = null } = {}
+  ) {
     const resolved = path.resolve(srcPath);
     if (!fs.existsSync(resolved)) {
-      throw new Error(`找不到图片文件: ${resolved}`);
+      throw createHttpError(`找不到图片文件: ${resolved}`, 404);
     }
+    const lst = fs.lstatSync(resolved);
+    if (lst.isSymbolicLink()) {
+      throw createHttpError('不允许导入符号链接文件', 400);
+    }
+    const st = fs.statSync(resolved);
+    if (!st.isFile()) {
+      throw createHttpError('目标路径不是常规图片文件', 400);
+    }
+    if (st.size === 0) {
+      throw createHttpError('图片内容为空', 400);
+    }
+    if (st.size > MAX_IMAGE_BYTES) {
+      throw createHttpError('图片体积超过 25MB 上限', 413);
+    }
+
+    // If the file already lives inside this board folder (outside .meon/), reference it in-place
+    const relCheck = path.relative(this.dataDir, resolved);
+    if (relCheck && !relCheck.startsWith('..') && !path.isAbsolute(relCheck)) {
+      const posix = relCheck.split(path.sep).join('/');
+      if (!posix.split('/').some((seg) => seg.startsWith('.'))) {
+        const existing = readBoardAsset(this.dataDir, posix);
+        if (existing) {
+          return { ...existing, source };
+        }
+      }
+    }
+
     const buf = fs.readFileSync(resolved);
     const ext = path.extname(resolved).toLowerCase();
     const mimeHint = EXT_TO_MIME[ext] || null;
@@ -407,18 +578,13 @@ export class CanvasStorage {
       filename: filename || path.basename(resolved),
       mimeType: mimeHint,
       source,
+      bucket,
+      label,
     });
   }
 
-  getAsset(assetId) {
-    const rec = this.assetsIndex[assetId];
-    if (!rec) return null;
-    const filePath = path.join(this.assetsDir, rec.storedName);
-    if (!fs.existsSync(filePath)) return null;
-    return {
-      ...rec,
-      filePath,
-    };
+  getAsset(relFile) {
+    return readBoardAsset(this.dataDir, relFile);
   }
 
   createJobRecord(job) {
@@ -441,25 +607,20 @@ export class CanvasStorage {
   }
 
   getJob(jobId) {
-    return this.jobsMap[jobId] || null;
+    return Object.hasOwn(this.jobsMap, jobId) ? this.jobsMap[jobId] : null;
   }
 
-  listJobs(canvasId = null) {
+  listJobs(formatAssetUrl = null) {
     const all = Object.values(this.jobsMap);
-    const filtered = canvasId ? all.filter((j) => j.canvasId === canvasId) : all;
-    filtered.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
-    return filtered.slice(0, 100);
+    all.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    const slice = all.slice(0, 100);
+    return typeof formatAssetUrl === 'function'
+      ? slice.map((j) => hydrateJobUrls(j, formatAssetUrl))
+      : slice;
   }
 
-  chatFilePath(canvasId) {
-    const safeId = String(canvasId || '').replace(/[^a-zA-Z0-9_-]/g, '');
-    if (!safeId) throw new Error('Invalid canvasId');
-    return path.join(this.chatsDir, `${safeId}.json`);
-  }
-
-  loadChatSession(canvasId) {
+  loadChatSession() {
     const fallback = {
-      canvasId,
       engine: null,
       model: '',
       agyConversationId: null,
@@ -467,19 +628,19 @@ export class CanvasStorage {
       messages: [],
       updatedAt: new Date().toISOString(),
     };
-    const data = readJsonSafe(this.chatFilePath(canvasId), null);
-    if (!data) return fallback;
+    const data = readJsonSafe(this.chatPath, null);
+    if (!data || typeof data !== 'object') return fallback;
     return {
       ...fallback,
       ...data,
-      cliSessionIds: data.cliSessionIds && typeof data.cliSessionIds === 'object' ? data.cliSessionIds : {},
+      cliSessionIds:
+        data.cliSessionIds && typeof data.cliSessionIds === 'object' ? data.cliSessionIds : {},
       messages: Array.isArray(data.messages) ? data.messages : [],
     };
   }
 
-  saveChatSession(canvasId, session) {
+  saveChatSession(session) {
     const normalized = {
-      canvasId,
       engine: session.engine || null,
       model: session.model || '',
       agyConversationId: session.agyConversationId || null,
@@ -490,7 +651,7 @@ export class CanvasStorage {
       messages: Array.isArray(session.messages) ? session.messages : [],
       updatedAt: new Date().toISOString(),
     };
-    atomicWriteJson(this.chatFilePath(canvasId), normalized);
+    atomicWriteJson(this.chatPath, normalized);
     return normalized;
   }
 }

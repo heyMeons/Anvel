@@ -15,7 +15,7 @@ interface NodeCornerDropdownProps<T extends string> {
 }
 
 /**
- * Top-left smoky Liquid Glass dropdown tag shared across ImageNode and PromptNode.
+ * Top-left smoky Liquid Glass dropdown tag for node cards.
  */
 export function NodeCornerDropdown<T extends string>({
   value,
@@ -34,15 +34,23 @@ export function NodeCornerDropdown<T extends string>({
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onOpenChange(false);
+      if (e.key !== 'Escape') return;
+      if (
+        document.querySelector(
+          '.nc-settings-backdrop, .nc-lightbox-backdrop, .nc-search-backdrop, .nc-shortcuts-backdrop'
+        )
+      ) {
+        return;
       }
+      e.preventDefault();
+      e.stopPropagation();
+      onOpenChange(false);
     };
     window.addEventListener('mousedown', onPointerDown);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('mousedown', onPointerDown);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [open, onOpenChange]);
 

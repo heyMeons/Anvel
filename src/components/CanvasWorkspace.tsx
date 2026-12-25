@@ -18,7 +18,6 @@ import {
   ImagePlus,
   Keyboard,
   Map as MapIcon,
-  Maximize2,
   Merge,
   Minus,
   MousePointer2,
@@ -30,7 +29,12 @@ import {
 } from 'lucide-react';
 import { computeSmartSnap, type AlignmentGuide, type NodeRect } from '../lib/alignment';
 import { EMPTY_MEDIA_HEIGHT, GRID_MAJOR_SIZE, GRID_SIZE, NODE_WIDTH, snapPosition } from '../lib/grid';
-import { resolveDefaultProvider, useCanvasStore } from '../store/canvas-store';
+import { formatShortcut } from '../lib/shortcuts';
+import {
+  resolveDefaultProvider,
+  setCenterFlowPosGetter,
+  useCanvasStore,
+} from '../store/canvas-store';
 import type { CanvasNode } from '../types';
 import { AlignmentGuides } from './AlignmentGuides';
 import { NodeSearchBar } from './NodeSearchBar';
@@ -82,7 +86,7 @@ function FlowInner() {
   const canUndo = useCanvasStore((s) => s.past.length > 0);
   const canRedo = useCanvasStore((s) => s.future.length > 0);
 
-  const activeCanvasId = useCanvasStore((s) => s.activeCanvasId);
+  const activeBoardPath = useCanvasStore((s) => s.activeBoard?.path || s.activeCanvasId);
   const nodes = useCanvasStore((s) => s.nodes);
   const edges = useCanvasStore((s) => s.edges);
   const viewport = useCanvasStore((s) => s.viewport);
@@ -120,6 +124,14 @@ function FlowInner() {
   const pushToast = useCanvasStore((s) => s.pushToast);
 
   const defaultGen = resolveDefaultProvider(providers, 'imageGen', config?.defaultProvider);
+  const zoomOutShortcut = formatShortcut(['mod', '-'], ' ');
+  const zoomInShortcut = formatShortcut(['mod', '+'], ' ');
+  const fitShortcut = formatShortcut(['mod', '0'], ' ');
+  const pasteShortcut = formatShortcut(['mod', 'V']);
+  const dupShortcut = formatShortcut(['mod', 'D']);
+  const delShortcut = formatShortcut(['backspace']);
+  const undoShortcut = formatShortcut(['mod', 'Z']);
+  const redoShortcut = formatShortcut(['shift', 'mod', 'Z']);
 
   const centerFlowPos = useCallback(() => {
     const rect = wrapperRef.current?.getBoundingClientRect();
@@ -131,6 +143,11 @@ function FlowInner() {
       })
     );
   }, [screenToFlowPosition]);
+
+  useEffect(() => {
+    setCenterFlowPosGetter(centerFlowPos);
+    return () => setCenterFlowPosGetter(null);
+  }, [centerFlowPos]);
 
   const handleConnectEnd = useCallback(
     (event: globalThis.MouseEvent | globalThis.TouchEvent, connectionState: FinalConnectionState) => {
@@ -247,6 +264,7 @@ function FlowInner() {
       for (let i = 0; i < files.length; i += 1) {
         await uploadImageFile(files[i], {
           position: { x: basePos.x + i * 40, y: basePos.y + i * 40 },
+          select: i === files.length - 1,
         });
       }
     },
@@ -267,10 +285,8 @@ function FlowInner() {
       const editable = isEditableTarget(e.target);
 
       if (e.key === 'Escape') {
-        if (settingsOpen) {
-          setSettingsOpen(false);
-          return;
-        }
+        const st = useCanvasStore.getState();
+        if (st.settingsOpen || st.lightbox) return;
         if (searchOpen) {
           setSearchOpen(false);
           return;
@@ -460,6 +476,7 @@ function FlowInner() {
       for (let i = 0; i < files.length; i += 1) {
         await uploadImageFile(files[i], {
           position: { x: base.x + i * 44, y: base.y + i * 44 },
+          select: i === files.length - 1,
         });
       }
       e.target.value = '';
@@ -491,12 +508,12 @@ function FlowInner() {
             return;
           }
         }
-        pushToast('info', '剪贴板无可用内容，或请直接按 ⌘V');
+        pushToast('info', `剪贴板无可用内容，或请直接按 ${pasteShortcut}`);
       } catch {
-        pushToast('info', '剪贴板无可用内容，或请直接按 ⌘V');
+        pushToast('info', `剪贴板无可用内容，或请直接按 ${pasteShortcut}`);
       }
     },
-    [addNode, pushToast, uploadImageFile]
+    [addNode, pasteShortcut, pushToast, uploadImageFile]
   );
 
   const handlePaneContextMenu = useCallback(
@@ -626,8 +643,9 @@ function FlowInner() {
         if (contextMenu) setContextMenu(null);
       }}
     >
+      <div className="mc-drag-bar" aria-hidden="true" />
       <ReactFlow
-        key={activeCanvasId || 'default'}
+        key={activeBoardPath || 'default'}
         nodes={nodes}
         edges={edges}
         nodeTypes={NODE_TYPES}
@@ -675,9 +693,9 @@ function FlowInner() {
             style={{ bottom: 64, left: 16 }}
             pannable
             zoomable
-            bgColor="rgba(16, 18, 26, 0.72)"
-            maskColor="rgba(0, 0, 0, 0.35)"
-            nodeColor={() => 'rgba(255, 255, 255, 0.45)'}
+            bgColor="transparent"
+            maskColor="var(--nc-minimap-mask)"
+            nodeColor={() => 'var(--nc-minimap-node)'}
           />
         )}
       </ReactFlow>
@@ -743,6 +761,7 @@ function FlowInner() {
               type="button"
               className={`nc-tool-btn nc-tip nc-tip-left ${!effectivePanMode ? 'is-active' : ''}`}
               data-tip="选择指针 (V)"
+              aria-label="选择指针"
               onClick={() => setInteractionMode('select')}
             >
               <MousePointer2 size={14} />
@@ -752,6 +771,7 @@ function FlowInner() {
               type="button"
               className={`nc-tool-btn nc-tip ${effectivePanMode ? 'is-active' : ''}`}
               data-tip="抓手平移 (H / 长按 Space)"
+              aria-label="抓手平移"
               onClick={() => setInteractionMode('pan')}
             >
               <Hand size={14} />
@@ -762,7 +782,8 @@ function FlowInner() {
             <button
               type="button"
               className="nc-tool-btn nc-tip"
-              data-tip="缩小 (⌘ -)"
+              data-tip={`缩小 (${zoomOutShortcut})`}
+              aria-label="缩小画布"
               onClick={() => void zoomOut({ duration: 150 })}
             >
               <Minus size={13} />
@@ -771,7 +792,8 @@ function FlowInner() {
             <button
               type="button"
               className="nc-zoom-pill nc-tip"
-              data-tip="适应全部节点 (⌘ 0)"
+              data-tip={`适应全部节点 (${fitShortcut})`}
+              aria-label={`当前缩放 ${zoomPercent}%，点击适应画布`}
               onClick={() => void fitView({ padding: 0.2, duration: 220 })}
             >
               {zoomPercent}%
@@ -780,19 +802,11 @@ function FlowInner() {
             <button
               type="button"
               className="nc-tool-btn nc-tip"
-              data-tip="放大 (⌘ +)"
+              data-tip={`放大 (${zoomInShortcut})`}
+              aria-label="放大画布"
               onClick={() => void zoomIn({ duration: 150 })}
             >
               <Plus size={13} />
-            </button>
-
-            <button
-              type="button"
-              className="nc-tool-btn nc-tip"
-              data-tip="适应画布 (⌘ 0)"
-              onClick={() => void fitView({ padding: 0.2, duration: 220 })}
-            >
-              <Maximize2 size={13} />
             </button>
 
             <div className="nc-divider" />
@@ -801,6 +815,7 @@ function FlowInner() {
               type="button"
               className={`nc-tool-btn nc-tip ${showMiniMap ? 'is-active' : ''}`}
               data-tip={showMiniMap ? '隐藏缩略图' : '显示画布缩略图'}
+              aria-label={showMiniMap ? '隐藏缩略图' : '显示画布缩略图'}
               onClick={toggleMiniMap}
             >
               <MapIcon size={14} />
@@ -810,6 +825,7 @@ function FlowInner() {
               type="button"
               className={`nc-tool-btn nc-tip ${shortcutsOpen ? 'is-active' : ''}`}
               data-tip="快捷键指南 (?)"
+              aria-label="快捷键指南"
               onClick={toggleShortcuts}
             >
               <Keyboard size={14} />
@@ -830,7 +846,7 @@ function FlowInner() {
         onChange={(e) => void handleContextFileChange(e)}
       />
 
-      {/* Right-Click Context Menu (2-level LibTV menu) */}
+      {/* Right-Click Context Menu (2-level menu) */}
       {contextMenu && (
         <div
           className="nc-context-menu nc-glass"
@@ -850,7 +866,7 @@ function FlowInner() {
                     }}
                   >
                     <span className="nc-context-item-main">复制</span>
-                    <span className="nc-context-shortcut">⌘D</span>
+                    <span className="nc-context-shortcut">{dupShortcut}</span>
                   </button>
                   <button
                     type="button"
@@ -861,7 +877,7 @@ function FlowInner() {
                     }}
                   >
                     <span className="nc-context-item-main">删除</span>
-                    <span className="nc-context-shortcut">⌫</span>
+                    <span className="nc-context-shortcut">{delShortcut}</span>
                   </button>
                   <div className="nc-context-sep" />
                 </>
@@ -897,7 +913,7 @@ function FlowInner() {
                 }}
               >
                 <span className="nc-context-item-main">撤销</span>
-                <span className="nc-context-shortcut">⌘Z</span>
+                <span className="nc-context-shortcut">{undoShortcut}</span>
               </button>
               <button
                 type="button"
@@ -909,7 +925,7 @@ function FlowInner() {
                 }}
               >
                 <span className="nc-context-item-main">重做</span>
-                <span className="nc-context-shortcut">⇧⌘Z</span>
+                <span className="nc-context-shortcut">{redoShortcut}</span>
               </button>
 
               <div className="nc-context-sep" />
@@ -920,7 +936,7 @@ function FlowInner() {
                 onClick={() => void handleContextPaste(contextMenu.flowPos)}
               >
                 <span className="nc-context-item-main">粘贴</span>
-                <span className="nc-context-shortcut">⌘V</span>
+                <span className="nc-context-shortcut">{pasteShortcut}</span>
               </button>
             </>
           ) : (

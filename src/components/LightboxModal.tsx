@@ -1,6 +1,17 @@
-import { useState } from 'react';
-import { Copy, Download, MessageSquare, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Copy, Download, Loader2, MessageSquare, X } from 'lucide-react';
+import { desktopClient } from '../lib/desktop-client';
 import { useCanvasStore } from '../store/canvas-store';
+
+function buildExportFilename(title?: string | null, url?: string | null): string {
+  const cleaned =
+    (title || 'meon-canvas')
+      .replace(/[\\/:*?"<>|]+/g, '_')
+      .trim() || 'meon-canvas';
+  if (/\.(png|jpe?g|webp|gif)$/i.test(cleaned)) return cleaned;
+  const urlExt = url?.match(/\.(png|jpe?g|webp|gif)(?:$|[?#])/i)?.[1]?.toLowerCase();
+  return `${cleaned}.${urlExt || 'png'}`;
+}
 
 export function LightboxModal() {
   const lightbox = useCanvasStore((s) => s.lightbox);
@@ -10,6 +21,24 @@ export function LightboxModal() {
   const pushToast = useCanvasStore((s) => s.pushToast);
 
   const [selectedVerId, setSelectedVerId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setSelectedVerId(null);
+  }, [lightbox?.nodeId, lightbox?.activeVersionId]);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (useCanvasStore.getState().settingsOpen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      closeLightbox();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [lightbox, closeLightbox]);
 
   if (!lightbox) return null;
 
@@ -28,9 +57,33 @@ export function LightboxModal() {
     }
   };
 
+  const handleSaveImage = async () => {
+    if (!displayUrl || saving) return;
+    setSaving(true);
+    try {
+      const filename = buildExportFilename(lightbox.title, displayUrl);
+      const res = await desktopClient.saveImage(displayUrl, filename);
+      if (res.canceled) return;
+      if (!res.saved) {
+        pushToast('error', res.error || '保存图片失败，请重试');
+        return;
+      }
+      pushToast('success', res.filePath ? '已保存图片到本地' : '已开始下载图片');
+    } catch (err) {
+      pushToast('error', `保存图片失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
     <div className="nc-lightbox-backdrop" onClick={closeLightbox}>
-      <div className="nc-lightbox-card nc-glass" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="nc-lightbox-card nc-glass"
+        role="dialog"
+        aria-label={lightbox.title || '图片预览'}
+        onClick={(e) => e.stopPropagation()}
+      >
         <div className="nc-chat-header">
           <strong style={{ flex: 1, fontSize: 13.5 }}>{lightbox.title}</strong>
           {activeVersion && (
@@ -38,7 +91,12 @@ export function LightboxModal() {
               {activeVersion.provider} · {activeVersion.model}
             </span>
           )}
-          <button type="button" className="nc-btn nc-btn-ghost nc-btn-icon" onClick={closeLightbox}>
+          <button
+            type="button"
+            className="nc-btn nc-btn-ghost nc-btn-icon"
+            onClick={closeLightbox}
+            aria-label="关闭"
+          >
             <X size={15} />
           </button>
         </div>
@@ -61,6 +119,7 @@ export function LightboxModal() {
                   key={v.id}
                   type="button"
                   className={`nc-ver-chip ${activeVersion?.id === v.id ? 'active' : ''}`}
+                  style={{ fontVariantNumeric: 'tabular-nums' }}
                   onClick={() => {
                     setSelectedVerId(v.id);
                     updateNodeData(lightbox.nodeId, { activeVersionId: v.id });
@@ -97,14 +156,15 @@ export function LightboxModal() {
                 </button>
               )}
               {displayUrl && (
-                <a
+                <button
+                  type="button"
                   className="nc-btn"
-                  href={displayUrl}
-                  download={`${lightbox.title || 'meon-canvas'}.png`}
-                  style={{ textDecoration: 'none' }}
+                  disabled={saving}
+                  onClick={() => void handleSaveImage()}
                 >
-                  <Download size={13} /> 下载图片
-                </a>
+                  {saving ? <Loader2 size={13} className="nc-spin" /> : <Download size={13} />}
+                  {saving ? '保存中…' : '下载图片'}
+                </button>
               )}
             </div>
 

@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('meonDesktop', {
 
   getDevRuntimeInfo: () => ipcRenderer.invoke('meon:dev:info'),
   setDevSourceDir: (dirPath) => ipcRenderer.invoke('meon:dev:set-source-dir', dirPath || null),
+  syncWorkspaceDir: (dirPath) => ipcRenderer.invoke('meon:dev:sync-workspace', dirPath),
   reloadWindow: () => ipcRenderer.invoke('meon:window:reload'),
   onLiveReload: (callback) => {
     if (typeof callback !== 'function') return () => {};
@@ -38,4 +39,5 @@ contextBridge.exposeInMainWorld('meonDesktop', {
   pickDirectory: (options) => ipcRenderer.invoke('meon:dialog:pick-directory', options || {}),
   pickFile: (options) => ipcRenderer.invoke('meon:dialog:pick-file', options || {}),
   openPathInOs: (targetPath) => ipcRenderer.invoke('meon:shell:open-path', targetPath),
+  saveImage: (url, suggestedName) => ipcRenderer.invoke('meon:shell:save-image', url, suggestedName),
 });

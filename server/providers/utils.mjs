@@ -6,6 +6,23 @@ import { isValidImageFile } from '../storage.mjs';
 
 const IS_WIN = process.platform === 'win32';
 
+function getNvmNodeBins(home) {
+  const dirs = [];
+  const versionsRoot = path.join(home, '.nvm', 'versions', 'node');
+  try {
+    if (fs.existsSync(versionsRoot)) {
+      const entries = fs.readdirSync(versionsRoot).sort().reverse();
+      for (const entry of entries) {
+        dirs.push(path.join(versionsRoot, entry, 'bin'));
+      }
+    }
+  } catch {
+    // ignore
+  }
+  dirs.push(path.join(home, '.nvm', 'current', 'bin'));
+  return dirs;
+}
+
 export function buildAugmentedPath() {
   const home = os.homedir();
   const extra = IS_WIN
@@ -14,9 +31,15 @@ export function buildAugmentedPath() {
         process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs') : '',
         process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps') : '',
         process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'pnpm') : '',
+        process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Volta', 'bin') : '',
+        process.env.NVM_SYMLINK || '',
+        process.env.FNM_MULTISHELL_PATH || '',
+        path.join(home, 'scoop', 'shims'),
+        'C:\\ProgramData\\chocolatey\\bin',
         path.join(home, '.local', 'bin'),
         path.join(home, '.bun', 'bin'),
         path.join(home, '.cargo', 'bin'),
+        path.join(home, '.volta', 'bin'),
         process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'nodejs') : '',
         'C:\\Program Files\\nodejs',
       ].filter(Boolean)
@@ -24,12 +47,17 @@ export function buildAugmentedPath() {
         path.join(home, '.local', 'bin'),
         path.join(home, '.npm-global', 'bin'),
         path.join(home, '.bun', 'bin'),
-        path.join(home, '.nvm', 'current', 'bin'),
+        path.join(home, '.volta', 'bin'),
+        path.join(home, '.local', 'share', 'mise', 'shims'),
+        path.join(home, '.local', 'share', 'fnm', 'aliases', 'default', 'bin'),
+        path.join(home, '.fnm', 'aliases', 'default', 'bin'),
+        process.env.FNM_MULTISHELL_PATH ? path.join(process.env.FNM_MULTISHELL_PATH, 'bin') : '',
+        ...getNvmNodeBins(home),
         '/opt/homebrew/bin',
         '/usr/local/bin',
         '/usr/bin',
         '/bin',
-      ];
+      ].filter(Boolean);
   const existing = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
   return Array.from(new Set([...extra, ...existing])).join(path.delimiter);
 }
@@ -37,7 +65,11 @@ export function buildAugmentedPath() {
 function isFileSafe(candidate) {
   if (!candidate) return false;
   try {
-    return fs.existsSync(candidate) && fs.statSync(candidate).isFile();
+    if (!fs.existsSync(candidate) || !fs.statSync(candidate).isFile()) return false;
+    if (!IS_WIN) {
+      fs.accessSync(candidate, fs.constants.X_OK);
+    }
+    return true;
   } catch {
     return false;
   }
@@ -78,34 +110,67 @@ export function resolveBinary(candidates = [], pathNames = []) {
   return null;
 }
 
+function buildCleanChildEnv(inv, extraEnv = null) {
+  const baseEnv = { ...process.env };
+  delete baseEnv.ELECTRON_RUN_AS_NODE;
+  return {
+    ...baseEnv,
+    PATH: buildAugmentedPath(),
+    ...(inv?.electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+    ...(extraEnv || {}),
+  };
+}
+
+export { buildCleanChildEnv };
+
 /**
- * Resolve Windows npm .cmd/.bat shim to its underlying node script so prompts with
- * newlines / quotes / unicode aren't mangled by cmd.exe parsing.
+ * Resolve Windows npm/pnpm/yarn/volta .cmd/.bat shim to its underlying node script or .exe so
+ * prompts with newlines / quotes / unicode aren't mangled by cmd.exe parsing.
  */
-function resolveWindowsShimInvocation(bin, args) {
+export function resolveWindowsShimInvocation(bin, args) {
   if (!IS_WIN || !/\.(cmd|bat)$/i.test(bin)) {
-    return { command: bin, args, shell: false };
+    return { command: bin, args, shell: false, electronRunAsNode: false };
   }
   try {
     const content = fs.readFileSync(bin, 'utf8');
     const dir = path.dirname(bin);
-    // Standard npm .cmd shim: "%dp0%\node_modules\pkg\bin.js" %* or "%~dp0\..."
-    const match = content.match(/"%(?:~?dp0)%?\\?([^"]+\.(?:m?js|cjs))"\s+%\*/i);
-    if (match?.[1]) {
-      const targetScript = path.resolve(dir, match[1]);
-      if (isFileSafe(targetScript)) {
-        return {
-          command: process.execPath,
-          args: [targetScript, ...args],
-          shell: false,
-          electronRunAsNode: Boolean(process.versions?.electron),
-        };
+    // Match npm / pnpm / yarn .cmd shims forwarding to a .js/.mjs/.cjs entry with %*
+    const scriptPatterns = [
+      /"%(?:~?dp0)%?\\?([^"]+\.(?:m?js|cjs))"\s+%\*/i,
+      /"%_prog%"\s+"%(?:~?dp0)%?\\?([^"]+\.(?:m?js|cjs))"\s+%\*/i,
+      /node(?:\.exe)?\s+"%(?:~?dp0)%?\\?([^"]+\.(?:m?js|cjs))"\s+%\*/i,
+      /"([^"]+\.(?:m?js|cjs))"\s+%\*/i,
+    ];
+    for (const pattern of scriptPatterns) {
+      const match = content.match(pattern);
+      if (match?.[1]) {
+        const rawTarget = match[1].replace(/%(?:~?dp0)%?\\?/gi, '');
+        const targetScript = path.isAbsolute(rawTarget) ? rawTarget : path.resolve(dir, rawTarget);
+        if (fs.existsSync(targetScript) && fs.statSync(targetScript).isFile()) {
+          return {
+            command: process.execPath,
+            args: [targetScript, ...args],
+            shell: false,
+            electronRunAsNode: Boolean(process.versions?.electron),
+          };
+        }
+      }
+    }
+    // Match Volta / wrapper .cmd shims forwarding directly to an .exe
+    const exeMatch = content.match(/"((?:%~?dp0\\?|[A-Za-z]:\\)[^"]+\.exe)"\s+%\*/i);
+    if (exeMatch?.[1]) {
+      const rawExe = exeMatch[1];
+      const targetExe = /^%~?dp0/i.test(rawExe)
+        ? path.resolve(dir, rawExe.replace(/^%~?dp0\\?/i, ''))
+        : path.resolve(rawExe);
+      if (isFileSafe(targetExe)) {
+        return { command: targetExe, args, shell: false, electronRunAsNode: false };
       }
     }
   } catch {
     // fallback below
   }
-  return { command: bin, args, shell: true };
+  return { command: bin, args, shell: true, electronRunAsNode: false };
 }
 
 export function stripAnsiControl(str) {
@@ -127,11 +192,7 @@ export function probeCliVersion(bin, args = ['--version'], timeoutMs = 3_500) {
         timeout: timeoutMs,
         windowsHide: true,
         shell: inv.shell,
-        env: {
-          ...process.env,
-          PATH: buildAugmentedPath(),
-          ...(inv.electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
-        },
+        env: buildCleanChildEnv(inv),
       },
       (_err, stdout, stderr) => {
         const text = stripAnsiControl(`${stdout || ''}\n${stderr || ''}`);
@@ -203,7 +264,7 @@ export function extractImagePathsFromText(text, { afterMs = 0 } = {}) {
   return valid.map((v) => v.path);
 }
 
-function killProcessTree(child) {
+function killProcessTree(child, sig = 'SIGTERM') {
   if (!child) return;
   try {
     if (IS_WIN && child.pid) {
@@ -211,8 +272,14 @@ function killProcessTree(child) {
         stdio: 'ignore',
         windowsHide: true,
       });
+    } else if (!IS_WIN && child.pid) {
+      try {
+        process.kill(-child.pid, sig);
+      } catch {
+        child.kill(sig);
+      }
     } else {
-      child.kill('SIGTERM');
+      child.kill(sig);
     }
   } catch {
     // ignore
@@ -229,13 +296,9 @@ export function spawnCliProcess(
     const child = spawn(inv.command, inv.args, {
       cwd,
       shell: inv.shell,
+      detached: !IS_WIN,
       windowsHide: true,
-      env: {
-        ...process.env,
-        PATH: buildAugmentedPath(),
-        ...(inv.electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
-        ...env,
-      },
+      env: buildCleanChildEnv(inv, env),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -248,13 +311,9 @@ export function spawnCliProcess(
 
     function terminateChild(reason) {
       if (settled) return;
-      killProcessTree(child);
+      killProcessTree(child, 'SIGTERM');
       killTimer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
+        killProcessTree(child, 'SIGKILL');
       }, 3000);
       killTimer.unref?.();
       if (reason === 'aborted') {

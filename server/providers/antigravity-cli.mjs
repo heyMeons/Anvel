@@ -5,11 +5,12 @@ import path from 'node:path';
 import {
   SUBJECT_REF_RULE,
   auxReferenceRule,
-  buildAugmentedPath,
+  buildCleanChildEnv,
   extractImagePathsFromText,
   findNewestImageInDir,
   probeCliVersion,
   resolveBinary,
+  resolveWindowsShimInvocation,
   spawnCliProcess,
   stripAnsiControl,
 } from './utils.mjs';
@@ -93,18 +94,16 @@ export async function discoverAgyModels({ timeoutMs = 10_000, binaryPath = null,
   if (!bin) return ANTIGRAVITY_CLI_MODELS;
 
   const hints = readAntigravityLocalHints();
+  const inv = resolveWindowsShimInvocation(bin, ['models']);
   return new Promise((resolve) => {
     execFile(
-      bin,
-      ['models'],
+      inv.command,
+      inv.args,
       {
         timeout: timeoutMs,
         windowsHide: true,
-        shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin),
-        env: {
-          ...process.env,
-          PATH: buildAugmentedPath(),
-        },
+        shell: inv.shell,
+        env: buildCleanChildEnv(inv),
       },
       (err, stdout, stderr) => {
         const parsed = parseAgyModelsOutput(`${stdout || ''}\n${stderr || ''}`);

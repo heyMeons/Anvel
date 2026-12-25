@@ -68,3 +68,153 @@ test('extractImagePathsFromText supports both POSIX and Windows paths safely', (
   const result = extractImagePathsFromText(sample, { afterMs: 0 });
   assert.ok(Array.isArray(result));
 });
+
+test('JobRunner validates all nodes before queuing and skips cancelled queued jobs', async () => {
+  const { JobRunner } = await import('../server/job-runner.mjs');
+  const { BoardStorage } = await import('../server/storage.mjs');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-jobrunner-test-'));
+  try {
+    const storage = new BoardStorage(tmpDir, { name: '测试画板' });
+    const canvas = storage.loadCanvas();
+    storage.saveCanvas({
+      ...canvas,
+      nodes: [
+        {
+          id: 'gen-ok',
+          type: 'generate',
+          position: { x: 0, y: 0 },
+          data: { title: '有效节点', extraPrompt: 'sunset', provider: 'codex-cli', model: 'm1', versions: [] },
+        },
+        {
+          id: 'gen-empty',
+          type: 'generate',
+          position: { x: 300, y: 0 },
+          data: { title: '空节点', extraPrompt: '', provider: 'codex-cli', model: 'm1', versions: [] },
+        },
+      ],
+      edges: [],
+    });
+
+    const events = [];
+    const runner = new JobRunner({
+      storage,
+      broadcast: (event, data) => events.push({ event, data }),
+      formatAssetUrl: (aid) => `http://127.0.0.1/assets/${encodeURIComponent(aid)}`,
+      getCatalog: () => [
+        {
+          id: 'codex-cli',
+          name: 'Codex CLI',
+          installed: true,
+          connected: true,
+          binaryPath: process.execPath,
+          capabilities: { imageGen: true, analysis: true, chat: true },
+          models: [{ id: 'm1', label: 'M1' }],
+        },
+      ],
+    });
+
+    await assert.rejects(
+      () => runner.runNodes(['gen-ok', 'gen-empty']),
+      /缺少提示词或参考图输入/
+    );
+    assert.equal(storage.listJobs().length, 0, 'failed pre-validation must not create ghost queued jobs');
+
+    // Verify worker skips a queued job that was cancelled before a concurrency slot freed up
+    const slowScript = path.join(tmpDir, 'slow-mock.sh');
+    fs.writeFileSync(slowScript, '#!/bin/sh\nsleep 0.15\necho done\n', { mode: 0o755 });
+    const runnerWithSlow = new JobRunner({
+      storage,
+      broadcast: (event, data) => events.push({ event, data }),
+      formatAssetUrl: (aid) => `http://127.0.0.1/assets/${encodeURIComponent(aid)}`,
+      getCatalog: () => [
+        {
+          id: 'codex-cli',
+          name: 'Codex CLI',
+          installed: true,
+          connected: true,
+          binaryPath: slowScript,
+          capabilities: { imageGen: true, analysis: true, chat: true },
+          models: [{ id: 'm1', label: 'M1' }],
+        },
+      ],
+    });
+    const cur = storage.loadCanvas();
+    storage.saveCanvas({
+      ...cur,
+      nodes: [
+        { id: 'q1', type: 'generate', position: { x: 0, y: 0 }, data: { title: 'Q1', extraPrompt: 'a', provider: 'codex-cli', model: 'm1', versions: [] } },
+        { id: 'q2', type: 'generate', position: { x: 0, y: 200 }, data: { title: 'Q2', extraPrompt: 'b', provider: 'codex-cli', model: 'm1', versions: [] } },
+        { id: 'q3', type: 'generate', position: { x: 0, y: 400 }, data: { title: 'Q3', extraPrompt: 'c', provider: 'codex-cli', model: 'm1', versions: [] } },
+      ],
+      edges: [],
+    });
+    const runRes = await runnerWithSlow.runNodes(['q1', 'q2', 'q3']);
+    const q3Job = runRes.jobs.find((j) => j.nodeId === 'q3');
+    assert.equal(q3Job.status, 'queued');
+    runnerWithSlow.cancelJob(q3Job.id);
+    await new Promise((r) => setTimeout(r, 320));
+    assert.equal(storage.getJob(q3Job.id).status, 'cancelled', 'cancelled queued job must never run');
+    assert.equal(storage.getJob(q3Job.id).startedAt, undefined, 'cancelled queued job must never set startedAt');
+    runnerWithSlow.abortAll();
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('analyzeImageFile falls back to second connected CLI when first CLI throws', async () => {
+  const { analyzeImageFile } = await import('../server/analysis.mjs');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-analysis-fb-'));
+  try {
+    const imgPath = path.join(tmpDir, 'ref.png');
+    fs.writeFileSync(
+      imgPath,
+      Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+        'base64'
+      )
+    );
+
+    const okScript = path.join(tmpDir, 'ok-gemini.mjs');
+    fs.writeFileSync(
+      okScript,
+      `console.log(JSON.stringify({ dimensions: [{ key: "style", prompt: "赛博霓虹厚涂质感" }] }));\n`,
+      'utf8'
+    );
+    const wrapper = path.join(tmpDir, 'ok-gemini.sh');
+    fs.writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" "${okScript}"\n`, { mode: 0o755 });
+
+    const res = await analyzeImageFile({
+      imagePath: imgPath,
+      provider: 'claude-cli',
+      jobDir: path.join(tmpDir, 'job'),
+      assetsDir: tmpDir,
+      catalog: [
+        {
+          id: 'claude-cli',
+          shortName: 'Claude',
+          installed: true,
+          connected: true,
+          binaryPath: path.join(tmpDir, 'nonexistent-claude-bin'),
+          capabilities: { analysis: true },
+          models: [],
+        },
+        {
+          id: 'gemini-cli',
+          shortName: 'Gemini',
+          installed: true,
+          connected: true,
+          binaryPath: wrapper,
+          capabilities: { analysis: true },
+          models: [],
+        },
+      ],
+    });
+
+    assert.equal(res.engine, 'Gemini');
+    assert.equal(res.dimensions.length, 1);
+    assert.equal(res.dimensions[0].key, 'style');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

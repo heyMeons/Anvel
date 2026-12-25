@@ -50,10 +50,14 @@ export function SettingsModal() {
     if (!settingsOpen) return;
     setWorkspaceDraft(workspaceDir);
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') setSettingsOpen(false);
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setSettingsOpen(false);
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [settingsOpen, setSettingsOpen, workspaceDir]);
 
   const activeProvider = providers.find((p) => p.id === selectedId) || providers[0] || null;
@@ -93,9 +97,12 @@ export function SettingsModal() {
       : devRuntime?.frontendMode === 'local-dist'
         ? '本机 dist 自动刷新'
         : '应用内置';
+  const isEnvOverride = Boolean(devRuntime?.envOverride);
+  const trimmedWorkspaceDraft = workspaceDraft.trim();
+  const hasWorkspaceDraftChange = Boolean(trimmedWorkspaceDraft && trimmedWorkspaceDraft !== workspaceDir);
 
   return (
-    <div className="nc-lightbox-backdrop" onClick={() => setSettingsOpen(false)}>
+    <div className="nc-lightbox-backdrop nc-settings-backdrop" onClick={() => setSettingsOpen(false)}>
       <div
         className="nc-settings-modal nc-glass"
         role="dialog"
@@ -145,6 +152,14 @@ export function SettingsModal() {
               {providers.map((p) => {
                 const isSelected = p.id === activeProvider?.id;
                 const isBusy = testingProviderId === p.id;
+                const trimmedDraft = isSelected ? pathDraft.trim() : '';
+                const canConnect = Boolean(p.installed || p.customPath || trimmedDraft);
+                const connectCustomPath =
+                  isSelected &&
+                  trimmedDraft &&
+                  (!p.installed || Boolean(p.customPath) || trimmedDraft !== (p.binaryPath || ''))
+                    ? trimmedDraft
+                    : undefined;
                 return (
                   <div
                     key={p.id}
@@ -205,13 +220,13 @@ export function SettingsModal() {
                       ) : (
                         <button
                           type="button"
-                          className={`nc-btn ${p.installed ? 'nc-btn-cta' : ''}`}
+                          className={`nc-btn ${canConnect ? 'nc-btn-cta' : ''}`}
                           style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                          disabled={isBusy || (!p.installed && !p.customPath)}
+                          disabled={isBusy || !canConnect}
                           onClick={(e) => {
                             e.stopPropagation();
                             setSelectedId(p.id);
-                            void connectProvider(p.id);
+                            void connectProvider(p.id, connectCustomPath);
                           }}
                         >
                           {isBusy ? (
@@ -219,7 +234,7 @@ export function SettingsModal() {
                           ) : (
                             <Link2 size={11} />
                           )}
-                          {p.installed || p.customPath ? '一键接入' : '未安装'}
+                          {canConnect ? '一键接入' : '未安装'}
                         </button>
                       )}
                     </div>
@@ -270,6 +285,9 @@ export function SettingsModal() {
                     测试连接
                   </button>
                 </div>
+                <div className="nc-muted">
+                  可手填自定义可执行文件路径后直接点上方「一键接入」或「测试连接」，留空使用自动探测
+                </div>
 
                 {activeTest && (
                   <div
@@ -284,7 +302,7 @@ export function SettingsModal() {
 
                 {activeProvider.models.length > 0 && (
                   <div style={{ marginTop: 4 }}>
-                    <div className="nc-muted" style={{ marginBottom: 6 }}>
+                    <div className="nc-muted" style={{ marginBottom: 6, fontVariantNumeric: 'tabular-nums' }}>
                       可用模型（{activeProvider.models.length} 个 · 点击设为对话默认模型）
                     </div>
                     <div className="nc-model-chip-grid" style={{ maxHeight: 92, overflowY: 'auto' }}>
@@ -333,6 +351,16 @@ export function SettingsModal() {
                       }
                     }}
                   />
+                  {desktopClient.isElectron && (
+                    <button
+                      type="button"
+                      className="nc-btn"
+                      style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                      onClick={() => void changeWorkspaceDir()}
+                    >
+                      浏览
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="nc-btn"
@@ -346,9 +374,11 @@ export function SettingsModal() {
                     className="nc-btn"
                     style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
                     onClick={() =>
-                      desktopClient.isElectron
-                        ? void changeWorkspaceDir()
-                        : void changeWorkspaceDir(workspaceDraft.trim())
+                      hasWorkspaceDraftChange
+                        ? void changeWorkspaceDir(trimmedWorkspaceDraft)
+                        : desktopClient.isElectron
+                          ? void changeWorkspaceDir()
+                          : void changeWorkspaceDir(trimmedWorkspaceDraft)
                     }
                   >
                     更换目录
@@ -356,9 +386,43 @@ export function SettingsModal() {
                 </div>
               </div>
 
-              <div className="nc-mount-row">
+              <div className="nc-mount-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                <div className="nc-row-between" style={{ flexWrap: 'wrap', gap: 6 }}>
+                  <span>项目挂载清单（projects.json）</span>
+                  <span className="nc-muted">删除 projects.json 仅清空项目列表，不删本地原文件夹</span>
+                </div>
+                <div className="mc-path-editor">
+                  <span
+                    className="nc-mono-path"
+                    style={{ flex: 1, minWidth: 0 }}
+                    title={
+                      runtimeInfo?.projectsRegistryPath ||
+                      (workspaceDir ? `${workspaceDir.replace(/[\\/]+$/, '')}/projects.json` : '')
+                    }
+                  >
+                    {runtimeInfo?.projectsRegistryPath ||
+                      (workspaceDir ? `${workspaceDir.replace(/[\\/]+$/, '')}/projects.json` : '未生成')}
+                  </span>
+                  <button
+                    type="button"
+                    className="nc-btn"
+                    style={{ height: 26, fontSize: 11.5, flexShrink: 0 }}
+                    disabled={!workspaceDir && !runtimeInfo?.projectsRegistryPath}
+                    onClick={() =>
+                      void openInFileManager(
+                        runtimeInfo?.projectsRegistryPath ||
+                          `${workspaceDir.replace(/[\\/]+$/, '')}/projects.json`
+                      )
+                    }
+                  >
+                    <FolderOpen size={12} /> 打开
+                  </button>
+                </div>
+              </div>
+
+              <div className="nc-mount-row" style={{ flexWrap: 'wrap' }}>
                 <span>本地服务通道</span>
-                <div className="nc-row" style={{ gap: 8 }}>
+                <div className="nc-row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <span className="nc-mono-path">{runtimeInfo?.httpOrigin || '未启动'}</span>
                   <button
                     type="button"
@@ -366,16 +430,18 @@ export function SettingsModal() {
                     style={{ height: 24, padding: '0 8px', fontSize: 11 }}
                     onClick={() => void restartService()}
                   >
-                    <RotateCw size={11} /> 热重启
+                    <RotateCw size={11} /> {desktopClient.isElectron ? '热重启' : '重新连接'}
                   </button>
-                  <button
-                    type="button"
-                    className="nc-btn nc-btn-danger"
-                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
-                    onClick={() => void stopService()}
-                  >
-                    <Power size={11} /> 停止服务
-                  </button>
+                  {desktopClient.isElectron && (
+                    <button
+                      type="button"
+                      className="nc-btn nc-btn-danger"
+                      style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                      onClick={() => void stopService()}
+                    >
+                      <Power size={11} /> 停止服务
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -423,6 +489,8 @@ export function SettingsModal() {
                             type="button"
                             className="nc-btn"
                             style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                            disabled={isEnvOverride}
+                            title={isEnvOverride ? '当前由 dev:live 环境变量接管，无法在界面解绑' : undefined}
                             onClick={() => void setDevSourceDir(null)}
                           >
                             解绑
@@ -431,6 +499,11 @@ export function SettingsModal() {
                       )}
                     </div>
                   </div>
+                  {isEnvOverride && (
+                    <div className="nc-muted">
+                      当前由 dev:live 环境变量（MEON_DEV_URL / MEON_DEV_DIR）接管，界面解绑已禁用
+                    </div>
+                  )}
                 </div>
               )}
             </div>

@@ -7,7 +7,7 @@ import { summarizeCanvasGraph } from './graph-mutations.mjs';
 import { runClaudePrint } from './providers/claude-cli.mjs';
 import { runGeminiPrint } from './providers/gemini-cli.mjs';
 import { getProviderCatalog, pickConnectedProvider } from './providers/index.mjs';
-import { spawnCliProcess } from './providers/utils.mjs';
+import { findExecutableInPath, spawnCliProcess } from './providers/utils.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // Electron asar unpacks canvas-bridge-cli.mjs so external CLI child processes can execute it directly
@@ -22,6 +22,19 @@ function resolveBridgeCliPath() {
 
 const BRIDGE_CLI_PATH = resolveBridgeCliPath();
 
+function resolveBridgeCommand() {
+  const systemNode = findExecutableInPath(process.platform === 'win32' ? ['node.exe', 'node'] : ['node']);
+  if (systemNode) {
+    return `"${systemNode}" "${BRIDGE_CLI_PATH}"`;
+  }
+  if (process.versions?.electron) {
+    return process.platform === 'win32'
+      ? `set "ELECTRON_RUN_AS_NODE=1" && "${process.execPath}" "${BRIDGE_CLI_PATH}"`
+      : `ELECTRON_RUN_AS_NODE=1 "${process.execPath}" "${BRIDGE_CLI_PATH}"`;
+  }
+  return `"${process.execPath}" "${BRIDGE_CLI_PATH}"`;
+}
+
 export class AgentChatRunner {
   constructor({
     storage,
@@ -29,6 +42,7 @@ export class AgentChatRunner {
     token,
     broadcast,
     formatAssetUrl,
+    boardPath = '',
     configStore = null,
     getCatalog = null,
   }) {
@@ -37,33 +51,55 @@ export class AgentChatRunner {
     this.token = token;
     this.broadcast = broadcast;
     this.formatAssetUrl = formatAssetUrl;
+    this.boardPath = boardPath;
     this.configStore = configStore;
     this.getCatalog = getCatalog || (() => getProviderCatalog(this.configStore));
-    this.activeTurns = new Map(); // canvasId -> { controller, assistantMsgId }
+    this.activeTurn = null; // { controller, assistantMsgId }
+    this.disposed = false;
   }
 
-  getSession(canvasId) {
-    const session = this.storage.loadChatSession(canvasId);
+  abortAll() {
+    this.disposed = true;
+    if (this.activeTurn) {
+      this.activeTurn.controller.abort();
+      this.activeTurn = null;
+    }
+  }
+
+  getSession() {
+    const session = this.storage.loadChatSession();
     const messages = (session.messages || []).map((msg) => ({
       ...msg,
-      generatedImages: (msg.generatedImages || []).map((img) => ({
-        ...img,
-        url: img.assetId ? this.formatAssetUrl(img.assetId) : img.url,
-      })),
+      attachedNodes: Array.isArray(msg.attachedNodes)
+        ? msg.attachedNodes.map((n) => {
+            const refId = n?.file || n?.assetId;
+            return {
+              ...n,
+              ...(refId ? { assetId: refId, file: refId, url: this.formatAssetUrl(refId) } : {}),
+            };
+          })
+        : msg.attachedNodes,
+      generatedImages: (msg.generatedImages || []).map((img) => {
+        const refId = img?.file || img?.assetId;
+        return {
+          ...img,
+          ...(refId ? { assetId: refId, file: refId, url: this.formatAssetUrl(refId) } : {}),
+        };
+      }),
     }));
     return {
       ...session,
+      boardPath: this.boardPath,
       messages,
     };
   }
 
-  stopTurn(canvasId) {
-    const active = this.activeTurns.get(canvasId);
-    if (active) {
-      active.controller.abort();
-      this.activeTurns.delete(canvasId);
+  stopTurn() {
+    if (this.activeTurn) {
+      this.activeTurn.controller.abort();
+      this.activeTurn = null;
     }
-    const session = this.storage.loadChatSession(canvasId);
+    const session = this.storage.loadChatSession();
     let changed = false;
     const messages = session.messages.map((m) => {
       if (m.status === 'streaming') {
@@ -78,44 +114,43 @@ export class AgentChatRunner {
       return m;
     });
     if (changed) {
-      const saved = this.storage.saveChatSession(canvasId, { ...session, messages });
-      this.broadcast('chat:updated', this.getSession(saved.canvasId));
+      this.storage.saveChatSession({ ...session, messages });
+      this.broadcast('chat:updated', this.getSession());
     }
-    return this.getSession(canvasId);
+    return this.getSession();
   }
 
-  resetSession(canvasId) {
-    const active = this.activeTurns.get(canvasId);
-    if (active) {
-      active.controller.abort();
-      this.activeTurns.delete(canvasId);
+  resetSession() {
+    if (this.activeTurn) {
+      this.activeTurn.controller.abort();
+      this.activeTurn = null;
     }
-    const prev = this.storage.loadChatSession(canvasId);
-    const saved = this.storage.saveChatSession(canvasId, {
+    const prev = this.storage.loadChatSession();
+    this.storage.saveChatSession({
       ...prev,
       agyConversationId: null,
       cliSessionIds: {},
       messages: [],
     });
-    const hydrated = this.getSession(saved.canvasId);
+    const hydrated = this.getSession();
     this.broadcast('chat:updated', hydrated);
     return hydrated;
   }
 
-  recordAttachedImage(canvasId, { nodeId, assetId, url, versionId, filename }) {
-    const active = this.activeTurns.get(canvasId);
-    if (!active) return;
-    const session = this.storage.loadChatSession(canvasId);
+  recordAttachedImage({ nodeId, assetId, file, url, versionId, filename }) {
+    if (!this.activeTurn) return;
+    const refId = file || assetId;
+    const session = this.storage.loadChatSession();
     const messages = session.messages.map((m) => {
-      if (m.id !== active.assistantMsgId) return m;
+      if (m.id !== this.activeTurn.assistantMsgId) return m;
       const list = Array.isArray(m.generatedImages) ? [...m.generatedImages] : [];
-      if (!list.some((item) => item.assetId === assetId && item.nodeId === nodeId)) {
-        list.push({ nodeId, assetId, url, versionId, filename });
+      if (!list.some((item) => (item.file || item.assetId) === refId && item.nodeId === nodeId)) {
+        list.push({ nodeId, assetId: refId, file: refId, url, versionId, filename });
       }
       return { ...m, generatedImages: list };
     });
-    this.storage.saveChatSession(canvasId, { ...session, messages });
-    this.broadcast('chat:updated', this.getSession(canvasId));
+    this.storage.saveChatSession({ ...session, messages });
+    this.broadcast('chat:updated', this.getSession());
   }
 
   #buildFocusedContext(canvas, focusedNodeIds) {
@@ -125,24 +160,28 @@ export class AgentChatRunner {
       const node = (canvas.nodes || []).find((n) => n.id === nid);
       if (!node) continue;
       if (node.type === 'image') {
-        const asset = node.data?.assetId ? this.storage.getAsset(node.data.assetId) : null;
+        const refId = node.data?.file || node.data?.assetId || null;
+        const asset = refId ? this.storage.getAsset(refId) : null;
         attached.push({
           nodeId: node.id,
           type: 'image',
           title: node.data?.title || '参考图',
           role: node.data?.role || 'reference',
+          assetId: asset?.assetId || refId,
+          file: asset?.file || refId,
           filePath: asset?.filePath || null,
           url: asset ? this.formatAssetUrl(asset.assetId) : null,
         });
       } else if (node.type === 'generate') {
         const resolved = resolveGenerateInputs(canvas.nodes, canvas.edges, node.id, (aid) => {
           const rec = this.storage.getAsset(aid);
-          return rec ? { ...rec, url: this.formatAssetUrl(aid) } : null;
+          return rec ? { ...rec, url: this.formatAssetUrl(rec.file || aid) } : null;
         });
         const activeVer =
           (node.data?.versions || []).find((v) => v.id === node.data?.activeVersionId) ||
           (node.data?.versions || []).at(-1);
-        const activeAsset = activeVer?.assetId ? this.storage.getAsset(activeVer.assetId) : null;
+        const activeRef = activeVer?.file || activeVer?.assetId || null;
+        const activeAsset = activeRef ? this.storage.getAsset(activeRef) : null;
         attached.push({
           nodeId: node.id,
           type: 'generate',
@@ -155,6 +194,8 @@ export class AgentChatRunner {
             role: r.role,
             filePath: r.filePath,
           })),
+          assetId: activeAsset?.assetId || activeRef,
+          file: activeAsset?.file || activeRef,
           activeImageFilePath: activeAsset?.filePath || null,
           url: activeAsset ? this.formatAssetUrl(activeAsset.assetId) : null,
         });
@@ -178,19 +219,22 @@ export class AgentChatRunner {
   }
 
   #buildPrompt({ canvas, userText, attachedNodes, turnDir }) {
-    const graphSummary = summarizeCanvasGraph(canvas, this.storage, this.formatAssetUrl);
+    const graphSummary = summarizeCanvasGraph(canvas, this.storage, this.formatAssetUrl, this.boardPath);
+    const bridgeCmd = resolveBridgeCommand();
     const lines = [
-      '你是嵌入在 Meon Canvas（纯本地桌面端节点式无限画布）右侧面板里的 AI 视觉与创作协作者。请使用简洁清晰的中文回复用户。',
+      '你是嵌入在 Meon Canvas（纯本地桌面端文件夹画板）右侧面板里的 AI 视觉与创作协作者。请使用简洁清晰的中文回复用户。',
       '',
-      '你可以通过终端工具 `canvas-bridge-cli.mjs` 实时读写用户眼前的画布（环境变量 `NC_ORIGIN`、`NC_TOKEN`、`NC_CANVAS_ID` 已自动注入，直接运行即可）：',
-      `1. 查看最新画布节点与图片本地路径：node "${BRIDGE_CLI_PATH}" get-graph`,
-      `2. 增删改连线节点（支持 add_node, update_node, delete_node, connect, disconnect, auto_layout）：`,
-      `   echo '[{"op":"update_node","id":"...","data":{"text":"..."}}]' | node "${BRIDGE_CLI_PATH}" mutate`,
-      `3. 若你具备内置生图能力（image-generator / image_generation）并在生成或修改图片后，写回指定图片节点：`,
-      `   node "${BRIDGE_CLI_PATH}" attach-image --file "/abs/path/to/image.png" --node "<targetNodeId>" --prompt "<used prompt>" --summary "<1句说明>"`,
+      `当前画板文件夹：${this.storage.dataDir}（相对路径: ${this.boardPath || canvas.name}；uploads/ 存上传图，outputs/ 存产出图，canvas.json 存节点与提示词）`,
       '',
-      `当前画布 ID: ${canvas.id}（名称: ${canvas.name}），本轮临时工作目录: ${turnDir}`,
-      '当前画布节点概览：',
+      '你可以通过终端工具 `canvas-bridge-cli.mjs` 实时读写当前画板（环境变量 `MEON_ORIGIN`、`MEON_TOKEN`、`MEON_BOARD_PATH` 已自动注入，兼容旧名 `NC_*`，直接运行即可）：',
+      `1. 查看最新画板节点与图片本地路径：${bridgeCmd} get-graph`,
+      '2. 增删改连线节点（支持 add_node, update_node, delete_node, connect, disconnect, auto_layout；推荐先写 JSON 文件再用 --file 传参，兼容 Windows/macOS）：',
+      `   ${bridgeCmd} mutate --file "${path.join(turnDir, 'ops.json')}"`,
+      '3. 若你具备内置生图能力（image-generator / image_generation）并在生成或修改图片后，写回画板 `outputs/` 与指定节点：',
+      `   ${bridgeCmd} attach-image --file "/abs/path/to/image.png" --node "<targetNodeId>" --prompt "<used prompt>" --summary "<1句说明>"`,
+      '',
+      `本轮临时工作目录: ${turnDir}`,
+      '当前画板节点概览：',
       JSON.stringify(
         graphSummary.nodes.map((n) => ({
           id: n.id,
@@ -213,8 +257,8 @@ export class AgentChatRunner {
     lines.push(
       '',
       '工作准则：',
-      '- 如果用户让你基于某张图改图/重绘，先查看对应 `filePath` / `activeImageFilePath` 图片文件，若有生图能力则出图并调用 `canvas-bridge-cli.mjs attach-image` 写回画布。',
-      '- 如果用户让你新建或修改提示词、连线节点，务必调用 `canvas-bridge-cli.mjs mutate` 实时更新画布。',
+      '- 如果用户让你基于某张图改图/重绘，先查看对应 `filePath` / `activeImageFilePath` 图片文件，若有生图能力则出图并调用 `canvas-bridge-cli.mjs attach-image` 写回画板。',
+      '- 如果用户让你新建或修改提示词、连线节点，务必调用 `canvas-bridge-cli.mjs mutate` 实时更新画板。',
       '- 回复精炼直观，说明你实际修改了哪些节点或生成了什么图。',
       '',
       `用户请求：\n${userText}`
@@ -223,29 +267,32 @@ export class AgentChatRunner {
     return lines.join('\n');
   }
 
-  async sendMessage({ canvasId, text, provider, model, focusedNodeIds = [] }) {
+  async sendMessage({ text, provider, model, focusedNodeIds = [] }) {
     const cleanText = String(text || '').trim();
     if (!cleanText) throw new Error('请输入对话内容');
 
-    const canvas = this.storage.loadCanvas(canvasId);
-    if (!canvas) throw new Error(`找不到画布: ${canvasId}`);
+    const canvas = this.storage.loadCanvas();
+    if (!canvas) throw new Error('找不到当前画板');
 
-    if (this.activeTurns.has(canvasId)) {
-      this.stopTurn(canvasId);
+    if (this.activeTurn) {
+      this.stopTurn();
     }
 
     const catalog = this.getCatalog();
-    const session = this.storage.loadChatSession(canvasId);
+    const session = this.storage.loadChatSession();
     const chosen = pickConnectedProvider(catalog, 'chat', provider || session.engine || null);
     if (!chosen) {
       throw new Error('尚未接入可用的本地对话 CLI，请前往设置一键接入');
     }
 
-    const modelValid =
-      model && (chosen.models || []).some((m) => m.id === model);
+    const modelValid = model && (chosen.models || []).some((m) => m.id === model);
+    const sessionModelValid =
+      chosen.id === session.engine &&
+      session.model &&
+      (chosen.models || []).some((m) => m.id === session.model);
     const selectedModel = modelValid
       ? model
-      : chosen.id === session.engine && session.model
+      : sessionModelValid
         ? session.model
         : chosen.models?.[0]?.id || '';
     const attachedNodes = this.#buildFocusedContext(canvas, focusedNodeIds);
@@ -259,6 +306,8 @@ export class AgentChatRunner {
         nodeId: n.nodeId,
         type: n.type,
         title: n.title,
+        assetId: n.assetId || null,
+        file: n.file || null,
         url: n.url || null,
       })),
       createdAt: new Date().toISOString(),
@@ -274,16 +323,16 @@ export class AgentChatRunner {
       createdAt: new Date().toISOString(),
     };
 
-    const updatedSession = this.storage.saveChatSession(canvasId, {
+    const updatedSession = this.storage.saveChatSession({
       ...session,
       engine: chosen.id,
       model: selectedModel,
       messages: [...session.messages, userMsg, assistantMsg],
     });
-    this.broadcast('chat:updated', this.getSession(canvasId));
+    this.broadcast('chat:updated', this.getSession());
 
     const controller = new AbortController();
-    this.activeTurns.set(canvasId, { controller, assistantMsgId: assistantMsg.id });
+    this.activeTurn = { controller, assistantMsgId: assistantMsg.id };
 
     void this.#runTurn({
       provider: chosen,
@@ -300,7 +349,7 @@ export class AgentChatRunner {
     });
 
     return {
-      session: this.getSession(canvasId),
+      session: this.getSession(),
       userMessageId: userMsg.id,
       assistantMessageId: assistantMsg.id,
     };
@@ -320,21 +369,34 @@ export class AgentChatRunner {
     fs.mkdirSync(turnDir, { recursive: true });
     const prompt = this.#buildPrompt({ canvas, userText, attachedNodes, turnDir });
     const bridgeEnv = {
+      MEON_ORIGIN: this.httpOrigin,
+      MEON_TOKEN: this.token,
+      MEON_BOARD_PATH: this.boardPath,
+      MEON_CANVAS_ID: this.boardPath || 'board',
       NC_ORIGIN: this.httpOrigin,
       NC_TOKEN: this.token,
-      NC_CANVAS_ID: canvas.id,
+      NC_CANVAS_ID: this.boardPath || 'board',
     };
+
+    const isStale = () =>
+      this.disposed || controller.signal.aborted || this.activeTurn?.controller !== controller;
 
     let lastDeltaEmit = 0;
     const emitDelta = (text, force = false) => {
+      if (isStale()) return;
       const now = Date.now();
       if (!force && now - lastDeltaEmit < 80) return;
       lastDeltaEmit = now;
       this.broadcast('chat:delta', {
-        canvasId: canvas.id,
+        boardPath: this.boardPath,
         messageId: assistantMsgId,
         text,
       });
+    };
+
+    const safeStatus = (note) => {
+      if (isStale()) return;
+      this.#patchAssistant(assistantMsgId, { statusNote: note });
     };
 
     try {
@@ -349,7 +411,7 @@ export class AgentChatRunner {
           bridgeEnv,
           signal: controller.signal,
           onDelta: (t, force) => emitDelta(t, force),
-          onStatus: (note) => this.#patchAssistant(canvas.id, assistantMsgId, { statusNote: note }),
+          onStatus: safeStatus,
         });
       } else if (provider.id === 'codex-cli') {
         res = await this.#runCodexTurn({
@@ -360,7 +422,7 @@ export class AgentChatRunner {
           bridgeEnv,
           signal: controller.signal,
           onDelta: (t, force) => emitDelta(t, force),
-          onStatus: (note) => this.#patchAssistant(canvas.id, assistantMsgId, { statusNote: note }),
+          onStatus: safeStatus,
         });
       } else if (provider.id === 'claude-cli') {
         res = await runClaudePrint({
@@ -373,28 +435,31 @@ export class AgentChatRunner {
           env: bridgeEnv,
           signal: controller.signal,
           onDelta: (t) => emitDelta(t, false),
-          onStatus: (note) => this.#patchAssistant(canvas.id, assistantMsgId, { statusNote: note }),
+          onStatus: safeStatus,
         });
       } else if (provider.id === 'gemini-cli') {
         res = await runGeminiPrint({
           bin: provider.binaryPath,
           prompt,
           cwd: turnDir,
+          assetsDir: this.storage.assetsDir,
           model,
           env: bridgeEnv,
           signal: controller.signal,
           onDelta: (t) => emitDelta(t, false),
-          onStatus: (note) => this.#patchAssistant(canvas.id, assistantMsgId, { statusNote: note }),
+          onStatus: safeStatus,
         });
       } else {
         throw new Error(`不支持的对话 CLI: ${provider.id}`);
       }
 
+      if (isStale()) return;
       emitDelta(res.text || '', true);
-      if (controller.signal.aborted) return;
 
-      this.activeTurns.delete(canvas.id);
-      const session = this.storage.loadChatSession(canvas.id);
+      if (this.activeTurn?.controller === controller) {
+        this.activeTurn = null;
+      }
+      const session = this.storage.loadChatSession();
       const finalText =
         res.text ||
         (res.code === 0
@@ -416,7 +481,7 @@ export class AgentChatRunner {
         nextCliSessionIds[provider.id] = res.sessionId;
       }
 
-      this.storage.saveChatSession(canvas.id, {
+      this.storage.saveChatSession({
         ...session,
         engine: provider.id,
         model,
@@ -427,12 +492,14 @@ export class AgentChatRunner {
         cliSessionIds: nextCliSessionIds,
         messages,
       });
-      this.broadcast('chat:updated', this.getSession(canvas.id));
+      this.broadcast('chat:updated', this.getSession());
     } catch (err) {
-      this.activeTurns.delete(canvas.id);
-      if (controller.signal.aborted) return;
+      if (this.activeTurn?.controller === controller) {
+        this.activeTurn = null;
+      }
+      if (isStale()) return;
       const msg = err instanceof Error ? err.message : String(err);
-      this.#patchAssistant(canvas.id, assistantMsgId, {
+      this.#patchAssistant(assistantMsgId, {
         status: 'error',
         statusNote: undefined,
         text: `执行出错：${msg}`,
@@ -472,7 +539,7 @@ export class AgentChatRunner {
             if (evt.conversation_id && !capturedConvId) capturedConvId = evt.conversation_id;
             if (evt.event === 'init' && evt.conversation_id) {
               capturedConvId = evt.conversation_id;
-              onStatus('正在思考并读取画布...');
+              onStatus('正在思考并读取画板...');
             } else if (evt.event === 'step_update' && evt.step_update) {
               const su = evt.step_update;
               if (su.conversation_id && !capturedConvId) capturedConvId = su.conversation_id;
@@ -525,11 +592,14 @@ export class AgentChatRunner {
       '-o',
       lastMsgPath,
     ];
+    if (this.storage.assetsDir && fs.existsSync(this.storage.assetsDir)) {
+      args.push('--add-dir', this.storage.assetsDir);
+    }
     if (model) args.push('-m', model);
     args.push('--', prompt);
 
     let streamedText = '';
-    onStatus('Codex 正在思考并读取画布...');
+    onStatus('Codex 正在思考并读取画板...');
 
     const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
       cwd: turnDir,
@@ -563,12 +633,12 @@ export class AgentChatRunner {
     };
   }
 
-  #patchAssistant(canvasId, assistantMsgId, patch) {
-    const session = this.storage.loadChatSession(canvasId);
+  #patchAssistant(assistantMsgId, patch) {
+    const session = this.storage.loadChatSession();
     const messages = session.messages.map((m) =>
       m.id === assistantMsgId ? { ...m, ...patch } : m
     );
-    this.storage.saveChatSession(canvasId, { ...session, messages });
-    this.broadcast('chat:updated', this.getSession(canvasId));
+    this.storage.saveChatSession({ ...session, messages });
+    this.broadcast('chat:updated', this.getSession());
   }
 }

@@ -24,7 +24,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: meon-canvas-windows
-          path: release/*.exe
+          path: |
+            release/*.exe
+            release/*.zip
 
   build-macos:
     runs-on: macos-latest

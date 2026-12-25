@@ -11,6 +11,11 @@ export interface MeonDesktopBridge {
   onFullscreenChanged: (callback: (isFullscreen: boolean) => void) => () => void;
   getDevRuntimeInfo: () => Promise<DevRuntimeInfo>;
   setDevSourceDir: (dirPath: string | null) => Promise<DevRuntimeInfo>;
+  syncWorkspaceDir: (dirPath: string) => Promise<DevRuntimeInfo>;
+  saveImage: (
+    url: string,
+    suggestedName?: string
+  ) => Promise<{ saved: boolean; canceled?: boolean; filePath?: string; error?: string }>;
   reloadWindow: () => Promise<DevRuntimeInfo>;
   onLiveReload: (callback: (info: { source: string; path: string }) => void) => () => void;
   onServerChanged: (callback: (info: { file: string }) => void) => () => void;
@@ -89,6 +94,30 @@ class DesktopClient {
     };
   }
 
+  private formatFetchError(err: unknown): Error {
+    const raw = err instanceof Error ? err.message : String(err);
+    const isNetwork =
+      err instanceof TypeError ||
+      /failed to fetch|networkerror|load failed|fetch failed|econnrefused/i.test(raw);
+    if (isNetwork) {
+      if (!this.isElectron) {
+        return new Error(
+          '当前为网页预览模式，无法拉起后台进程，请打开 Meon Canvas 桌面端或先运行 npm run server'
+        );
+      }
+      return new Error('无法连接到本地服务，请尝试重启服务');
+    }
+    return err instanceof Error ? err : new Error(raw);
+  }
+
+  private async safeFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    try {
+      return await fetch(input, init);
+    } catch (err) {
+      throw this.formatFetchError(err);
+    }
+  }
+
   async startService(): Promise<ServiceStatus> {
     if (window.meonDesktop) {
       const status = await window.meonDesktop.startService();
@@ -100,9 +129,11 @@ class DesktopClient {
 
     const boot = window.__MEON_CANVAS_BOOT__;
     if (!boot) {
-      throw new Error('未检测到桌面外壳或本地服务启动参数');
+      throw new Error(
+        '当前为网页预览模式，无法拉起后台进程，请打开 Meon Canvas 桌面端或先运行 npm run server'
+      );
     }
-    const res = await fetch(`${boot.httpOrigin}/api/health`);
+    const res = await this.safeFetch(`${boot.httpOrigin}/api/health`);
     if (!res.ok) throw new Error('本地服务健康检查失败');
     this.webRunning = true;
     this.setConnection(boot.httpOrigin, boot.token);
@@ -178,6 +209,43 @@ class DesktopClient {
     return window.meonDesktop.setDevSourceDir(dirPath);
   }
 
+  async syncWorkspaceDir(dirPath: string): Promise<DevRuntimeInfo | null> {
+    if (!window.meonDesktop?.syncWorkspaceDir) return null;
+    return window.meonDesktop.syncWorkspaceDir(dirPath);
+  }
+
+  async saveImage(
+    url: string,
+    suggestedName?: string
+  ): Promise<{ saved: boolean; canceled?: boolean; filePath?: string; error?: string }> {
+    const safeName = (suggestedName || 'meon-canvas.png').trim() || 'meon-canvas.png';
+    if (window.meonDesktop?.saveImage) {
+      return window.meonDesktop.saveImage(url, safeName);
+    }
+    try {
+      const downloadUrl = new URL(url, window.location.href);
+      downloadUrl.searchParams.set('download', '1');
+      downloadUrl.searchParams.set('name', safeName);
+      const res = await this.safeFetch(downloadUrl.toString());
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({ error: res.statusText }));
+        return { saved: false, error: data?.error || res.statusText || '下载图片失败' };
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = objUrl;
+      link.download = safeName;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1500);
+      return { saved: true };
+    } catch (err) {
+      return { saved: false, error: this.formatFetchError(err).message };
+    }
+  }
+
   async reloadWindow(): Promise<void> {
     if (window.meonDesktop) {
       await window.meonDesktop.reloadWindow();
@@ -214,7 +282,7 @@ class DesktopClient {
       throw new Error('本地服务尚未启动');
     }
     const url = `${this.origin}${pathname}`;
-    const res = await fetch(url, {
+    const res = await this.safeFetch(url, {
       method,
       headers: {
         'Content-Type': 'application/json',
@@ -229,16 +297,20 @@ class DesktopClient {
     return data as T;
   }
 
-  async uploadImage(file: File, projectId: string): Promise<{
+  async uploadImage(file: File, boardPath: string): Promise<{
     assetId: string;
+    file: string;
     url: string;
     filename: string;
+    filePath?: string;
+    mimeType?: string;
+    size?: number;
   }> {
     if (!this.origin || !this.token) {
       throw new Error('本地服务尚未启动');
     }
-    const url = `${this.origin}/api/assets/upload?token=${encodeURIComponent(this.token)}&projectId=${encodeURIComponent(projectId)}`;
-    const res = await fetch(url, {
+    const url = `${this.origin}/api/board/upload?board=${encodeURIComponent(boardPath)}&token=${encodeURIComponent(this.token)}`;
+    const res = await this.safeFetch(url, {
       method: 'POST',
       headers: {
         'Content-Type': file.type || 'image/png',
@@ -250,7 +322,15 @@ class DesktopClient {
     if (!res.ok) {
       throw new Error(data?.error || res.statusText || '上传失败');
     }
-    return data as { assetId: string; url: string; filename: string };
+    return data as {
+      assetId: string;
+      file: string;
+      url: string;
+      filename: string;
+      filePath?: string;
+      mimeType?: string;
+      size?: number;
+    };
   }
 }
 

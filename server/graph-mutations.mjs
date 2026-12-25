@@ -2,30 +2,46 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { autoLayoutNodes, resolveGenerateInputs, validateEdge } from './dag.mjs';
 
+function getRefId(obj) {
+  return obj?.file || obj?.assetId || null;
+}
+
 export function hydrateCanvasUrls(canvas, formatAssetUrl) {
   if (!canvas || typeof formatAssetUrl !== 'function') return canvas;
-  const nodes = (canvas.nodes || []).map((node) => {
-    if (node.type === 'image' && node.data?.assetId) {
-      return {
-        ...node,
-        data: {
-          ...node.data,
-          url: formatAssetUrl(node.data.assetId),
-        },
-      };
+  const nodes = (Array.isArray(canvas.nodes) ? canvas.nodes : []).map((node) => {
+    if (node.type === 'image') {
+      const refId = getRefId(node.data);
+      if (refId) {
+        return {
+          ...node,
+          data: {
+            ...node.data,
+            assetId: refId,
+            file: refId,
+            url: formatAssetUrl(refId),
+          },
+        };
+      }
+      return node;
     }
     if (node.type === 'generate') {
       const versions = Array.isArray(node.data?.versions)
-        ? node.data.versions.map((v) => ({
-            ...v,
-            url: v.assetId ? formatAssetUrl(v.assetId) : v.url,
-          }))
+        ? node.data.versions.map((v) => {
+            const refId = getRefId(v);
+            return {
+              ...v,
+              ...(refId ? { assetId: refId, file: refId, url: formatAssetUrl(refId) } : {}),
+            };
+          })
         : [];
       const inlineRefs = Array.isArray(node.data?.inlineRefs)
-        ? node.data.inlineRefs.map((ref) => ({
-            ...ref,
-            url: ref.assetId ? formatAssetUrl(ref.assetId) : ref.url,
-          }))
+        ? node.data.inlineRefs.map((ref) => {
+            const refId = getRefId(ref);
+            return {
+              ...ref,
+              ...(refId ? { assetId: refId, file: refId, url: formatAssetUrl(refId) } : {}),
+            };
+          })
         : [];
       return {
         ...node,
@@ -44,7 +60,7 @@ export function hydrateCanvasUrls(canvas, formatAssetUrl) {
   };
 }
 
-export function summarizeCanvasGraph(canvas, storage, formatAssetUrl) {
+export function summarizeCanvasGraph(canvas, storage, formatAssetUrl, boardPath = '') {
   const hydrated = hydrateCanvasUrls(canvas, formatAssetUrl);
   const nodesSummary = (hydrated.nodes || []).map((node) => {
     const base = {
@@ -64,11 +80,13 @@ export function summarizeCanvasGraph(canvas, storage, formatAssetUrl) {
       };
     }
     if (node.type === 'image') {
-      const asset = node.data?.assetId ? storage.getAsset(node.data.assetId) : null;
+      const refId = getRefId(node.data);
+      const asset = refId ? storage.getAsset(refId) : null;
       return {
         ...base,
         role: node.data?.role || 'reference',
-        assetId: node.data?.assetId || null,
+        assetId: refId,
+        file: refId,
         filePath: asset?.filePath || null,
         url: node.data?.url || null,
       };
@@ -81,7 +99,8 @@ export function summarizeCanvasGraph(canvas, storage, formatAssetUrl) {
       const activeVer =
         (node.data?.versions || []).find((v) => v.id === node.data?.activeVersionId) ||
         (node.data?.versions || []).at(-1);
-      const activeAsset = activeVer?.assetId ? storage.getAsset(activeVer.assetId) : null;
+      const activeRef = getRefId(activeVer);
+      const activeAsset = activeRef ? storage.getAsset(activeRef) : null;
       return {
         ...base,
         provider: node.data?.provider || '',
@@ -97,6 +116,7 @@ export function summarizeCanvasGraph(canvas, storage, formatAssetUrl) {
           filePath: r.filePath,
         })),
         activeVersionId: activeVer?.id || null,
+        activeImageFile: activeRef,
         activeImageFilePath: activeAsset?.filePath || null,
         analysis: node.data?.analysis?.dimensions?.length
           ? {
@@ -118,12 +138,14 @@ export function summarizeCanvasGraph(canvas, storage, formatAssetUrl) {
   });
 
   const pendingJobs = storage
-    .listJobs(hydrated.id)
+    .listJobs()
     .filter((j) => j.status === 'awaiting_agent' || j.status === 'running' || j.status === 'queued');
 
   return {
-    canvasId: hydrated.id,
+    boardPath,
+    canvasId: boardPath || 'board',
     canvasName: hydrated.name,
+    boardDir: storage.dataDir,
     nodes: nodesSummary,
     edges: hydrated.edges || [],
     pendingJobs,
@@ -140,11 +162,15 @@ export function applyCanvasMutations(canvas, operations, storage, formatAssetUrl
       const nodeId = item.id || `${item.type || 'prompt'}-${crypto.randomUUID().slice(0, 8)}`;
       const nodeType = item.type || 'prompt';
       let nextData = { ...(item.data || {}) };
-      if (nodeType === 'image' && nextData.filePath && !nextData.assetId) {
-        const imported = storage.importAssetFromFile(nextData.filePath, { source: 'agent' });
+      if (nodeType === 'image' && nextData.filePath && !nextData.assetId && !nextData.file) {
+        const imported = storage.importAssetFromFile(nextData.filePath, {
+          source: 'agent',
+          bucket: 'uploads',
+        });
         nextData = {
           ...nextData,
           assetId: imported.assetId,
+          file: imported.file,
           url: formatAssetUrl(imported.assetId),
           filename: imported.filename,
         };
@@ -187,10 +213,14 @@ export function applyCanvasMutations(canvas, operations, storage, formatAssetUrl
       if (idx < 0) throw new Error(`update_node: node not found: ${item.id}`);
       let patchData = { ...(item.data || {}) };
       if (nodes[idx].type === 'image' && patchData.filePath) {
-        const imported = storage.importAssetFromFile(patchData.filePath, { source: 'agent' });
+        const imported = storage.importAssetFromFile(patchData.filePath, {
+          source: 'agent',
+          bucket: 'uploads',
+        });
         patchData = {
           ...patchData,
           assetId: imported.assetId,
+          file: imported.file,
           url: formatAssetUrl(imported.assetId),
           filename: imported.filename,
         };
@@ -255,7 +285,7 @@ export function attachImageToNode(
     summary = '',
     modelLabel = 'Meon Agent',
     promptSnapshot = '',
-    provider = '',
+    provider = 'agent',
     title = 'Agent 生成图',
   },
   storage,
@@ -263,15 +293,18 @@ export function attachImageToNode(
 ) {
   const imported = storage.importAssetFromFile(imagePath, {
     filename: path.basename(imagePath),
-    source: provider,
+    source: provider || 'agent',
+    bucket: 'outputs',
+    label: title || 'agent-output',
   });
   const url = formatAssetUrl(imported.assetId);
   const version = {
     id: `ver-${crypto.randomUUID().slice(0, 8)}`,
     assetId: imported.assetId,
+    file: imported.file,
     url,
     createdAt: new Date().toISOString(),
-    provider,
+    provider: provider || 'agent',
     model: modelLabel,
     promptSnapshot,
     summary,
@@ -301,6 +334,7 @@ export function attachImageToNode(
       data: {
         ...existing.data,
         assetId: imported.assetId,
+        file: imported.file,
         url,
         filename: imported.filename,
       },
@@ -314,7 +348,7 @@ export function attachImageToNode(
       position: { x: maxX + 360, y: 120 },
       data: {
         title,
-        provider,
+        provider: provider || '',
         model: modelLabel,
         aspectRatio: 'auto',
         extraPrompt: promptSnapshot,

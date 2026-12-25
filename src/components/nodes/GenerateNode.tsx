@@ -256,15 +256,18 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       }
     };
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setDockPanel(null);
-      }
+      if (e.key !== 'Escape') return;
+      const st = useCanvasStore.getState();
+      if (st.settingsOpen || st.lightbox || st.searchOpen || st.shortcutsOpen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setDockPanel(null);
     };
     window.addEventListener('mousedown', onPointerOutside);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('mousedown', onPointerOutside);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [selected, dockPanel]);
 
@@ -281,15 +284,18 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       }
     };
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setVersionsExpanded(false);
-      }
+      if (e.key !== 'Escape') return;
+      const st = useCanvasStore.getState();
+      if (st.settingsOpen || st.lightbox || st.searchOpen || st.shortcutsOpen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setVersionsExpanded(false);
     };
     window.addEventListener('mousedown', onPointerOutside);
-    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
     return () => {
       window.removeEventListener('mousedown', onPointerOutside);
-      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keydown', onKeyDown, true);
     };
   }, [versionsExpanded, versions.length]);
 
@@ -422,7 +428,10 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
           onChange={(e) => updateNodeData(id, { title: e.target.value })}
         />
         {refItems.length > 0 && (
-          <span className="nc-pill" style={{ height: 19, padding: '0 6px', fontSize: 10 }}>
+          <span
+            className="nc-pill"
+            style={{ height: 19, padding: '0 6px', fontSize: 11, fontVariantNumeric: 'tabular-nums' }}
+          >
             {refItems.length} 图参考
           </span>
         )}
@@ -858,6 +867,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     dockPanel?.type === 'cli' || dockPanel?.type === 'model' ? 'is-open' : ''
                   } ${data.model || currentProvider ? 'is-chosen' : ''}`}
                   data-tip={`${cliShortName(currentProviderId)} · ${activeModelLabel}`}
+                  aria-label="选择生图 CLI 和模型"
                   onClick={() =>
                     setDockPanel((prev) =>
                       prev?.type === 'cli' || prev?.type === 'model' ? null : { type: 'cli' }
@@ -883,6 +893,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                         isOpen ? 'is-open' : ''
                       }`}
                       data-tip={isChosen ? `${cat.label} (已选用)` : cat.label}
+                      aria-label={cat.label}
                       onClick={() =>
                         setDockPanel((prev) =>
                           prev?.type === 'preset' && prev.catId === cat.id
@@ -903,6 +914,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     dockPanel?.type === 'ratio' ? 'is-open' : ''
                   }`}
                   data-tip={activeRatio === 'auto' ? '画面比例' : `比例: ${activeRatio}`}
+                  aria-label="画面比例"
                   onClick={() =>
                     setDockPanel((prev) => (prev?.type === 'ratio' ? null : { type: 'ratio' }))
                   }
@@ -918,6 +930,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     dockPanel?.type === 'count' ? 'is-open' : ''
                   }`}
                   data-tip={`生成数量: ${activeCount} 张`}
+                  aria-label={`生成数量 ${activeCount} 张`}
                   onClick={() =>
                     setDockPanel((prev) => (prev?.type === 'count' ? null : { type: 'count' }))
                   }
@@ -932,6 +945,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   className="nc-dock-icon-btn nc-tip"
                   data-action="dock-upload"
                   data-tip="上传图片"
+                  aria-label="上传参考图片"
                   onClick={() => refFileInputRef.current?.click()}
                 >
                   <ImagePlus size={13} />
@@ -965,6 +979,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                       type="button"
                       className="nc-tool-btn"
                       style={{ width: 22, height: 22 }}
+                      aria-label="关闭面板"
                       onClick={() => setDockPanel(null)}
                     >
                       <X size={12} />

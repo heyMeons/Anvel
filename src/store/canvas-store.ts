@@ -17,18 +17,19 @@ import { snapCoord, snapPosition } from '../lib/grid';
 import { describeJobError } from '../lib/job-error';
 import type {
   AppConfig,
-  BootstrapPayload,
+  BoardBootstrapPayload,
+  BoardSummary,
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
-  CanvasSummary,
   ChatSession,
   DesktopView,
   DevRuntimeInfo,
+  FolderSummary,
+  FsBreadcrumb,
+  FsListPayload,
   GenerationJob,
   LightboxState,
-  ProjectSummary,
-  ProjectsPayload,
   ProviderCapabilities,
   ProviderId,
   ProviderInfo,
@@ -37,6 +38,18 @@ import type {
 } from '../types';
 
 const CLIENT_ID = `client-${Math.random().toString(36).slice(2, 10)}`;
+
+type ActionResult = { ok: boolean; error?: string };
+
+let centerFlowPosGetter: (() => { x: number; y: number }) | null = null;
+
+export function setCenterFlowPosGetter(fn: (() => { x: number; y: number }) | null) {
+  centerFlowPosGetter = fn;
+}
+
+export function getCenterFlowPos(): { x: number; y: number } {
+  return snapPosition(centerFlowPosGetter ? centerFlowPosGetter() : { x: 240, y: 180 });
+}
 
 interface ToastMessage {
   id: string;
@@ -88,11 +101,17 @@ interface CanvasStoreState {
   devRuntime: DevRuntimeInfo | null;
   serverChangedHint: string | null;
 
-  // Workspace & projects
+  // Workspace & nested folder / board navigation
   workspaceDir: string;
-  projects: ProjectSummary[];
-  activeProject: ProjectSummary | null;
+  currentDirPath: string;
+  breadcrumbs: FsBreadcrumb[];
+  folders: FolderSummary[];
+  boards: BoardSummary[];
+  looseImagesCount: number;
+  activeBoard: BoardSummary | null;
+  siblingBoards: BoardSummary[];
   projectsLoading: boolean;
+  syncingBoardFiles: boolean;
   config: AppConfig | null;
 
   // Canvas session state
@@ -101,11 +120,11 @@ interface CanvasStoreState {
   savingState: 'idle' | 'saving' | 'saved' | 'error';
   httpOrigin: string;
   token: string;
-  canvases: CanvasSummary[];
   activeCanvasId: string | null;
   canvasName: string;
   nodes: CanvasNode[];
   edges: CanvasEdge[];
+  dismissedFiles: string[];
   viewport: Viewport;
   jobs: Record<string, GenerationJob>;
   providers: ProviderInfo[];
@@ -142,13 +161,17 @@ interface CanvasStoreState {
   setDevSourceDir: (dirPath: string | null) => Promise<void>;
   reloadWindow: () => Promise<void>;
 
-  // Workspace & project actions
-  loadProjects: () => Promise<void>;
-  createProject: (name: string) => Promise<void>;
-  openProject: (projectId: string, canvasId?: string | null) => Promise<void>;
-  renameProject: (projectId: string, name: string) => Promise<void>;
-  deleteProject: (projectId: string) => Promise<void>;
-  backToProjects: () => Promise<void>;
+  // Nested folder & board actions
+  listDir: (dirPath?: string) => Promise<void>;
+  createFolder: (name: string, parentPath?: string, baseDir?: string) => Promise<ActionResult>;
+  createBoard: (name: string, parentPath?: string, baseDir?: string) => Promise<ActionResult>;
+  importRoot: (dirPath?: string) => Promise<ActionResult & { alreadyExisted?: boolean }>;
+  convertFolderToBoard: (dirPath?: string) => Promise<ActionResult>;
+  openBoard: (boardPath: string) => Promise<void>;
+  syncBoardFiles: () => Promise<void>;
+  renameEntry: (entryPath: string, name: string) => Promise<ActionResult>;
+  deleteEntry: (entryPath: string, deleteFromDisk?: boolean) => Promise<ActionResult>;
+  backToFolder: () => Promise<void>;
   changeWorkspaceDir: (dirPath?: string) => Promise<void>;
   openInFileManager: (targetPath: string) => Promise<void>;
 
@@ -160,8 +183,8 @@ interface CanvasStoreState {
   testProvider: (providerId: ProviderId, customPath?: string | null) => Promise<ProviderTestResult | null>;
 
   // Canvas actions
-  applyProjectsPayload: (payload: ProjectsPayload) => void;
-  applyBootstrap: (payload: BootstrapPayload) => void;
+  applyFsListPayload: (payload: FsListPayload) => void;
+  applyBoardBootstrap: (payload: BoardBootstrapPayload) => void;
   handleSseCanvasUpdated: (canvas: CanvasDocument, source?: string) => void;
   handleSseJobUpdated: (job: GenerationJob) => void;
   handleSseChatUpdated: (session: ChatSession) => void;
@@ -178,7 +201,8 @@ interface CanvasStoreState {
   addNode: (
     type: CanvasNode['type'],
     position: { x: number; y: number },
-    initialData?: Record<string, unknown>
+    initialData?: Record<string, unknown>,
+    options?: { select?: boolean }
   ) => CanvasNode;
   updateNodeData: (nodeId: string, patch: Record<string, unknown>) => void;
   deleteSelected: () => void;
@@ -195,10 +219,8 @@ interface CanvasStoreState {
   undo: () => void;
   redo: () => void;
 
-  switchCanvas: (canvasId: string) => Promise<void>;
-  createCanvas: (name: string) => Promise<void>;
-  renameCanvas: (name: string) => Promise<void>;
-  deleteCurrentCanvas: () => Promise<void>;
+  renameCurrentBoard: (name: string) => Promise<ActionResult>;
+  deleteCurrentBoard: (deleteFromDisk?: boolean) => Promise<ActionResult>;
 
   uploadImageFile: (
     file: File,
@@ -207,6 +229,7 @@ interface CanvasStoreState {
       position?: { x: number; y: number };
       mode?: 'main' | 'inlineRef';
       connectToNodeId?: string;
+      select?: boolean;
     }
   ) => Promise<void>;
   runNodes: (nodeIds?: string[]) => Promise<void>;
@@ -317,20 +340,136 @@ function connectSse(
   eventSource = es;
 }
 
-async function flushSaveNow(state: CanvasStoreState) {
+function clearPendingSave() {
   if (saveTimer) {
     clearTimeout(saveTimer);
     saveTimer = null;
   }
-  if (!state.activeCanvasId || !state.activeProject) return;
-  await desktopClient.request('POST', '/api/canvas/save', {
-    projectId: state.activeProject.id,
-    canvasId: state.activeCanvasId,
+}
+
+function parentPathOf(relPath: string): string {
+  const clean = String(relPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  const idx = clean.lastIndexOf('/');
+  return idx === -1 ? '' : clean.slice(0, idx);
+}
+
+function collectNodeFiles(nodes: CanvasNode[]): Set<string> {
+  const set = new Set<string>();
+  for (const n of nodes) {
+    if (n.type === 'generate') {
+      for (const v of n.data.versions || []) {
+        const key = String(v.file || v.assetId || '').trim();
+        if (key) set.add(key);
+      }
+      for (const r of n.data.inlineRefs || []) {
+        const key = String(r.file || r.assetId || '').trim();
+        if (key) set.add(key);
+      }
+    } else if (n.type === 'image') {
+      const key = String(n.data.assetId || '').trim();
+      if (key) set.add(key);
+    }
+  }
+  return set;
+}
+
+function mergeDismissedAfterDelete(
+  currentDismissed: string[],
+  removedNodes: CanvasNode[],
+  remainingNodes: CanvasNode[]
+): string[] {
+  const remainingRefs = collectNodeFiles(remainingNodes);
+  const removedRefs = collectNodeFiles(removedNodes);
+  const next = new Set(currentDismissed);
+  for (const file of removedRefs) {
+    if (!remainingRefs.has(file)) next.add(file);
+  }
+  return Array.from(next);
+}
+
+function pruneRestoredDismissed(currentDismissed: string[], nodes: CanvasNode[]): string[] {
+  const activeRefs = collectNodeFiles(nodes);
+  return currentDismissed.filter((f) => !activeRefs.has(f));
+}
+
+async function flushSaveNow(state: CanvasStoreState) {
+  clearPendingSave();
+  if (!state.activeBoard || !state.httpOrigin || !state.token) return;
+  await desktopClient.request('POST', '/api/board/save', {
+    path: state.activeBoard.path,
     nodes: state.nodes,
     edges: state.edges,
     viewport: state.viewport,
+    dismissedFiles: state.dismissedFiles,
     clientId: CLIENT_ID,
   });
+}
+
+function flushSaveKeepalive(state: CanvasStoreState) {
+  if (!saveTimer) return;
+  clearPendingSave();
+  if (!state.activeBoard || !state.httpOrigin || !state.token) return;
+  try {
+    void fetch(`${state.httpOrigin}/api/board/save`, {
+      method: 'POST',
+      keepalive: true,
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Canvas-Token': state.token,
+      },
+      body: JSON.stringify({
+        path: state.activeBoard.path,
+        nodes: state.nodes,
+        edges: state.edges,
+        viewport: state.viewport,
+        dismissedFiles: state.dismissedFiles,
+        clientId: CLIENT_ID,
+      }),
+    });
+  } catch {
+    // ignore unload save failure
+  }
+}
+
+const TRANSIENT_UI_RESET = {
+  chatOpen: false,
+  chatSession: null as ChatSession | null,
+  chatFocusedNodeIds: [] as string[],
+  lightbox: null as LightboxState | null,
+  shortcutsOpen: false,
+  searchOpen: false,
+  past: [] as GraphSnapshot[],
+  future: [] as GraphSnapshot[],
+  jobs: {} as Record<string, GenerationJob>,
+};
+
+function backfillEmptyGenerateNodes(
+  nodes: CanvasNode[],
+  providers: ProviderInfo[],
+  config: AppConfig | null
+): { nodes: CanvasNode[]; changed: boolean } {
+  const picked = resolveDefaultProvider(providers, 'imageGen', config?.defaultProvider);
+  if (!picked.provider) return { nodes, changed: false };
+  const pickedModel =
+    picked.provider === config?.defaultProvider && config?.defaultModel
+      ? config.defaultModel
+      : picked.model;
+  let changed = false;
+  const nextNodes = nodes.map((n) => {
+    if (n.type === 'generate' && !n.data.provider) {
+      changed = true;
+      return {
+        ...n,
+        data: {
+          ...n.data,
+          provider: picked.provider,
+          model: n.data.model || pickedModel,
+        },
+      } as CanvasNode;
+    }
+    return n;
+  });
+  return { nodes: nextNodes, changed };
 }
 
 function scheduleSave(get: () => CanvasStoreState, set: (partial: Partial<CanvasStoreState>) => void) {
@@ -338,19 +477,23 @@ function scheduleSave(get: () => CanvasStoreState, set: (partial: Partial<Canvas
   set({ savingState: 'saving' });
   saveTimer = setTimeout(async () => {
     const state = get();
-    if (!state.activeCanvasId || !state.activeProject) return;
+    if (!state.activeBoard) return;
     try {
-      const res = await desktopClient.request<{ canvases?: CanvasSummary[] }>('POST', '/api/canvas/save', {
-        projectId: state.activeProject.id,
-        canvasId: state.activeCanvasId,
+      const res = await desktopClient.request<{
+        board?: BoardSummary;
+        siblingBoards?: BoardSummary[];
+      }>('POST', '/api/board/save', {
+        path: state.activeBoard.path,
         nodes: state.nodes,
         edges: state.edges,
         viewport: state.viewport,
+        dismissedFiles: state.dismissedFiles,
         clientId: CLIENT_ID,
       });
       set({
         savingState: 'saved',
-        ...(res.canvases ? { canvases: res.canvases } : {}),
+        ...(res.board ? { activeBoard: res.board } : {}),
+        ...(res.siblingBoards ? { siblingBoards: res.siblingBoards } : {}),
       });
     } catch (err) {
       set({ savingState: 'error' });
@@ -513,9 +656,15 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   serverChangedHint: null,
 
   workspaceDir: '',
-  projects: [],
-  activeProject: null,
+  currentDirPath: '',
+  breadcrumbs: [{ name: '全部项目', path: '' }],
+  folders: [],
+  boards: [],
+  looseImagesCount: 0,
+  activeBoard: null,
+  siblingBoards: [],
   projectsLoading: false,
+  syncingBoardFiles: false,
   config: null,
 
   ready: false,
@@ -523,11 +672,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   savingState: 'idle',
   httpOrigin: '',
   token: '',
-  canvases: [],
   activeCanvasId: null,
   canvasName: 'Meon Canvas',
   nodes: [],
   edges: [],
+  dismissedFiles: [],
   viewport: { x: 0, y: 0, zoom: 1 },
   jobs: {},
   providers: [],
@@ -598,6 +747,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   reloadWindow: async () => {
+    await flushSaveNow(get()).catch(() => {});
     await desktopClient.reloadWindow();
   },
 
@@ -605,6 +755,16 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     // Cleanup any previous listeners
     for (const u of unsubs) u();
     unsubs = [];
+
+    const onUnload = () => {
+      flushSaveKeepalive(get());
+    };
+    window.addEventListener('beforeunload', onUnload);
+    window.addEventListener('pagehide', onUnload);
+    unsubs.push(
+      () => window.removeEventListener('beforeunload', onUnload),
+      () => window.removeEventListener('pagehide', onUnload)
+    );
 
     document.documentElement.setAttribute('data-platform', desktopClient.platform);
     const fsNow = await desktopClient.getFullscreen();
@@ -634,7 +794,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         workspaceDir: status.workspaceDir || '',
         view: 'projects',
       });
-      await get().loadProjects();
+      await get().listDir('');
     } else {
       set({
         serviceState: 'stopped',
@@ -661,7 +821,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         devRuntime: devInfo,
         view: 'projects',
       });
-      await get().loadProjects();
+      await get().listDir('');
       // Trigger a fresh CLI scan in background after entering ProjectHub
       void get().refreshProviders();
     } catch (err) {
@@ -671,17 +831,22 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   stopService: async () => {
+    await flushSaveNow(get()).catch(() => {});
+    clearPendingSave();
     disconnectSse();
     await desktopClient.stopService();
     set({
+      ...TRANSIENT_UI_RESET,
       serviceState: 'stopped',
       view: 'launcher',
       settingsOpen: false,
       ready: false,
       httpOrigin: '',
       token: '',
-      activeProject: null,
+      activeBoard: null,
       activeCanvasId: null,
+      siblingBoards: [],
+      dismissedFiles: [],
       nodes: [],
       edges: [],
       serverChangedHint: null,
@@ -689,6 +854,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   restartService: async () => {
+    await flushSaveNow(get()).catch(() => {});
+    clearPendingSave();
     set({ serviceState: 'starting', serverChangedHint: null });
     disconnectSse();
     try {
@@ -699,25 +866,32 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       const devInfo = await desktopClient.getDevRuntimeInfo();
       set({
         serviceState: 'running',
+        serviceError: null,
         httpOrigin: status.httpOrigin,
         token: status.token,
         devRuntime: devInfo,
       });
-      const currentProj = get().activeProject;
-      const currentCanvas = get().activeCanvasId;
-      if (currentProj && get().view === 'canvas') {
-        await get().openProject(currentProj.id, currentCanvas);
+      const currentBoard = get().activeBoard;
+      if (currentBoard && get().view === 'canvas') {
+        await get().openBoard(currentBoard.path);
       } else {
-        await get().loadProjects();
+        await get().listDir(get().currentDirPath);
       }
-      get().pushToast('success', '本地服务已热重启');
+      get().pushToast('success', desktopClient.isElectron ? '本地服务已热重启' : '已重新连接本地服务');
     } catch (err) {
-      set({ serviceState: 'error', serviceError: err instanceof Error ? err.message : String(err) });
-      get().pushToast('error', `重启失败: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      set({
+        ...TRANSIENT_UI_RESET,
+        serviceState: 'error',
+        serviceError: msg,
+        view: 'launcher',
+        settingsOpen: false,
+      });
+      get().pushToast('error', `重启失败: ${msg}`);
     }
   },
 
-  applyProjectsPayload: (payload) => {
+  applyFsListPayload: (payload) => {
     const theme = payload.config?.theme === 'light' ? 'light' : 'dark';
     applyThemeToDom(theme);
     const defaultChat = resolveDefaultProvider(
@@ -727,7 +901,14 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     );
     set({
       workspaceDir: payload.workspaceDir,
-      projects: payload.projects || [],
+      currentDirPath: payload.currentPath || '',
+      breadcrumbs:
+        payload.breadcrumbs && payload.breadcrumbs.length > 0
+          ? payload.breadcrumbs
+          : [{ name: '全部项目', path: '' }],
+      folders: payload.folders || [],
+      boards: payload.boards || [],
+      looseImagesCount: payload.looseImagesCount || 0,
       config: payload.config,
       providers: payload.providers || [],
       runtimeInfo: payload.runtimeInfo,
@@ -735,121 +916,327 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       projectsLoading: false,
       chatProvider: defaultChat.provider,
       chatModel:
-        defaultChat.provider && defaultChat.provider === payload.config?.chatProvider && payload.config?.chatModel
+        defaultChat.provider &&
+        defaultChat.provider === payload.config?.chatProvider &&
+        payload.config?.chatModel
           ? payload.config.chatModel
           : defaultChat.model,
     });
   },
 
-  loadProjects: async () => {
+  listDir: async (dirPath) => {
+    const target = dirPath ?? get().currentDirPath ?? '';
     set({ projectsLoading: true });
     try {
-      const payload = await desktopClient.request<ProjectsPayload>('GET', '/api/projects');
-      get().applyProjectsPayload(payload);
+      const payload = await desktopClient.request<FsListPayload>(
+        'GET',
+        `/api/fs/list?path=${encodeURIComponent(target)}`
+      );
+      get().applyFsListPayload(payload);
     } catch (err) {
       set({ projectsLoading: false });
-      get().pushToast('error', `读取项目失败: ${err instanceof Error ? err.message : String(err)}`);
+      get().pushToast('error', `读取目录失败: ${err instanceof Error ? err.message : String(err)}`);
     }
   },
 
-  createProject: async (name) => {
-    set({ loading: true });
+  createFolder: async (name, parentPath, baseDir) => {
+    const targetParent = parentPath ?? get().currentDirPath;
+    const cleanBase = baseDir?.trim();
     try {
-      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/projects/create', {
-        name: name.trim() || '新项目',
-      });
-      get().applyBootstrap(payload);
-      set({ view: 'canvas' });
-      get().pushToast('success', `已创建项目「${payload.project.name}」`);
-    } catch (err) {
-      set({ loading: false });
-      get().pushToast('error', `新建项目失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  openProject: async (projectId, canvasId = null) => {
-    set({ loading: true });
-    try {
-      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/projects/open', {
-        projectId,
-        canvasId,
-      });
-      get().applyBootstrap(payload);
-      set({ view: 'canvas' });
-    } catch (err) {
-      set({ loading: false });
-      get().pushToast('error', `打开项目失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  renameProject: async (projectId, name) => {
-    try {
-      const payload = await desktopClient.request<ProjectsPayload & { project: ProjectSummary }>(
+      const payload = await desktopClient.request<FsListPayload & { created: FolderSummary }>(
         'POST',
-        '/api/projects/rename',
-        { projectId, name }
+        '/api/fs/create-folder',
+        {
+          parentPath: targetParent,
+          name: name.trim(),
+          ...(targetParent === '' && cleanBase ? { baseDir: cleanBase } : {}),
+        }
       );
-      get().applyProjectsPayload(payload);
-      if (get().activeProject?.id === projectId) {
-        set({ activeProject: payload.project });
-      }
-      get().pushToast('success', `已重命名为「${payload.project.name}」`);
+      get().applyFsListPayload(payload);
+      get().pushToast('success', `已创建文件夹「${payload.created?.name || name.trim()}」`);
+      return { ok: true };
     } catch (err) {
-      get().pushToast('error', `重命名失败: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushToast('error', `新建文件夹失败: ${msg}`);
+      return { ok: false, error: msg };
     }
   },
 
-  deleteProject: async (projectId) => {
+  createBoard: async (name, parentPath, baseDir) => {
+    const targetParent =
+      parentPath !== undefined
+        ? parentPath
+        : get().view === 'canvas' && get().activeBoard
+          ? parentPathOf(get().activeBoard!.path)
+          : get().currentDirPath;
+    const cleanBase = baseDir?.trim();
+    await flushSaveNow(get()).catch(() => {});
+    set({ loading: true });
     try {
-      const payload = await desktopClient.request<ProjectsPayload>('POST', '/api/projects/delete', {
-        projectId,
-      });
-      get().applyProjectsPayload(payload);
-      if (get().activeProject?.id === projectId) {
-        disconnectSse();
-        set({ activeProject: null, activeCanvasId: null, view: 'projects', nodes: [], edges: [] });
-      }
-      get().pushToast('info', '已删除项目文件夹');
+      const payload = await desktopClient.request<BoardBootstrapPayload>(
+        'POST',
+        '/api/fs/create-board',
+        {
+          parentPath: targetParent,
+          name: name.trim(),
+          ...(targetParent === '' && cleanBase ? { baseDir: cleanBase } : {}),
+        }
+      );
+      get().applyBoardBootstrap(payload);
+      set({ view: 'canvas' });
+      get().pushToast('success', `已创建画板「${payload.board.name}」`);
+      return { ok: true };
     } catch (err) {
-      get().pushToast('error', `删除项目失败: ${err instanceof Error ? err.message : String(err)}`);
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ loading: false });
+      get().pushToast('error', `新建画板失败: ${msg}`);
+      return { ok: false, error: msg };
     }
   },
 
-  backToProjects: async () => {
-    if (get().view === 'canvas') {
-      try {
-        await flushSaveNow(get());
-      } catch {
-        // ignore save error on exit
+  importRoot: async (dirPath) => {
+    let targetDir = dirPath?.trim() || '';
+    if (!targetDir) {
+      if (!desktopClient.isElectron) {
+        return { ok: false, error: '请输入要导入的本地文件夹绝对路径' };
       }
+      const picked = await desktopClient.pickDirectory({
+        title: '选择要导入的项目或画板文件夹',
+        defaultPath: get().workspaceDir || undefined,
+      });
+      if (!picked) return { ok: false };
+      targetDir = picked.trim();
+    }
+    try {
+      const payload = await desktopClient.request<
+        FsListPayload & {
+          imported?: FolderSummary | BoardSummary;
+          alreadyExisted?: boolean;
+        }
+      >('POST', '/api/fs/import-root', { dirPath: targetDir });
+      get().applyFsListPayload(payload);
+      if (payload.alreadyExisted) {
+        get().pushToast('info', '该文件夹已在项目列表中');
+      } else {
+        get().pushToast('success', `已导入「${payload.imported?.name || targetDir}」`);
+      }
+      return { ok: true, alreadyExisted: payload.alreadyExisted };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushToast('error', `导入文件夹失败: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  },
+
+  convertFolderToBoard: async (dirPath) => {
+    const target = dirPath ?? get().currentDirPath;
+    set({ loading: true });
+    try {
+      const payload = await desktopClient.request<BoardBootstrapPayload>(
+        'POST',
+        '/api/fs/convert-to-board',
+        { path: target }
+      );
+      get().applyBoardBootstrap(payload);
+      set({ view: 'canvas' });
+      const imported = payload.newlyImportedCount || 0;
+      get().pushToast(
+        'success',
+        imported > 0 ? `已转为画板并读取 ${imported} 张图片` : `已将「${payload.board.name}」转为画板`
+      );
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ loading: false });
+      get().pushToast('error', `转换画板失败: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  },
+
+  openBoard: async (boardPath) => {
+    if (get().view === 'canvas' && get().activeBoard) {
+      await flushSaveNow(get()).catch(() => {});
+    }
+    set({ loading: true });
+    try {
+      const payload = await desktopClient.request<BoardBootstrapPayload>(
+        'POST',
+        '/api/board/open',
+        { path: boardPath }
+      );
+      get().applyBoardBootstrap(payload);
+      set({ view: 'canvas' });
+      const imported = payload.newlyImportedCount || 0;
+      if (imported > 0) {
+        get().pushToast('success', `已从文件夹读取 ${imported} 张新图片`);
+      }
+    } catch (err) {
+      set({ loading: false });
+      get().pushToast('error', `打开画板失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  syncBoardFiles: async () => {
+    const board = get().activeBoard;
+    if (!board) return;
+    set({ syncingBoardFiles: true });
+    try {
+      await flushSaveNow(get()).catch(() => {});
+      const res = await desktopClient.request<{
+        canvas: CanvasDocument;
+        newlyImportedCount: number;
+        board: BoardSummary;
+      }>('POST', '/api/board/sync-files', { path: board.path });
+      const state = get();
+      const selectedSet = new Set(state.nodes.filter((n) => n.selected).map((n) => n.id));
+      const defaultGen = resolveDefaultProvider(
+        state.providers,
+        'imageGen',
+        state.config?.defaultProvider
+      );
+      const nextNodes = normalizeLegacyImageNodes(
+        (res.canvas?.nodes || []).map((n) => ({
+          ...n,
+          selected: selectedSet.has(n.id),
+        })) as CanvasNode[],
+        defaultGen
+      );
+      set({
+        syncingBoardFiles: false,
+        nodes: nextNodes,
+        edges: (res.canvas?.edges || []) as CanvasEdge[],
+        dismissedFiles: res.canvas?.dismissedFiles || state.dismissedFiles,
+        activeBoard: res.board || state.activeBoard,
+      });
+      const count = res.newlyImportedCount || 0;
+      get().pushToast(count > 0 ? 'success' : 'info', count > 0 ? `已从文件夹读取 ${count} 张新图片` : '文件夹已同步，暂无新图片');
+    } catch (err) {
+      set({ syncingBoardFiles: false });
+      get().pushToast('error', `同步失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  renameEntry: async (entryPath, name) => {
+    const isActiveBoard = get().activeBoard?.path === entryPath;
+    if (isActiveBoard) {
+      await flushSaveNow(get()).catch(() => {});
+    }
+    try {
+      const payload = await desktopClient.request<
+        FsListPayload & { nextPath: string; folderRenamed: boolean }
+      >('POST', '/api/fs/rename', { path: entryPath, name: name.trim() });
+      get().applyFsListPayload(payload);
+      if (isActiveBoard && payload.nextPath) {
+        if (get().view === 'canvas') {
+          await get().openBoard(payload.nextPath);
+        }
+      }
+      get().pushToast('success', `已重命名为「${name.trim()}」`);
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushToast('error', `重命名失败: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  },
+
+  deleteEntry: async (entryPath, deleteFromDisk = false) => {
+    const isRootEntry = !entryPath.includes('/');
+    const activeBoard = get().activeBoard;
+    const affectsActiveBoard = Boolean(
+      activeBoard && (activeBoard.path === entryPath || activeBoard.path.startsWith(`${entryPath}/`))
+    );
+    if (affectsActiveBoard) {
+      clearPendingSave();
+    }
+    try {
+      const payload = await desktopClient.request<FsListPayload>('POST', '/api/fs/delete', {
+        path: entryPath,
+        ...(isRootEntry ? { deleteFromDisk: Boolean(deleteFromDisk) } : {}),
+      });
+      get().applyFsListPayload(payload);
+      if (affectsActiveBoard) {
+        disconnectSse();
+        set({
+          ...TRANSIENT_UI_RESET,
+          activeBoard: null,
+          activeCanvasId: null,
+          siblingBoards: [],
+          dismissedFiles: [],
+          view: 'projects',
+          nodes: [],
+          edges: [],
+        });
+      }
+      get().pushToast(
+        'info',
+        isRootEntry && !deleteFromDisk
+          ? '已从项目列表移除（保留本地原文件夹）'
+          : '已永久移除本地文件夹'
+      );
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushToast('error', `删除失败: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  },
+
+  backToFolder: async () => {
+    const targetParent = get().activeBoard ? parentPathOf(get().activeBoard!.path) : get().currentDirPath;
+    if (get().view === 'canvas') {
+      await flushSaveNow(get()).catch(() => {});
     }
     disconnectSse();
     set({
       view: 'projects',
+      activeBoard: null,
+      activeCanvasId: null,
       chatOpen: false,
       searchOpen: false,
       shortcutsOpen: false,
       lightbox: null,
+      currentDirPath: targetParent,
     });
-    await get().loadProjects();
+    await get().listDir(targetParent);
   },
 
   changeWorkspaceDir: async (dirPath) => {
     try {
       let nextPath = dirPath || null;
       if (!nextPath) {
+        if (!desktopClient.isElectron) {
+          get().pushToast('info', '网页预览模式不支持系统目录选择，请在设置中输入本地路径切换');
+          return;
+        }
         nextPath = await desktopClient.pickDirectory({
           title: '选择 Meon Canvas 项目存储根目录',
           defaultPath: get().workspaceDir || undefined,
         });
       }
       if (!nextPath) return;
-      const payload = await desktopClient.request<ProjectsPayload>('POST', '/api/workspace/set', {
+      await flushSaveNow(get()).catch(() => {});
+      clearPendingSave();
+      const res = await desktopClient.request<{ workspaceDir?: string }>('POST', '/api/workspace/set', {
         workspaceDir: nextPath,
       });
+      const resolvedDir = res.workspaceDir || nextPath;
+      const devInfo = await desktopClient.syncWorkspaceDir(resolvedDir).catch(() => null);
       disconnectSse();
-      get().applyProjectsPayload(payload);
-      set({ activeProject: null, activeCanvasId: null, view: 'projects', nodes: [], edges: [] });
+      set({
+        ...TRANSIENT_UI_RESET,
+        workspaceDir: resolvedDir,
+        currentDirPath: '',
+        activeBoard: null,
+        activeCanvasId: null,
+        siblingBoards: [],
+        dismissedFiles: [],
+        view: 'projects',
+        nodes: [],
+        edges: [],
+        ...(devInfo ? { devRuntime: devInfo } : {}),
+      });
+      await get().listDir('');
       get().pushToast('success', '已切换本地工作目录');
     } catch (err) {
       get().pushToast('error', `切换目录失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -873,7 +1260,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
-  applyBootstrap: (payload) => {
+  applyBoardBootstrap: (payload) => {
     const jobsMap: Record<string, GenerationJob> = {};
     for (const j of payload.jobs || []) {
       jobsMap[j.id] = j;
@@ -915,16 +1302,21 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       loading: false,
       httpOrigin: payload.httpOrigin,
       token: payload.token,
-      activeProject: payload.project,
-      projects: payload.projects || get().projects,
+      activeBoard: payload.board,
+      currentDirPath: payload.parentPath ?? parentPathOf(payload.board.path),
+      breadcrumbs:
+        payload.breadcrumbs && payload.breadcrumbs.length > 0
+          ? payload.breadcrumbs
+          : get().breadcrumbs,
+      siblingBoards: payload.siblingBoards || [payload.board],
       workspaceDir: payload.runtimeInfo?.workspaceDir || get().workspaceDir,
       config: payload.config || get().config,
       theme,
-      canvases: payload.canvases || [],
-      activeCanvasId: payload.activeCanvasId,
-      canvasName: payload.canvas?.name || '主画布',
+      activeCanvasId: payload.canvas?.id || payload.board.path,
+      canvasName: payload.board.name || payload.canvas?.name || '画板',
       nodes: migrated.nodes,
       edges: normalizedEdges,
+      dismissedFiles: payload.canvas?.dismissedFiles || [],
       viewport: payload.canvas?.viewport || { x: 0, y: 0, zoom: 1 },
       jobs: jobsMap,
       providers,
@@ -959,7 +1351,15 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   handleSseCanvasUpdated: (canvas, source) => {
     if (source === CLIENT_ID) return;
     const state = get();
-    if (canvas.id !== state.activeCanvasId) return;
+    if (state.view !== 'canvas' || !state.activeBoard) return;
+    if (
+      canvas.id &&
+      state.activeCanvasId &&
+      canvas.id !== state.activeCanvasId &&
+      canvas.id !== state.activeBoard.path
+    ) {
+      return;
+    }
     const selectedSet = new Set(state.nodes.filter((n) => n.selected).map((n) => n.id));
     const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
     const mergedNodes = normalizeLegacyImageNodes(
@@ -980,6 +1380,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       canvasName: canvas.name || state.canvasName,
       nodes: mergedNodes,
       edges: normalizedEdges,
+      ...(Array.isArray(canvas.dismissedFiles) ? { dismissedFiles: canvas.dismissedFiles } : {}),
     });
   },
 
@@ -998,13 +1399,30 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   handleSseChatUpdated: (session) => {
-    if (session.canvasId !== get().activeCanvasId) return;
+    const state = get();
+    if (!state.activeBoard) return;
+    if (
+      session.canvasId &&
+      state.activeCanvasId &&
+      session.canvasId !== state.activeCanvasId &&
+      session.canvasId !== state.activeBoard.path
+    ) {
+      return;
+    }
     set({ chatSession: session });
   },
 
   handleSseChatDelta: (delta) => {
     const state = get();
-    if (delta.canvasId !== state.activeCanvasId || !state.chatSession) return;
+    if (!state.activeBoard || !state.chatSession) return;
+    if (
+      delta.canvasId &&
+      state.activeCanvasId &&
+      delta.canvasId !== state.activeCanvasId &&
+      delta.canvasId !== state.activeBoard.path
+    ) {
+      return;
+    }
     const messages = state.chatSession.messages.map((m) =>
       m.id === delta.messageId ? { ...m, text: delta.text } : m
     );
@@ -1017,8 +1435,22 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   onNodesChange: (changes) => {
-    const nextNodes = applyNodeChanges(changes, get().nodes);
-    set({ nodes: nextNodes });
+    const prevNodes = get().nodes;
+    const nextNodes = applyNodeChanges(changes, prevNodes);
+    const removedIds = new Set(
+      changes.filter((c) => c.type === 'remove').map((c) => c.id)
+    );
+    if (removedIds.size > 0) {
+      const removedNodes = prevNodes.filter((n) => removedIds.has(n.id));
+      const nextDismissed = mergeDismissedAfterDelete(
+        get().dismissedFiles,
+        removedNodes,
+        nextNodes
+      );
+      set({ nodes: nextNodes, dismissedFiles: nextDismissed });
+    } else {
+      set({ nodes: nextNodes });
+    }
     const meaningful = changes.some((c) => c.type !== 'select' && c.type !== 'dimensions');
     if (meaningful) {
       scheduleSave(get, set);
@@ -1083,6 +1515,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     set({
       nodes: prev.nodes,
       edges: prev.edges,
+      dismissedFiles: pruneRestoredDismissed(state.dismissedFiles, prev.nodes),
       past: state.past.slice(0, -1),
       future: [currentSnap, ...state.future].slice(0, 40),
     });
@@ -1098,6 +1531,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     set({
       nodes: next.nodes,
       edges: next.edges,
+      dismissedFiles: pruneRestoredDismissed(state.dismissedFiles, next.nodes),
       past: [...state.past.slice(-39), currentSnap],
       future: state.future.slice(1),
     });
@@ -1105,17 +1539,23 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     state.pushToast('info', '已重做操作');
   },
 
-  addNode: (type, position, initialData = {}) => {
+  addNode: (type, position, initialData = {}, options = {}) => {
     const state = get();
+    const shouldSelect = options.select !== false;
     state.pushHistory();
     const id = `${type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const node = {
       id,
       type,
       position: snapPosition(position),
+      selected: shouldSelect,
       data: makeDefaultNodeData(type, state.providers, state.config, initialData),
     } as CanvasNode;
-    set((s) => ({ nodes: [...s.nodes, node] }));
+    set((s) => ({
+      nodes: shouldSelect
+        ? ([...s.nodes.map((n) => (n.selected ? { ...n, selected: false } : n)), node] as CanvasNode[])
+        : ([...s.nodes, node] as CanvasNode[]),
+    }));
     scheduleSave(get, set);
     return node;
   },
@@ -1135,6 +1575,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const selectedEdgeIds = new Set(state.edges.filter((e) => e.selected).map((e) => e.id));
     if (selectedNodeIds.size === 0 && selectedEdgeIds.size === 0) return;
     state.pushHistory();
+    const removedNodes = state.nodes.filter((n) => selectedNodeIds.has(n.id));
     const nextNodes = state.nodes.filter((n) => !selectedNodeIds.has(n.id));
     const nextEdges = state.edges.filter(
       (e) =>
@@ -1142,7 +1583,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         !selectedNodeIds.has(e.source) &&
         !selectedNodeIds.has(e.target)
     );
-    set({ nodes: nextNodes, edges: nextEdges });
+    set({
+      nodes: nextNodes,
+      edges: nextEdges,
+      dismissedFiles: mergeDismissedAfterDelete(state.dismissedFiles, removedNodes, nextNodes),
+    });
     scheduleSave(get, set);
   },
 
@@ -1155,9 +1600,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       return;
     }
     state.pushHistory();
+    const nextNodes = state.nodes.filter((n) => n.id !== nodeId);
     set({
-      nodes: state.nodes.filter((n) => n.id !== nodeId),
+      nodes: nextNodes,
       edges: state.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+      dismissedFiles: mergeDismissedAfterDelete(state.dismissedFiles, [target], nextNodes),
     });
     scheduleSave(get, set);
   },
@@ -1436,85 +1883,32 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     state.pushToast('success', `已生成 ${newNodes.length} 个组合节点`);
   },
 
-  switchCanvas: async (canvasId) => {
-    const project = get().activeProject;
-    if (!project) return;
-    set({ loading: true });
-    try {
-      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/canvas/bootstrap', {
-        projectId: project.id,
-        canvasId,
-      });
-      get().applyBootstrap(payload);
-    } catch (err) {
-      set({ loading: false });
-      get().pushToast('error', `切换画布失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  renameCurrentBoard: async (name) => {
+    const board = get().activeBoard;
+    if (!board || !name.trim()) return { ok: false, error: '请输入画板名称' };
+    return get().renameEntry(board.path, name.trim());
   },
 
-  createCanvas: async (name) => {
-    const project = get().activeProject;
-    if (!project) return;
-    set({ loading: true });
-    try {
-      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/canvas/create', {
-        projectId: project.id,
-        name,
-      });
-      get().applyBootstrap(payload);
-      get().pushToast('success', `已创建空白画布「${name}」`);
-    } catch (err) {
-      set({ loading: false });
-      get().pushToast('error', `创建失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  renameCanvas: async (name) => {
-    const project = get().activeProject;
-    const id = get().activeCanvasId;
-    if (!project || !id || !name.trim()) return;
-    try {
-      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/canvas/rename', {
-        projectId: project.id,
-        canvasId: id,
-        name: name.trim(),
-      });
-      get().applyBootstrap(payload);
-    } catch (err) {
-      get().pushToast('error', `重命名失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
-  deleteCurrentCanvas: async () => {
-    const project = get().activeProject;
-    const id = get().activeCanvasId;
-    if (!project || !id) return;
-    set({ loading: true });
-    try {
-      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/canvas/delete', {
-        projectId: project.id,
-        canvasId: id,
-      });
-      get().applyBootstrap(payload);
-      get().pushToast('info', '已删除当前画布');
-    } catch (err) {
-      set({ loading: false });
-      get().pushToast('error', `删除失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
+  deleteCurrentBoard: async (deleteFromDisk = false) => {
+    const board = get().activeBoard;
+    if (!board) return { ok: false, error: '当前没有打开的画板' };
+    return get().deleteEntry(board.path, deleteFromDisk);
   },
 
   uploadImageFile: async (file, options = {}) => {
     const state = get();
-    if (!state.activeProject) {
-      state.pushToast('error', '请先打开一个项目');
+    if (!state.activeBoard) {
+      state.pushToast('error', '请先打开一个画板');
       return;
     }
     try {
-      const uploaded = await desktopClient.uploadImage(file, state.activeProject.id);
+      const uploaded = await desktopClient.uploadImage(file, state.activeBoard.path);
+      const fileRef = uploaded.file || uploaded.assetId;
       const versionId = `ver-upload-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
       const uploadedVersion = {
         id: versionId,
-        assetId: uploaded.assetId,
+        assetId: uploaded.assetId || fileRef,
+        file: fileRef,
         url: uploaded.url,
         createdAt: new Date().toISOString(),
         provider: 'upload' as const,
@@ -1522,6 +1916,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         promptSnapshot: '',
         summary: `本地上传 · ${uploaded.filename}`,
       };
+      // If user previously dismissed this exact relative file, allow re-uploading it visibly
+      const nextDismissed = get().dismissedFiles.filter((f) => f !== fileRef);
+      if (nextDismissed.length !== get().dismissedFiles.length) {
+        set({ dismissedFiles: nextDismissed });
+      }
       const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
 
       if (options.connectToNodeId) {
@@ -1574,7 +1973,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
               inlineRefs: [
                 ...existing,
                 {
-                  assetId: uploaded.assetId,
+                  assetId: uploaded.assetId || fileRef,
+                  file: fileRef,
                   url: uploaded.url,
                   filename: uploaded.filename,
                   role: 'reference',
@@ -1598,18 +1998,23 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         }
       } else {
         const pos = options.position || { x: 140, y: 180 };
-        state.addNode('generate', pos, {
-          title: uploaded.filename.replace(/\.[^.]+$/, '') || '图片',
-          role: 'reference',
-          provider: defaultGen.provider,
-          model: defaultGen.model,
-          aspectRatio: 'auto',
-          count: 1,
-          extraPrompt: '',
-          inlineRefs: [],
-          versions: [uploadedVersion],
-          activeVersionId: versionId,
-        });
+        state.addNode(
+          'generate',
+          pos,
+          {
+            title: uploaded.filename.replace(/\.[^.]+$/, '') || '图片',
+            role: 'reference',
+            provider: defaultGen.provider,
+            model: defaultGen.model,
+            aspectRatio: 'auto',
+            count: 1,
+            extraPrompt: '',
+            inlineRefs: [],
+            versions: [uploadedVersion],
+            activeVersionId: versionId,
+          },
+          { select: options.select }
+        );
       }
       state.pushToast('success', `已导入「${uploaded.filename}」`);
     } catch (err) {
@@ -1619,22 +2024,21 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   runNodes: async (nodeIds) => {
     const state = get();
-    if (!state.activeCanvasId || !state.activeProject) return;
+    if (!state.activeBoard) return;
 
     const readyImageGen = state.providers.some(
       (p) => p.connected && p.installed && p.capabilities.imageGen
     );
     if (!readyImageGen) {
       set({ settingsOpen: true });
-      state.pushToast('info', '请先在设置中一键接入 Antigravity CLI 或 Codex CLI');
+      state.pushToast('info', '请先在设置中一键接入一个本地 CLI');
       return;
     }
 
     try {
       await flushSaveNow(get());
       const res = await desktopClient.request<{ jobs: GenerationJob[] }>('POST', '/api/run', {
-        projectId: state.activeProject.id,
-        canvasId: state.activeCanvasId,
+        path: state.activeBoard.path,
         nodeIds,
       });
       set((s) => {
@@ -1650,7 +2054,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   cancelJob: async (jobId) => {
     try {
       const res = await desktopClient.request<{ job: GenerationJob }>('POST', '/api/cancel', {
-        projectId: get().activeProject?.id,
+        path: get().activeBoard?.path,
         jobId,
       });
       if (res.job) get().handleSseJobUpdated(res.job);
@@ -1662,7 +2066,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   analyzeImageNode: async (imageNodeId) => {
     const state = get();
     const node = state.nodes.find((n) => n.id === imageNodeId);
-    if (!state.activeCanvasId || !state.activeProject || !node || node.type !== 'generate') return;
+    if (!state.activeBoard || !node || node.type !== 'generate') return;
     if (!state.providers.some((p) => p.connected && p.installed && p.capabilities.analysis)) {
       set({ settingsOpen: true });
       state.pushToast('info', '请先接入至少一个本地 CLI 以启用画面分析');
@@ -1674,8 +2078,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     try {
       await flushSaveNow(get());
       await desktopClient.request('POST', '/api/analyze', {
-        projectId: state.activeProject.id,
-        canvasId: state.activeCanvasId,
+        path: state.activeBoard.path,
         nodeId: imageNodeId,
       });
       get().pushToast('info', '正在分析图片，约需 1-2 分钟');
@@ -1807,7 +2210,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   sendChatMessage: async (text) => {
     const state = get();
-    if (!state.activeCanvasId || !state.activeProject || !text.trim()) return;
+    if (!state.activeBoard || !text.trim()) return;
     const chatTarget = resolveDefaultProvider(state.providers, 'chat', state.chatProvider);
     if (!chatTarget.provider) {
       set({ settingsOpen: true });
@@ -1817,8 +2220,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     try {
       await flushSaveNow(get());
       const res = await desktopClient.request<{ session: ChatSession }>('POST', '/api/chat/send', {
-        projectId: state.activeProject.id,
-        canvasId: state.activeCanvasId,
+        path: state.activeBoard.path,
         text: text.trim(),
         provider: chatTarget.provider,
         model: state.chatModel || chatTarget.model,
@@ -1831,12 +2233,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   stopChatTurn: async () => {
-    const id = get().activeCanvasId;
-    if (!id) return;
+    const board = get().activeBoard;
+    if (!board) return;
     try {
       const res = await desktopClient.request<{ session: ChatSession }>('POST', '/api/chat/stop', {
-        projectId: get().activeProject?.id,
-        canvasId: id,
+        path: board.path,
       });
       if (res.session) set({ chatSession: res.session });
     } catch (err) {
@@ -1845,12 +2246,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   resetChatSession: async () => {
-    const id = get().activeCanvasId;
-    if (!id) return;
+    const board = get().activeBoard;
+    if (!board) return;
     try {
       const res = await desktopClient.request<{ session: ChatSession }>('POST', '/api/chat/reset', {
-        projectId: get().activeProject?.id,
-        canvasId: id,
+        path: board.path,
       });
       if (res.session) set({ chatSession: res.session });
     } catch (err) {
@@ -1904,6 +2304,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         ...(customPath !== undefined ? { customPath } : {}),
       });
       const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      const backfilled = backfillEmptyGenerateNodes(get().nodes, res.providers, res.config);
       set((s) => ({
         providers: res.providers,
         config: res.config,
@@ -1911,7 +2312,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         lastTestResult: { ...s.lastTestResult, [providerId]: res.test },
         chatProvider: chatDef.provider,
         chatModel: s.chatProvider === chatDef.provider && s.chatModel ? s.chatModel : chatDef.model,
+        ...(backfilled.changed ? { nodes: backfilled.nodes } : {}),
       }));
+      if (backfilled.changed && get().activeBoard) {
+        scheduleSave(get, set);
+      }
       const pName = res.providers.find((p) => p.id === providerId)?.name || providerId;
       get().pushToast('success', `已接入 ${pName}`);
       return true;
@@ -1952,12 +2357,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       );
       const connectedCount = res.providers.filter((p) => p.connected).length;
       const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      const backfilled = backfillEmptyGenerateNodes(get().nodes, res.providers, res.config);
       set({
         providers: res.providers,
         config: res.config,
         chatProvider: chatDef.provider,
         chatModel: chatDef.provider === get().chatProvider && get().chatModel ? get().chatModel : chatDef.model,
+        ...(backfilled.changed ? { nodes: backfilled.nodes } : {}),
       });
+      if (backfilled.changed && get().activeBoard) {
+        scheduleSave(get, set);
+      }
       get().pushToast('success', `已一键接入 ${connectedCount} 个本地 CLI`);
     } catch (err) {
       get().pushToast('error', `一键接入失败: ${err instanceof Error ? err.message : String(err)}`);
