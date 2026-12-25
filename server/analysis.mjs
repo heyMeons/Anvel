@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runClaudePrint } from './providers/claude-cli.mjs';
 import { runGeminiPrint } from './providers/gemini-cli.mjs';
-import { getProviderCatalog } from './providers/index.mjs';
+import { getProviderCatalog, pickRecommendedModel } from './providers/index.mjs';
 import { spawnCliProcess } from './providers/utils.mjs';
 
 export const ANALYSIS_DIMENSIONS = [
@@ -265,10 +265,13 @@ export async function analyzeImageFile({
   let lastError = null;
   for (const entry of ordered) {
     if (signal?.aborted) throw new Error('任务已取消');
+    const models = Array.isArray(entry.models) ? entry.models : [];
     const useModel =
-      entry.id === provider && model && (entry.models || []).some((m) => m.id === model)
+      entry.id === provider && model && (models.length === 0 || models.some((m) => m.id === model))
         ? model
-        : undefined;
+        : models.length > 0
+          ? pickRecommendedModel(entry, 'analysis') || undefined
+          : undefined;
 
     let run;
     try {
@@ -363,7 +366,7 @@ export class AnalysisRunner {
     return saved;
   }
 
-  start({ nodeId }) {
+  start({ nodeId, provider: reqProvider = '', model: reqModel = '' }) {
     const canvas = this.storage.loadCanvas();
     if (!canvas) throw new Error('找不到当前画板');
     const node = canvas.nodes.find((n) => n.id === nodeId);
@@ -379,8 +382,22 @@ export class AnalysisRunner {
     const controller = new AbortController();
     this.running.set(nodeId, controller);
 
-    const provider = node.data?.provider || '';
-    const model = node.data?.model || '';
+    const cfg = this.configStore?.getConfig() || null;
+    let provider = '';
+    let model = '';
+    if (reqProvider) {
+      provider = reqProvider;
+      model = reqModel || '';
+    } else if (cfg?.analysisProvider) {
+      provider = cfg.analysisProvider;
+      model = cfg.analysisModel || '';
+    } else if (cfg) {
+      provider = '';
+      model = '';
+    } else {
+      provider = node.data?.provider || '';
+      model = node.data?.model || '';
+    }
     this.patchAnalysis(nodeId, { status: 'analyzing', error: null, assetId });
 
     const jobDir = path.join(this.storage.jobsDir, `analysis-${crypto.randomUUID().slice(0, 8)}`);
@@ -403,6 +420,7 @@ export class AnalysisRunner {
           dimensions: result.dimensions,
           analyzedAt: new Date().toISOString(),
           engine: result.engine,
+          model: result.model || '',
         });
       } catch (err) {
         if (this.disposed || controller.signal.aborted) return;

@@ -1,23 +1,37 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
+  Bot,
   Check,
   FolderOpen,
   Link2,
   Loader2,
   Power,
   RefreshCw,
+  RotateCcw,
   RotateCw,
+  ScanSearch,
+  Sparkles,
   Terminal,
   Unlink2,
   X,
 } from 'lucide-react';
 import { desktopClient } from '../lib/desktop-client';
-import { useCanvasStore } from '../store/canvas-store';
-import type { ProviderId } from '../types';
+import {
+  pickRecommendedModelClient,
+  resolveDefaultProvider,
+  useCanvasStore,
+} from '../store/canvas-store';
+import type { ModelRole, ProviderId } from '../types';
 
 export function SettingsModal() {
   const settingsOpen = useCanvasStore((s) => s.settingsOpen);
   const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
+  const settingsTab = useCanvasStore((s) => s.settingsTab);
+  const setSettingsTab = useCanvasStore((s) => s.setSettingsTab);
+  const view = useCanvasStore((s) => s.view);
+  const nodes = useCanvasStore((s) => s.nodes);
+  const config = useCanvasStore((s) => s.config);
   const providers = useCanvasStore((s) => s.providers);
   const refreshingProviders = useCanvasStore((s) => s.refreshingProviders);
   const refreshProviders = useCanvasStore((s) => s.refreshProviders);
@@ -37,9 +51,8 @@ export function SettingsModal() {
   const devRuntime = useCanvasStore((s) => s.devRuntime);
   const setDevSourceDir = useCanvasStore((s) => s.setDevSourceDir);
   const reloadWindow = useCanvasStore((s) => s.reloadWindow);
-  const chatProvider = useCanvasStore((s) => s.chatProvider);
-  const chatModel = useCanvasStore((s) => s.chatModel);
-  const setChatModel = useCanvasStore((s) => s.setChatModel);
+  const setRoleModel = useCanvasStore((s) => s.setRoleModel);
+  const applyDefaultImageModelToBoard = useCanvasStore((s) => s.applyDefaultImageModelToBoard);
   const pushToast = useCanvasStore((s) => s.pushToast);
 
   const [selectedId, setSelectedId] = useState<ProviderId>('antigravity-cli');
@@ -61,6 +74,14 @@ export function SettingsModal() {
   }, [settingsOpen, setSettingsOpen, workspaceDir]);
 
   const activeProvider = providers.find((p) => p.id === selectedId) || providers[0] || null;
+  const connectedCount = useMemo(
+    () => providers.filter((p) => p.connected && p.installed).length,
+    [providers]
+  );
+  const boardGenerateCount = useMemo(
+    () => nodes.filter((n) => n.type === 'generate').length,
+    [nodes]
+  );
 
   useEffect(() => {
     setPathDraft(activeProvider?.customPath || activeProvider?.binaryPath || '');
@@ -71,6 +92,53 @@ export function SettingsModal() {
   const hasUnconnectedInstalled = providers.some((p) => p.installed && !p.connected);
   const isTestingActive = Boolean(activeProvider && testingProviderId === activeProvider.id);
   const activeTest = activeProvider ? lastTestResult[activeProvider.id] : undefined;
+
+  const ROLE_CARDS: Array<{
+    role: ModelRole;
+    title: string;
+    desc: string;
+    icon: typeof Bot;
+    preferredProvider: ProviderId | null;
+    preferredModel: string | null;
+  }> = [
+    {
+      role: 'chat',
+      title: 'Agent 模型',
+      desc: '偏重推理与多步画布编排',
+      icon: Bot,
+      preferredProvider: config?.chatProvider || null,
+      preferredModel: config?.chatModel || null,
+    },
+    {
+      role: 'analysis',
+      title: '画面分析模型',
+      desc: '偏重快速视觉提取与提示词生成',
+      icon: ScanSearch,
+      preferredProvider: config?.analysisProvider || null,
+      preferredModel: config?.analysisModel || null,
+    },
+    {
+      role: 'imageGen',
+      title: '默认生图模型',
+      desc: '新建图片节点的默认生图配置',
+      icon: Sparkles,
+      preferredProvider: config?.defaultProvider || null,
+      preferredModel: config?.defaultModel || null,
+    },
+  ];
+
+  const handleRoleReset = async (role: ModelRole, preferredProvider: ProviderId | null) => {
+    const candidates = providers.filter(
+      (p) => p.connected && p.installed && p.capabilities[role]
+    );
+    const chosen =
+      candidates.find((p) => p.id === preferredProvider) || candidates[0] || null;
+    if (!chosen) return;
+    const recModel = pickRecommendedModelClient(chosen, role);
+    await setRoleModel(role, chosen.id, recModel || null);
+    const label = chosen.models.find((m) => m.id === recModel)?.label || recModel || '默认';
+    pushToast('info', `已恢复推荐模型：${chosen.shortName} · ${label}`);
+  };
 
   const handlePickBinary = async () => {
     if (!activeProvider) return;
@@ -109,10 +177,10 @@ export function SettingsModal() {
         aria-label="Meon Canvas 设置"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="nc-chat-header" style={{ padding: '14px 16px' }}>
-          <strong style={{ fontSize: 14 }}>设置与本机 CLI 接入</strong>
+        <div className="nc-chat-header" style={{ padding: '14px 16px 10px' }}>
+          <strong style={{ fontSize: 14 }}>设置</strong>
           <div className="nc-row" style={{ gap: 6 }}>
-            {hasUnconnectedInstalled && (
+            {settingsTab === 'cli' && hasUnconnectedInstalled && (
               <button
                 type="button"
                 className="nc-btn nc-btn-cta"
@@ -122,16 +190,18 @@ export function SettingsModal() {
                 <Link2 size={12} /> 一键接入全部
               </button>
             )}
-            <button
-              type="button"
-              className="nc-btn"
-              style={{ height: 26, fontSize: 11.5 }}
-              onClick={() => void refreshProviders()}
-              disabled={refreshingProviders}
-            >
-              <RefreshCw size={12} className={refreshingProviders ? 'nc-spin' : undefined} />
-              重新扫描
-            </button>
+            {(settingsTab === 'cli' || settingsTab === 'models') && (
+              <button
+                type="button"
+                className="nc-btn"
+                style={{ height: 26, fontSize: 11.5 }}
+                onClick={() => void refreshProviders()}
+                disabled={refreshingProviders}
+              >
+                <RefreshCw size={12} className={refreshingProviders ? 'nc-spin' : undefined} />
+                重新扫描
+              </button>
+            )}
             <button
               type="button"
               className="nc-tool-btn"
@@ -143,8 +213,199 @@ export function SettingsModal() {
           </div>
         </div>
 
+        <div className="mc-settings-tabs" role="tablist" aria-label="设置分类">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={settingsTab === 'models'}
+            className={`mc-settings-tab ${settingsTab === 'models' ? 'is-active' : ''}`}
+            onClick={() => setSettingsTab('models')}
+          >
+            模型配置
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={settingsTab === 'cli'}
+            className={`mc-settings-tab ${settingsTab === 'cli' ? 'is-active' : ''}`}
+            onClick={() => setSettingsTab('cli')}
+          >
+            CLI 接入
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={settingsTab === 'workspace'}
+            className={`mc-settings-tab ${settingsTab === 'workspace' ? 'is-active' : ''}`}
+            onClick={() => setSettingsTab('workspace')}
+          >
+            目录与服务
+          </button>
+        </div>
+
         <div className="nc-settings-body">
-          {/* Section 1: Auto-discovered Local Agent CLIs */}
+          {/* Tab 1: Role-Based Model Configuration */}
+          {settingsTab === 'models' && (
+            <div className="nc-settings-section">
+              <div className="nc-settings-label">按场景分别指定模型，配置自动保存至 config.json</div>
+
+              {connectedCount === 0 ? (
+                <div className="mc-role-empty">
+                  <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--nc-text)' }}>
+                    尚未接入任何本机 Agent CLI
+                  </div>
+                  <div className="nc-muted">
+                    先接入 Antigravity、Codex、Claude Code 或 Gemini CLI 后，即可分别配置推理、分析与生图模型
+                  </div>
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-cta"
+                    onClick={() => setSettingsTab('cli')}
+                  >
+                    <Link2 size={13} /> 前往 CLI 接入
+                  </button>
+                </div>
+              ) : (
+                <div className="mc-role-list">
+                  {ROLE_CARDS.map((card) => {
+                    const Icon = card.icon;
+                    const candidates = providers.filter(
+                      (p) => p.connected && p.installed && p.capabilities[card.role]
+                    );
+                    const effective = resolveDefaultProvider(
+                      providers,
+                      card.role,
+                      card.preferredProvider,
+                      card.preferredModel
+                    );
+                    const selectedProviderObj =
+                      candidates.find((p) => p.id === effective.provider) || candidates[0] || null;
+                    const models = selectedProviderObj?.models || [];
+                    const recommendedModelId = selectedProviderObj
+                      ? pickRecommendedModelClient(selectedProviderObj, card.role)
+                      : '';
+                    const recommendedLabel =
+                      models.find((m) => m.id === recommendedModelId)?.label || recommendedModelId;
+                    const isExplicitlySet = Boolean(
+                      card.preferredProvider &&
+                        selectedProviderObj &&
+                        card.preferredProvider === selectedProviderObj.id &&
+                        card.preferredModel &&
+                        models.some((m) => m.id === card.preferredModel)
+                    );
+                    const currentModelValue = isExplicitlySet ? card.preferredModel || '' : '';
+
+                    return (
+                      <div key={card.role} className="mc-role-card">
+                        <div className="mc-role-head">
+                          <div className="mc-role-title-wrap">
+                            <span className="mc-role-icon">
+                              <Icon size={14} />
+                            </span>
+                            <div>
+                              <div className="mc-role-title">{card.title}</div>
+                              <div className="nc-muted" style={{ fontSize: 11.5 }}>{card.desc}</div>
+                            </div>
+                          </div>
+                          {selectedProviderObj && (
+                            <button
+                              type="button"
+                              className="nc-btn"
+                              style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                              onClick={() => void handleRoleReset(card.role, selectedProviderObj.id)}
+                            >
+                              <RotateCcw size={11} /> 恢复推荐
+                            </button>
+                          )}
+                        </div>
+
+                        {candidates.length === 0 ? (
+                          <div className="nc-muted" style={{ fontSize: 11.5 }}>
+                            当前已接入的 CLI 暂不支持该能力，可前往「CLI 接入」添加对应引擎
+                          </div>
+                        ) : (
+                          <div className="mc-role-controls">
+                            <label className="mc-role-field">
+                              <span className="mc-field-label">CLI 引擎</span>
+                              <select
+                                className="mc-model-select"
+                                aria-label={`${card.title} CLI 引擎`}
+                                value={selectedProviderObj?.id || ''}
+                                onChange={(e) => {
+                                  const nextPid = e.target.value as ProviderId;
+                                  const nextP = candidates.find((p) => p.id === nextPid);
+                                  const nextModel = nextP
+                                    ? pickRecommendedModelClient(nextP, card.role) || null
+                                    : null;
+                                  void setRoleModel(card.role, nextPid, nextModel);
+                                }}
+                              >
+                                {candidates.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.name}（{p.models.length}）
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+
+                            <label className="mc-role-field">
+                              <span className="mc-field-label">模型版本</span>
+                              <select
+                                className="mc-model-select"
+                                aria-label={`${card.title} 模型版本`}
+                                value={currentModelValue}
+                                onChange={(e) => {
+                                  if (!selectedProviderObj) return;
+                                  const val = e.target.value || null;
+                                  void setRoleModel(card.role, selectedProviderObj.id, val);
+                                }}
+                              >
+                                <option value="">
+                                  {recommendedLabel
+                                    ? `自动推荐（${recommendedLabel}）`
+                                    : '自动推荐'}
+                                </option>
+                                {models.map((m) => (
+                                  <option key={m.id} value={m.id}>
+                                    {m.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          </div>
+                        )}
+
+                        {card.role === 'imageGen' && selectedProviderObj && (
+                          <div className="mc-role-foot">
+                            <div className="nc-muted" style={{ fontSize: 11.5, lineHeight: 1.5 }}>
+                              {selectedProviderObj.id === 'antigravity-cli'
+                                ? 'agy 调用内置 Nano Banana（image-generator）自动选型，CLI 暂未暴露手动锁定 2.5 / 3.0 参数；此处模型控制外层编排与调度速度。'
+                                : selectedProviderObj.id === 'codex-cli'
+                                  ? '已同步本机 Codex 模型缓存中的全部可见版本，可按需切换。'
+                                  : '已同步该 CLI 可用模型版本。'}
+                            </div>
+                            {view === 'canvas' && boardGenerateCount > 0 && (
+                              <button
+                                type="button"
+                                className="nc-btn"
+                                style={{ height: 26, fontSize: 11.5, flexShrink: 0 }}
+                                onClick={applyDefaultImageModelToBoard}
+                              >
+                                同步到当前画板（{boardGenerateCount}）
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 2: Auto-discovered Local Agent CLIs */}
+          {settingsTab === 'cli' && (
           <div className="nc-settings-section">
             <div className="nc-settings-label">本机 Agent CLI（纯本地调用，无需云端服务器）</div>
 
@@ -302,35 +563,34 @@ export function SettingsModal() {
 
                 {activeProvider.models.length > 0 && (
                   <div style={{ marginTop: 4 }}>
-                    <div className="nc-muted" style={{ marginBottom: 6, fontVariantNumeric: 'tabular-nums' }}>
-                      可用模型（{activeProvider.models.length} 个 · 点击设为对话默认模型）
+                    <div className="nc-row-between" style={{ marginBottom: 6, gap: 8 }}>
+                      <span className="nc-muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        可用模型预览（{activeProvider.models.length} 个）
+                      </span>
+                      <button
+                        type="button"
+                        className="mc-link-btn"
+                        onClick={() => setSettingsTab('models')}
+                      >
+                        前往「模型配置」按场景分配 <ArrowRight size={11} />
+                      </button>
                     </div>
                     <div className="nc-model-chip-grid" style={{ maxHeight: 92, overflowY: 'auto' }}>
-                      {activeProvider.models.map((m) => {
-                        const isActiveChat =
-                          chatProvider === activeProvider.id && chatModel === m.id;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            className={`nc-model-chip ${isActiveChat ? 'is-active' : ''}`}
-                            onClick={() => {
-                              setChatModel(m.id, activeProvider.id);
-                              pushToast('success', `默认对话模型已切换为 ${m.label}`);
-                            }}
-                          >
-                            {m.label}
-                          </button>
-                        );
-                      })}
+                      {activeProvider.models.map((m) => (
+                        <span key={m.id} className="mc-model-preview-chip" title={m.description || m.id}>
+                          {m.label}
+                        </span>
+                      ))}
                     </div>
                   </div>
                 )}
               </div>
             )}
           </div>
+          )}
 
-          {/* Section 2: Local Folder Storage & Service Control */}
+          {/* Tab 3: Local Folder Storage & Service Control */}
+          {settingsTab === 'workspace' && (
           <div className="nc-settings-section">
             <div className="nc-settings-label">本地项目目录与服务</div>
             <div className="nc-mount-list">
@@ -508,6 +768,7 @@ export function SettingsModal() {
               )}
             </div>
           </div>
+          )}
         </div>
       </div>
     </div>

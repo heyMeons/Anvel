@@ -28,6 +28,7 @@ export function AgentChatPanel() {
   const chatModel = useCanvasStore((s) => s.chatModel);
   const setChatModel = useCanvasStore((s) => s.setChatModel);
   const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
+  const openSettingsTab = useCanvasStore((s) => s.openSettingsTab);
   const providers = useCanvasStore((s) => s.providers);
   const toggleChatNode = useCanvasStore((s) => s.toggleChatNode);
   const attachSelectedNodesToChat = useCanvasStore((s) => s.attachSelectedNodesToChat);
@@ -408,8 +409,21 @@ export function AgentChatPanel() {
 
             {modelMenuOpen && (
               <div className="nc-at-popover nc-glass">
-                <div style={{ padding: '3px 6px 5px', fontSize: 11, color: 'var(--nc-text-muted)' }}>
-                  切换已接入 CLI 模型
+                <div
+                  className="nc-row-between"
+                  style={{ padding: '3px 6px 5px', fontSize: 11, color: 'var(--nc-text-muted)' }}
+                >
+                  <span>切换已接入 CLI 模型</span>
+                  <button
+                    type="button"
+                    className="mc-link-btn"
+                    onClick={() => {
+                      setModelMenuOpen(false);
+                      openSettingsTab('models');
+                    }}
+                  >
+                    场景配置
+                  </button>
                 </div>
                 {modelChoices.length === 0 ? (
                   <button

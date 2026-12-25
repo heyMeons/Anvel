@@ -582,3 +582,42 @@ test('server hardening & port-change URL rehydration for BoardStorage and Worksp
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('POST /api/config/update persists role-based model selections and GET /api/config returns them', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-role-cfg-srv-'));
+  const server = await startDesktopServer({
+    workspaceDir: tmpDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+  try {
+    const updateRes = await apiJson(server.origin, server.token, 'POST', '/api/config/update', {
+      defaultProvider: 'codex-cli',
+      defaultModel: 'gpt-6.3-astra',
+      chatProvider: 'antigravity-cli',
+      chatModel: 'gemini-4-neon-high',
+      analysisProvider: 'codex-cli',
+      analysisModel: 'gpt-6.1-terra',
+    });
+    assert.equal(updateRes.status, 200);
+    assert.equal(updateRes.json.config.defaultProvider, 'codex-cli');
+    assert.equal(updateRes.json.config.defaultModel, 'gpt-6.3-astra');
+    assert.equal(updateRes.json.config.chatProvider, 'antigravity-cli');
+    assert.equal(updateRes.json.config.chatModel, 'gemini-4-neon-high');
+    assert.equal(updateRes.json.config.analysisProvider, 'codex-cli');
+    assert.equal(updateRes.json.config.analysisModel, 'gpt-6.1-terra');
+
+    const getRes = await apiJson(server.origin, server.token, 'GET', '/api/config');
+    assert.equal(getRes.status, 200);
+    assert.equal(getRes.json.config.analysisProvider, 'codex-cli');
+    assert.equal(getRes.json.config.analysisModel, 'gpt-6.1-terra');
+    assert.equal(getRes.json.config.chatProvider, 'antigravity-cli');
+    assert.equal(getRes.json.config.chatModel, 'gemini-4-neon-high');
+    assert.equal(getRes.json.config.defaultProvider, 'codex-cli');
+    assert.equal(getRes.json.config.defaultModel, 'gpt-6.3-astra');
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

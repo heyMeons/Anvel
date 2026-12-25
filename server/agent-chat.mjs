@@ -6,7 +6,7 @@ import { resolveGenerateInputs } from './dag.mjs';
 import { summarizeCanvasGraph } from './graph-mutations.mjs';
 import { runClaudePrint } from './providers/claude-cli.mjs';
 import { runGeminiPrint } from './providers/gemini-cli.mjs';
-import { getProviderCatalog, pickConnectedProvider } from './providers/index.mjs';
+import { getProviderCatalog, pickConnectedProvider, pickRecommendedModel } from './providers/index.mjs';
 import { findExecutableInPath, spawnCliProcess } from './providers/utils.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -279,22 +279,34 @@ export class AgentChatRunner {
     }
 
     const catalog = this.getCatalog();
+    const cfg = this.configStore?.getConfig() || null;
     const session = this.storage.loadChatSession();
-    const chosen = pickConnectedProvider(catalog, 'chat', provider || session.engine || null);
+    const chosen = pickConnectedProvider(
+      catalog,
+      'chat',
+      provider || cfg?.chatProvider || session.engine || null
+    );
     if (!chosen) {
       throw new Error('尚未接入可用的本地对话 CLI，请前往设置一键接入');
     }
 
-    const modelValid = model && (chosen.models || []).some((m) => m.id === model);
+    const models = Array.isArray(chosen.models) ? chosen.models : [];
+    const modelValid = model && models.some((m) => m.id === model);
+    const configModelValid =
+      chosen.id === cfg?.chatProvider &&
+      cfg?.chatModel &&
+      models.some((m) => m.id === cfg.chatModel);
     const sessionModelValid =
       chosen.id === session.engine &&
       session.model &&
-      (chosen.models || []).some((m) => m.id === session.model);
+      models.some((m) => m.id === session.model);
     const selectedModel = modelValid
       ? model
-      : sessionModelValid
-        ? session.model
-        : chosen.models?.[0]?.id || '';
+      : configModelValid
+        ? cfg.chatModel
+        : sessionModelValid
+          ? session.model
+          : pickRecommendedModel(chosen, 'chat') || models[0]?.id || '';
     const attachedNodes = this.#buildFocusedContext(canvas, focusedNodeIds);
 
     const userMsg = {

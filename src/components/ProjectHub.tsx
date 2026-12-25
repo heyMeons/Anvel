@@ -16,6 +16,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  SlidersHorizontal,
   Sun,
   Trash2,
   X,
@@ -129,7 +130,7 @@ export function ProjectHub() {
   const changeWorkspaceDir = useCanvasStore((s) => s.changeWorkspaceDir);
   const openInFileManager = useCanvasStore((s) => s.openInFileManager);
   const toggleSettings = useCanvasStore((s) => s.toggleSettings);
-  const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
+  const openSettingsTab = useCanvasStore((s) => s.openSettingsTab);
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
   const toggleFullscreen = useCanvasStore((s) => s.toggleFullscreen);
 
@@ -513,7 +514,7 @@ export function ProjectHub() {
           <button
             type="button"
             className={`mc-cli-pill ${connectedCount === 0 ? 'needs-setup' : ''}`}
-            onClick={() => setSettingsOpen(true)}
+            onClick={() => openSettingsTab('cli')}
           >
             <span
               className="nc-dot"
@@ -533,6 +534,16 @@ export function ProjectHub() {
                   ? `检测到 ${installedCount} 个 CLI`
                   : '配置本机 CLI'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            className="mc-cli-pill"
+            onClick={() => openSettingsTab('models')}
+            aria-label="模型配置"
+          >
+            <SlidersHorizontal size={12} />
+            <span>模型配置</span>
           </button>
 
           {hasItems && (

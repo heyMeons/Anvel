@@ -40,21 +40,39 @@ export function discoverCodexModels() {
     if (fs.existsSync(cachePath)) {
       const parsed = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
       const list = Array.isArray(parsed?.models) ? parsed.models : [];
+      const visible = list
+        .filter((item) => !item?.visibility || item.visibility === 'list')
+        .sort((a, b) => {
+          const pa = Number.isFinite(Number(a?.priority)) ? Number(a.priority) : 999;
+          const pb = Number.isFinite(Number(b?.priority)) ? Number(b.priority) : 999;
+          return pa - pb;
+        });
+
       const seen = new Set();
       const models = [];
 
+      const defaultEntry = defaultModel
+        ? visible.find((item) => String(item.slug || item.id || '').trim() === defaultModel)
+        : null;
       if (defaultModel) {
         seen.add(defaultModel);
-        models.push({ id: defaultModel, label: `${defaultModel} (默认)` });
+        const displayName = defaultEntry?.display_name
+          ? String(defaultEntry.display_name)
+          : defaultModel;
+        models.push({
+          id: defaultModel,
+          label: `${displayName} (默认)`,
+          ...(defaultEntry?.description ? { description: String(defaultEntry.description) } : {}),
+        });
       }
-      for (const item of list) {
-        if (item.visibility && item.visibility !== 'list') continue;
+      for (const item of visible) {
         const slug = String(item.slug || item.id || '').trim();
         if (!slug || seen.has(slug)) continue;
         seen.add(slug);
         models.push({
           id: slug,
           label: item.display_name ? String(item.display_name) : slug,
+          ...(item.description ? { description: String(item.description) } : {}),
         });
       }
       if (models.length > 0) return models;

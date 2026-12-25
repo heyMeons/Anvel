@@ -33,7 +33,7 @@ import {
   resolveImageInputsPreview,
   resolvePromptPreview,
 } from '../../lib/dag';
-import { EMPTY_MEDIA_HEIGHT, snapHeightToGrid } from '../../lib/grid';
+import { EMPTY_MEDIA_HEIGHT } from '../../lib/grid';
 import { describeJobError } from '../../lib/job-error';
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
@@ -103,7 +103,6 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
-  const imgRef = useRef<HTMLImageElement | null>(null);
   const spreadRef = useRef<HTMLDivElement | null>(null);
   const { onPointerDown } = useClickVsDrag();
 
@@ -130,7 +129,6 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const [dockPanel, setDockPanel] = useState<DockPanelState>(null);
   const [activeChip, setActiveChip] = useState<string | null>(null);
   const [versionsExpanded, setVersionsExpanded] = useState(false);
-  const [imageSnappedHeight, setImageSnappedHeight] = useState<number>(EMPTY_MEDIA_HEIGHT);
 
   const refItems = useMemo(() => resolveImageInputsPreview(nodes, edges, id), [nodes, edges, id]);
   // Each wired prompt input (prompt / concat node, or one analysis dimension of an image) as its own chip
@@ -185,23 +183,6 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
     versions.find((v) => v.id === data.activeVersionId) || versions[versions.length - 1] || null;
   const hasImage = Boolean(activeVersion?.url);
   const panelVisible = hasImage && isAnalysisPanelVisible(data.analysis, linkedHandles);
-
-  const updateSnappedHeightFromNatural = (nw: number, nh: number) => {
-    if (!nw || !nh) return;
-    const scaledH = Math.min(640, (358 * nh) / nw);
-    setImageSnappedHeight(snapHeightToGrid(scaledH, 120));
-  };
-
-  useEffect(() => {
-    if (!hasImage) {
-      setImageSnappedHeight(EMPTY_MEDIA_HEIGHT);
-      return;
-    }
-    const imgEl = imgRef.current;
-    if (imgEl && imgEl.complete && imgEl.naturalWidth > 0) {
-      updateSnappedHeightFromNatural(imgEl.naturalWidth, imgEl.naturalHeight);
-    }
-  }, [hasImage, activeVersion?.url]);
 
   const activeJob = useMemo(() => {
     const matching = Object.values(jobs).filter((j) => j.nodeId === id);
@@ -451,12 +432,12 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
         </div>
       )}
 
-      {/* Grounded matte artboard card (auto-sizes height snapped to 20px grid) */}
+      {/* Grounded matte artboard card (natural aspect ratio when image is loaded) */}
       <div
         className={`nc-board nc-board-media ${hasImage ? 'has-image' : ''} ${selected ? 'is-selected' : ''} ${
           panelVisible ? 'has-analysis-panel' : ''
         }`}
-        style={{ height: hasImage ? imageSnappedHeight : EMPTY_MEDIA_HEIGHT }}
+        style={hasImage ? undefined : { height: EMPTY_MEDIA_HEIGHT }}
       >
         <Handle
           type="target"
@@ -494,18 +475,12 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
         <div className={`nc-media-stage ${hasImage ? 'has-image' : ''}`}>
           {hasImage && activeVersion?.url ? (
             <img
-              ref={imgRef}
               src={activeVersion.url}
               alt={data.title || '图片'}
               draggable={false}
+              decoding="async"
               onPointerDown={onPointerDown}
               onDoubleClick={openMediaLightbox}
-              onLoad={(e) =>
-                updateSnappedHeightFromNatural(
-                  e.currentTarget.naturalWidth,
-                  e.currentTarget.naturalHeight
-                )
-              }
             />
           ) : (
             <div className="nc-media-empty">

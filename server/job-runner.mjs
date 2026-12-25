@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { resolveGenerateInputs, topoSortGenerateNodes } from './dag.mjs';
 import { hydrateCanvasUrls } from './graph-mutations.mjs';
-import { getProviderCatalog, pickConnectedProvider, runCliProvider } from './providers/index.mjs';
+import {
+  getProviderCatalog,
+  pickConnectedProvider,
+  pickRecommendedModel,
+  runCliProvider,
+} from './providers/index.mjs';
 
 export class JobRunner {
   constructor({ storage, broadcast, formatAssetUrl, configStore = null, getCatalog = null, boardPath = '' }) {
@@ -50,17 +55,32 @@ export class JobRunner {
 
   #resolveExecutableProvider(requestedProvider, requestedModel) {
     const catalog = this.getCatalog();
-    const picked = pickConnectedProvider(catalog, 'imageGen', requestedProvider || null);
+    const cfg = this.configStore?.getConfig() || null;
+    const picked = pickConnectedProvider(
+      catalog,
+      'imageGen',
+      requestedProvider || cfg?.defaultProvider || null
+    );
     if (!picked) {
       throw new Error('尚未接入支持生图的本地 CLI，请前往设置一键接入 Antigravity CLI 或 Codex CLI');
     }
-    const useOriginalModel =
+    const models = Array.isArray(picked.models) ? picked.models : [];
+    const useRequestedModel =
       picked.id === requestedProvider &&
       requestedModel &&
-      (picked.models || []).some((m) => m.id === requestedModel);
+      models.some((m) => m.id === requestedModel);
+    const useConfigModel =
+      picked.id === cfg?.defaultProvider &&
+      cfg?.defaultModel &&
+      models.some((m) => m.id === cfg.defaultModel);
+    const resolvedModel = useRequestedModel
+      ? requestedModel
+      : useConfigModel
+        ? cfg.defaultModel
+        : pickRecommendedModel(picked, 'imageGen') || models[0]?.id || '';
     return {
       provider: picked.id,
-      model: useOriginalModel ? requestedModel : picked.models?.[0]?.id || '',
+      model: resolvedModel,
       binaryPath: picked.binaryPath,
       providerName: picked.name,
     };

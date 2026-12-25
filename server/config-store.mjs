@@ -64,6 +64,8 @@ export function createDefaultConfig(workspaceDir) {
     theme: 'dark',
     defaultProvider: null,
     defaultModel: null,
+    analysisProvider: null,
+    analysisModel: null,
     chatProvider: null,
     chatModel: null,
     devSourceDir: null,
@@ -103,6 +105,14 @@ function normalizeConfig(raw, workspaceDir) {
     defaultModel:
       typeof raw.defaultModel === 'string' && raw.defaultModel.trim()
         ? raw.defaultModel.trim()
+        : null,
+    analysisProvider:
+      typeof raw.analysisProvider === 'string' && raw.analysisProvider.trim()
+        ? raw.analysisProvider.trim()
+        : null,
+    analysisModel:
+      typeof raw.analysisModel === 'string' && raw.analysisModel.trim()
+        ? raw.analysisModel.trim()
         : null,
     chatProvider:
       typeof raw.chatProvider === 'string' && raw.chatProvider.trim()

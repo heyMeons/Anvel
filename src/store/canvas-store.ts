@@ -30,11 +30,13 @@ import type {
   FsListPayload,
   GenerationJob,
   LightboxState,
+  ModelRole,
   ProviderCapabilities,
   ProviderId,
   ProviderInfo,
   ProviderTestResult,
   RuntimeInfo,
+  SettingsTab,
 } from '../types';
 
 const CLIENT_ID = `client-${Math.random().toString(36).slice(2, 10)}`;
@@ -69,23 +71,81 @@ function cloneSnapshot(nodes: CanvasNode[], edges: CanvasEdge[]): GraphSnapshot 
   };
 }
 
+const ROLE_MODEL_PRIORITY: Record<ModelRole, RegExp[]> = {
+  chat: [
+    /neon-high/i,
+    /neon-xhigh/i,
+    /carbon-high/i,
+    /opus.*high/i,
+    /opus/i,
+    /gpt-6\.3-astra/i,
+    /gpt-6\.2-astra/i,
+    /astra/i,
+    /2\.5-pro/i,
+    /sonnet.*high/i,
+    /carbon-medium/i,
+  ],
+  analysis: [
+    /hydrogen-low/i,
+    /hydrogen-medium/i,
+    /carbon-low/i,
+    /helium-low/i,
+    /sonnet.*low/i,
+    /gpt-6\.1-terra/i,
+    /gpt-6\.2-sol/i,
+    /gpt-6-luna/i,
+    /luna/i,
+    /haiku/i,
+    /flash/i,
+    /\blow\b|-low$/i,
+  ],
+  imageGen: [
+    /carbon-medium/i,
+    /hydrogen-medium/i,
+    /gpt-6\.3-astra/i,
+    /gpt-6\.2-sol/i,
+    /sol/i,
+    /medium/i,
+  ],
+};
+
+export function pickRecommendedModelClient(provider: ProviderInfo, role: ModelRole): string {
+  const models = Array.isArray(provider?.models) ? provider.models : [];
+  if (models.length === 0) return '';
+  const patterns = ROLE_MODEL_PRIORITY[role] || ROLE_MODEL_PRIORITY.chat;
+  for (const pattern of patterns) {
+    const matched = models.find((m) => pattern.test(String(m?.id || '')));
+    if (matched?.id) return matched.id;
+  }
+  return models[0]?.id || '';
+}
+
 export function resolveDefaultProvider(
   providers: ProviderInfo[],
   capability: keyof ProviderCapabilities,
-  preferredId?: ProviderId | string | null
+  preferredId?: ProviderId | string | null,
+  preferredModel?: string | null
 ): { provider: ProviderId | ''; model: string } {
   const isReady = (p: ProviderInfo) =>
     Boolean(p.connected && p.installed && p.capabilities?.[capability]);
 
+  const pickModel = (p: ProviderInfo) => {
+    const models = Array.isArray(p.models) ? p.models : [];
+    if (preferredModel && models.some((m) => m.id === preferredModel)) {
+      return preferredModel;
+    }
+    return pickRecommendedModelClient(p, capability);
+  };
+
   if (preferredId) {
     const exact = providers.find((p) => p.id === preferredId && isReady(p));
     if (exact) {
-      return { provider: exact.id, model: exact.models?.[0]?.id || '' };
+      return { provider: exact.id, model: pickModel(exact) };
     }
   }
   const first = providers.find(isReady);
   if (first) {
-    return { provider: first.id, model: first.models?.[0]?.id || '' };
+    return { provider: first.id, model: pickRecommendedModelClient(first, capability) };
   }
   return { provider: '', model: '' };
 }
@@ -140,6 +200,7 @@ interface CanvasStoreState {
   shortcutsOpen: boolean;
   searchOpen: boolean;
   settingsOpen: boolean;
+  settingsTab: SettingsTab;
   runtimeInfo: RuntimeInfo | null;
   past: GraphSnapshot[];
   future: GraphSnapshot[];
@@ -253,6 +314,14 @@ interface CanvasStoreState {
   setSearchOpen: (open: boolean) => void;
   toggleSettings: () => void;
   setSettingsOpen: (open: boolean) => void;
+  setSettingsTab: (tab: SettingsTab) => void;
+  openSettingsTab: (tab?: SettingsTab) => void;
+  setRoleModel: (
+    role: ModelRole,
+    provider: ProviderId | null,
+    model: string | null
+  ) => Promise<void>;
+  applyDefaultImageModelToBoard: () => void;
 
   openLightbox: (state: LightboxState) => void;
   closeLightbox: () => void;
@@ -448,12 +517,13 @@ function backfillEmptyGenerateNodes(
   providers: ProviderInfo[],
   config: AppConfig | null
 ): { nodes: CanvasNode[]; changed: boolean } {
-  const picked = resolveDefaultProvider(providers, 'imageGen', config?.defaultProvider);
+  const picked = resolveDefaultProvider(
+    providers,
+    'imageGen',
+    config?.defaultProvider,
+    config?.defaultModel
+  );
   if (!picked.provider) return { nodes, changed: false };
-  const pickedModel =
-    picked.provider === config?.defaultProvider && config?.defaultModel
-      ? config.defaultModel
-      : picked.model;
   let changed = false;
   const nextNodes = nodes.map((n) => {
     if (n.type === 'generate' && !n.data.provider) {
@@ -463,7 +533,7 @@ function backfillEmptyGenerateNodes(
         data: {
           ...n.data,
           provider: picked.provider,
-          model: n.data.model || pickedModel,
+          model: n.data.model || picked.model,
         },
       } as CanvasNode;
     }
@@ -535,16 +605,17 @@ function makeDefaultNodeData(
       ...initialData,
     };
   }
-  const picked = resolveDefaultProvider(providers, 'imageGen', config?.defaultProvider);
-  const pickedModel =
-    picked.provider && picked.provider === config?.defaultProvider && config?.defaultModel
-      ? config.defaultModel
-      : picked.model;
+  const picked = resolveDefaultProvider(
+    providers,
+    'imageGen',
+    config?.defaultProvider,
+    config?.defaultModel
+  );
   return {
     title: '空白图片',
     role: 'reference',
     provider: picked.provider,
-    model: pickedModel,
+    model: picked.model,
     aspectRatio: 'auto',
     count: 1,
     extraPrompt: '',
@@ -692,6 +763,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   shortcutsOpen: false,
   searchOpen: false,
   settingsOpen: false,
+  settingsTab: 'models',
   runtimeInfo: null,
   past: [],
   future: [],
@@ -897,7 +969,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const defaultChat = resolveDefaultProvider(
       payload.providers || [],
       'chat',
-      payload.config?.chatProvider
+      payload.config?.chatProvider,
+      payload.config?.chatModel
     );
     set({
       workspaceDir: payload.workspaceDir,
@@ -915,12 +988,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       theme,
       projectsLoading: false,
       chatProvider: defaultChat.provider,
-      chatModel:
-        defaultChat.provider &&
-        defaultChat.provider === payload.config?.chatProvider &&
-        payload.config?.chatModel
-          ? payload.config.chatModel
-          : defaultChat.model,
+      chatModel: defaultChat.model,
     });
   },
 
@@ -1092,7 +1160,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       const defaultGen = resolveDefaultProvider(
         state.providers,
         'imageGen',
-        state.config?.defaultProvider
+        state.config?.defaultProvider,
+        state.config?.defaultModel
       );
       const nextNodes = normalizeLegacyImageNodes(
         (res.canvas?.nodes || []).map((n) => ({
@@ -1268,19 +1337,30 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const prevOrigin = get().httpOrigin;
     const prevToken = get().token;
     const providers = payload.providers || [];
-    const defaultGen = resolveDefaultProvider(providers, 'imageGen', payload.config?.defaultProvider);
+    const defaultGen = resolveDefaultProvider(
+      providers,
+      'imageGen',
+      payload.config?.defaultProvider,
+      payload.config?.defaultModel
+    );
     const defaultChat = resolveDefaultProvider(
       providers,
       'chat',
-      payload.chatSession?.engine || payload.config?.chatProvider
+      payload.config?.chatProvider || payload.chatSession?.engine,
+      payload.config?.chatModel || payload.chatSession?.model
     );
     const chosenChatModels =
       providers.find((p) => p.id === defaultChat.provider)?.models || [];
-    const sessionModel = payload.chatSession?.model || get().chatModel;
+    const sessionModel =
+      defaultChat.provider === payload.config?.chatProvider && payload.config?.chatModel
+        ? payload.config.chatModel
+        : defaultChat.provider === payload.chatSession?.engine && payload.chatSession?.model
+          ? payload.chatSession.model
+          : defaultChat.model || get().chatModel;
     const resolvedChatModel =
       chosenChatModels.some((m) => m.id === sessionModel)
         ? sessionModel
-        : chosenChatModels[0]?.id || defaultChat.model;
+        : defaultChat.model;
 
     const rawNodes = normalizeLegacyImageNodes(
       (payload.canvas?.nodes || []) as CanvasNode[],
@@ -1361,7 +1441,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       return;
     }
     const selectedSet = new Set(state.nodes.filter((n) => n.selected).map((n) => n.id));
-    const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
+    const defaultGen = resolveDefaultProvider(
+      state.providers,
+      'imageGen',
+      state.config?.defaultProvider,
+      state.config?.defaultModel
+    );
     const mergedNodes = normalizeLegacyImageNodes(
       (canvas.nodes || []).map((n) => ({
         ...n,
@@ -1736,7 +1821,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const genId = `generate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const imageCount = sources.filter((n) => n.type === 'image' || n.type === 'generate').length;
     const promptCount = sources.filter((n) => n.type === 'prompt' || n.type === 'concat').length;
-    const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
+    const defaultGen = resolveDefaultProvider(
+      state.providers,
+      'imageGen',
+      state.config?.defaultProvider,
+      state.config?.defaultModel
+    );
 
     const genNode: CanvasNode = {
       id: genId,
@@ -1821,7 +1911,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
     const maxX = selected.reduce((m, n) => Math.max(m, n.position.x), 120);
     const minY = selected.reduce((m, n) => Math.min(m, n.position.y), 80);
-    const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
+    const defaultGen = resolveDefaultProvider(
+      state.providers,
+      'imageGen',
+      state.config?.defaultProvider,
+      state.config?.defaultModel
+    );
 
     const newNodes: CanvasNode[] = [];
     const newEdges: CanvasEdge[] = [];
@@ -1921,7 +2016,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       if (nextDismissed.length !== get().dismissedFiles.length) {
         set({ dismissedFiles: nextDismissed });
       }
-      const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
+      const defaultGen = resolveDefaultProvider(
+      state.providers,
+      'imageGen',
+      state.config?.defaultProvider,
+      state.config?.defaultModel
+    );
 
       if (options.connectToNodeId) {
         const latest = get();
@@ -2122,7 +2222,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const dim = source.data.analysis?.dimensions?.find((d) => d.key === key);
     const label = key === 'all' ? '全部维度' : dim?.label;
     if (!label) return;
-    const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
+    const defaultGen = resolveDefaultProvider(
+      state.providers,
+      'imageGen',
+      state.config?.defaultProvider,
+      state.config?.defaultModel
+    );
     const pos = findFreeSlot(state.nodes, source.position.x + ANALYSIS_COLUMN_GAP, source.position.y);
     const newId = `generate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const genNode = {
@@ -2169,13 +2274,33 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   toggleChat: () => set((s) => ({ chatOpen: !s.chatOpen })),
 
   setChatModel: (chatModel, provider) => {
-    const nextProvider = provider || get().chatProvider;
-    set({ chatModel, ...(nextProvider ? { chatProvider: nextProvider } : {}) });
+    const nextProvider = (provider || get().chatProvider) as ProviderId | '';
+    set((s) => ({
+      chatModel,
+      ...(nextProvider ? { chatProvider: nextProvider } : {}),
+      ...(s.config
+        ? {
+            config: {
+              ...s.config,
+              chatProvider: (nextProvider || null) as ProviderId | null,
+              chatModel,
+            },
+          }
+        : {}),
+    }));
     if (get().serviceState === 'running') {
       void desktopClient
-        .request('POST', '/api/config/update', {
+        .request<{ config?: AppConfig; providers?: ProviderInfo[] }>('POST', '/api/config/update', {
           chatProvider: nextProvider || null,
           chatModel,
+        })
+        .then((res) => {
+          if (res?.config) {
+            set({
+              config: res.config,
+              ...(res.providers ? { providers: res.providers } : {}),
+            });
+          }
         })
         .catch(() => {});
     }
@@ -2263,8 +2388,101 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   toggleShortcuts: () => set((s) => ({ shortcutsOpen: !s.shortcutsOpen })),
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),
-  toggleSettings: () => set((s) => ({ settingsOpen: !s.settingsOpen })),
+  toggleSettings: () =>
+    set((s) => {
+      if (s.settingsOpen) return { settingsOpen: false };
+      const hasConnected = s.providers.some((p) => p.connected && p.installed);
+      return { settingsOpen: true, settingsTab: hasConnected ? 'models' : 'cli' };
+    }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
+  openSettingsTab: (tab) =>
+    set((s) => {
+      const hasConnected = s.providers.some((p) => p.connected && p.installed);
+      return {
+        settingsOpen: true,
+        settingsTab: tab || (hasConnected ? 'models' : 'cli'),
+      };
+    }),
+
+  setRoleModel: async (role, provider, model) => {
+    const patch: Partial<AppConfig> =
+      role === 'chat'
+        ? { chatProvider: provider, chatModel: model }
+        : role === 'analysis'
+          ? { analysisProvider: provider, analysisModel: model }
+          : { defaultProvider: provider, defaultModel: model };
+    set((s) => ({
+      ...(s.config ? { config: { ...s.config, ...patch } } : {}),
+      ...(role === 'chat'
+        ? {
+            chatProvider: (provider || '') as ProviderId | '',
+            chatModel: model || '',
+          }
+        : {}),
+    }));
+    if (get().serviceState !== 'running') return;
+    try {
+      const res = await desktopClient.request<{ config: AppConfig; providers: ProviderInfo[] }>(
+        'POST',
+        '/api/config/update',
+        patch
+      );
+      set(() => ({
+        config: res.config,
+        providers: res.providers,
+        ...(role === 'chat'
+          ? (() => {
+              const resolved = resolveDefaultProvider(
+                res.providers,
+                'chat',
+                res.config?.chatProvider,
+                res.config?.chatModel
+              );
+              return { chatProvider: resolved.provider, chatModel: resolved.model };
+            })()
+          : {}),
+      }));
+    } catch (err) {
+      get().pushToast('error', `保存模型配置失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  applyDefaultImageModelToBoard: () => {
+    const state = get();
+    const genNodes = state.nodes.filter((n) => n.type === 'generate');
+    if (genNodes.length === 0) {
+      state.pushToast('info', '当前画板还没有生图节点');
+      return;
+    }
+    const picked = resolveDefaultProvider(
+      state.providers,
+      'imageGen',
+      state.config?.defaultProvider,
+      state.config?.defaultModel
+    );
+    if (!picked.provider) {
+      state.pushToast('info', '请先接入支持生图的本地 CLI');
+      return;
+    }
+    state.pushHistory();
+    set({
+      nodes: state.nodes.map((n) =>
+        n.type === 'generate'
+          ? ({
+              ...n,
+              data: {
+                ...n.data,
+                provider: picked.provider,
+                model: picked.model,
+              },
+            } as CanvasNode)
+          : n
+      ),
+    });
+    scheduleSave(get, set);
+    state.pushToast('success', `已将当前画板 ${genNodes.length} 个图片节点切换为默认生图模型`);
+  },
 
   refreshProviders: async () => {
     set({ refreshingProviders: true });
@@ -2275,13 +2493,18 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         {}
       );
       const installed = res.providers.filter((p) => p.installed).length;
-      const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      const chatDef = resolveDefaultProvider(
+        res.providers,
+        'chat',
+        res.config?.chatProvider || get().chatProvider,
+        res.config?.chatModel || get().chatModel
+      );
       set({
         providers: res.providers,
         config: res.config,
         refreshingProviders: false,
         chatProvider: chatDef.provider,
-        chatModel: chatDef.provider === get().chatProvider && get().chatModel ? get().chatModel : chatDef.model,
+        chatModel: chatDef.model,
       });
       if (get().settingsOpen) {
         get().pushToast('success', `扫描完成，检测到 ${installed} 个本地 Agent CLI`);
@@ -2303,7 +2526,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         providerId,
         ...(customPath !== undefined ? { customPath } : {}),
       });
-      const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      const chatDef = resolveDefaultProvider(
+        res.providers,
+        'chat',
+        res.config?.chatProvider || get().chatProvider,
+        res.config?.chatModel || get().chatModel
+      );
       const backfilled = backfillEmptyGenerateNodes(get().nodes, res.providers, res.config);
       set((s) => ({
         providers: res.providers,
@@ -2311,7 +2539,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         testingProviderId: null,
         lastTestResult: { ...s.lastTestResult, [providerId]: res.test },
         chatProvider: chatDef.provider,
-        chatModel: s.chatProvider === chatDef.provider && s.chatModel ? s.chatModel : chatDef.model,
+        chatModel: chatDef.model,
         ...(backfilled.changed ? { nodes: backfilled.nodes } : {}),
       }));
       if (backfilled.changed && get().activeBoard) {
@@ -2334,12 +2562,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         '/api/providers/disconnect',
         { providerId }
       );
-      const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      const chatDef = resolveDefaultProvider(
+        res.providers,
+        'chat',
+        res.config?.chatProvider || get().chatProvider,
+        res.config?.chatModel || get().chatModel
+      );
       set({
         providers: res.providers,
         config: res.config,
         chatProvider: chatDef.provider,
-        chatModel: chatDef.provider === get().chatProvider ? get().chatModel : chatDef.model,
+        chatModel: chatDef.model,
       });
       const pName = res.providers.find((p) => p.id === providerId)?.name || providerId;
       get().pushToast('info', `已断开 ${pName}`);
@@ -2356,13 +2589,18 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         {}
       );
       const connectedCount = res.providers.filter((p) => p.connected).length;
-      const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      const chatDef = resolveDefaultProvider(
+        res.providers,
+        'chat',
+        res.config?.chatProvider || get().chatProvider,
+        res.config?.chatModel || get().chatModel
+      );
       const backfilled = backfillEmptyGenerateNodes(get().nodes, res.providers, res.config);
       set({
         providers: res.providers,
         config: res.config,
         chatProvider: chatDef.provider,
-        chatModel: chatDef.provider === get().chatProvider && get().chatModel ? get().chatModel : chatDef.model,
+        chatModel: chatDef.model,
         ...(backfilled.changed ? { nodes: backfilled.nodes } : {}),
       });
       if (backfilled.changed && get().activeBoard) {

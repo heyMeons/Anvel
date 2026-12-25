@@ -14,6 +14,7 @@ import {
   Minimize2,
   Moon,
   Settings,
+  SlidersHorizontal,
   Sparkles,
   Sun,
   Trash2,
@@ -54,6 +55,7 @@ export function Toolbar() {
   const autoLayout = useCanvasStore((s) => s.autoLayout);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const toggleSettings = useCanvasStore((s) => s.toggleSettings);
+  const openSettingsTab = useCanvasStore((s) => s.openSettingsTab);
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
   const toggleFullscreen = useCanvasStore((s) => s.toggleFullscreen);
 
@@ -114,7 +116,12 @@ export function Toolbar() {
         : selectedImages;
 
   const connectedCount = providers.filter((p) => p.connected && p.installed).length;
-  const defaultGen = resolveDefaultProvider(providers, 'imageGen', config?.defaultProvider);
+  const defaultGen = resolveDefaultProvider(
+    providers,
+    'imageGen',
+    config?.defaultProvider,
+    config?.defaultModel
+  );
   const settingsShortcut = formatShortcut(['mod', ',']);
   const mergeShortcut = formatShortcut(['mod', 'L']);
   const layoutShortcut = formatShortcut(['alt', 'shift', 'F']);
@@ -313,8 +320,18 @@ export function Toolbar() {
         </span>
       </div>
 
-      {/* Top-Right Minimal Controls: Settings + Theme + Fullscreen */}
+      {/* Top-Right Minimal Controls: Models + Settings + Theme + Fullscreen */}
       <div className="nc-hud-top-right nc-glass">
+        <button
+          type="button"
+          className="nc-tool-btn nc-tip nc-tip-bottom-right"
+          data-tip="模型配置（Agent / 分析 / 生图）"
+          onClick={() => openSettingsTab('models')}
+          aria-label="模型配置"
+        >
+          <SlidersHorizontal size={15} />
+        </button>
+
         <button
           type="button"
           className={`nc-tool-btn nc-tip nc-tip-bottom-right ${settingsOpen ? 'is-active' : ''}`}

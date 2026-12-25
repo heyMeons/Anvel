@@ -781,7 +781,16 @@ export async function startDesktopServer({
         }
         if (pathname === '/api/analyze') {
           ensureActiveBoard(body.path || null);
-          sendJson(req, res, 200, analysisRunner.start({ nodeId: body.nodeId }));
+          sendJson(
+            req,
+            res,
+            200,
+            analysisRunner.start({
+              nodeId: body.nodeId,
+              provider: body.provider,
+              model: body.model,
+            })
+          );
           return;
         }
         if (pathname === '/api/chat/get') {

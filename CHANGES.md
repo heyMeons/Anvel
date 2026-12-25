@@ -1,5 +1,19 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 13:25 — Meon Canvas 1.2：图片原比例去黑边与分场景模型配置入口
+- **改动步骤**：
+  1. **修复图片卡片黑边（原比例自适应高度）**：移除 `GenerateNode` 对加载完成图片的 20px 网格向上取整（`snapHeightToGrid`）与 `640px` 高度上限钳制，保留宽度 `360px` 与空卡 `240px` 高度；`.nc-board-media.has-image` / `.nc-board-ref.has-image` / `.nc-media-stage.has-image` 改为 `height: auto; display: block; line-height: 0; background: transparent;`，`img` 改为 `width: 100%; height: auto; max-height: none; display: block;` 并补 `decoding="async"`。
+  2. **后端分场景模型配置与路由**：`config-store.mjs` 新增 `analysisProvider`/`analysisModel`（复用既有 `chat*`/`default*` 字段保持兼容）；`codex-cli.mjs` 按 `priority` 排序并输出全部可见 GPT 模型的 `display_name` 与 `description`；`providers/index.mjs` 新增 `pickRecommendedModel` 与 `resolveRoleModel` 按场景智能推荐（Agent 偏推理、画面分析偏低延迟视觉提取、默认生图偏均衡调度）；打通 `analysis.mjs`（支持按配置路由及记录 `model`）、`job-runner.mjs`、`agent-chat.mjs` 与 `/api/analyze`。
+  3. **前端三 Tab 设置与多处直达入口**：`SettingsModal` 拆分为「模型配置 / CLI 接入 / 目录与服务」，在「模型配置」提供 **Agent 模型 / 画面分析模型 / 默认生图模型** 三张配置卡（引擎 + 版本双下拉 + 一键恢复推荐 + 画板节点批量同步）；`ProjectHub` 顶栏、`Toolbar` 右上角与 `AgentChatPanel` 模型弹窗均补直达入口；`CLI 接入` 模型列表改为只读预览并引导前往「模型配置」。
+  4. **自主假设与能力边界如实说明**：`agy`（Antigravity CLI）通过内置 `image-generator` 自动调用 Nano Banana 系列，暂未暴露手动锁定 2.5 / 3.0 的 CLI 参数，故 UI 不造假选项，改为如实提示当前下拉控制外层编排与调度速度；Codex CLI 同步本机 `models_cache.json` 的全部 9 个可见版本供自由切换。
+- **涉及范围**：`src/components/nodes/GenerateNode.tsx`、`src/components/nodes/ImageNode.tsx`、`src/components/SettingsModal.tsx`、`src/components/Toolbar.tsx`、`src/components/ProjectHub.tsx`、`src/components/AgentChatPanel.tsx`、`src/store/canvas-store.ts`、`src/styles/app.css`、`src/types.ts`、`server/config-store.mjs`、`server/providers/codex-cli.mjs`、`server/providers/index.mjs`、`server/analysis.mjs`、`server/job-runner.mjs`、`server/agent-chat.mjs`、`server/desktop-server.mjs`、`tests/providers.test.mjs`、`tests/analysis.test.mjs`、`tests/desktop-server.test.mjs`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `a94edda`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`tsc --noEmit && vite build`，`dist/app.html` `725.55 kB` / gzip `205.64 kB`）。
+  - `npm test` 通过：**25/25**（8.4s，新增 `pickRecommendedModel`、`ConfigStore` 角色持久化、`AnalysisRunner` 优先级与 `/api/config/update` 往返测试）。
+  - 浏览器像素与交互验收（1280×800，隔离 `os.tmpdir()`）：16:9（640×360）、21:9（630×270）、9:16（360×640）三张白底彩边图与 `PromptNode` 宽度均为精确 `360.00px`，`img` 与 `stage` 宽高差 `0px`，渲染比例误差 `< 0.0002`，零黑边；「模型配置」在深/浅模式、ProjectHub 与画布工具栏入口、标签往返、刷新持久化、`同步到当前画板（3）` 全部通过，0 控制台报错。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`（102M）、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`（112M）。
+
 ## 2026-12-25 13:03 — Meon Canvas 1.1：Swarm 全面审计修复、P0 启动超时根治、嵌套文件夹与任意目录挂载升级
 - **改动步骤**：
   1. **根治实机 P0「本地服务启动超时」**：定位并修复 `desktop/main.mjs` 中 `utilityProcess.fork` 误将 `cwd` 设为 `app.asar` 文件导致打包版静默超时的问题，改为 `useLocalServer ? devDir : (app.isPackaged ? process.resourcesPath : APP_ROOT)`；补齐 `spawn`/`error` 诊断、`startingPromise` 防重入锁、尾部 8KB `stderr` 截断与剔除透传 `ELECTRON_RUN_AS_NODE`；`package.json` 补 `NSDocumentsFolderUsageDescription` 并改 `identity: "-"` 绑定 `Info.plist` 与 `com.meon.canvas`。

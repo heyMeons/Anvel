@@ -6,6 +6,8 @@ export type ProviderId = 'antigravity-cli' | 'codex-cli' | 'claude-cli' | 'gemin
 export type AspectRatio = 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 export type ImageCount = 1 | 2 | 3 | 4;
 export type DesktopView = 'launcher' | 'projects' | 'canvas';
+export type ModelRole = 'chat' | 'analysis' | 'imageGen';
+export type SettingsTab = 'models' | 'cli' | 'workspace';
 
 export interface GeneratedVersion {
   id: string;
@@ -132,6 +134,7 @@ export interface CanvasDocument {
 export interface ProviderModelOption {
   id: string;
   label: string;
+  description?: string;
 }
 
 export interface ProviderCapabilities {
@@ -180,6 +183,8 @@ export interface AppConfig {
   theme: 'dark' | 'light';
   defaultProvider: ProviderId | null;
   defaultModel: string | null;
+  analysisProvider: ProviderId | null;
+  analysisModel: string | null;
   chatProvider: ProviderId | null;
   chatModel: string | null;
   devSourceDir: string | null;

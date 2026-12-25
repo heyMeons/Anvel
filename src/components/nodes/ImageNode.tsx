@@ -85,6 +85,7 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
               src={data.url}
               alt={data.title || '参考图'}
               draggable={false}
+              decoding="async"
               onPointerDown={onPointerDown}
               onDoubleClick={openOriginalLightbox}
             />

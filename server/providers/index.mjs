@@ -239,6 +239,75 @@ export function pickConnectedProvider(catalog, capability, preferredId = null) {
   return list.find(matches) || null;
 }
 
+const ROLE_MODEL_PRIORITY = {
+  chat: [
+    /neon-high/i,
+    /neon-xhigh/i,
+    /carbon-high/i,
+    /opus.*high/i,
+    /opus/i,
+    /gpt-6\.3-astra/i,
+    /gpt-6\.2-astra/i,
+    /astra/i,
+    /2\.5-pro/i,
+    /sonnet.*high/i,
+    /carbon-medium/i,
+  ],
+  analysis: [
+    /hydrogen-low/i,
+    /hydrogen-medium/i,
+    /carbon-low/i,
+    /helium-low/i,
+    /sonnet.*low/i,
+    /gpt-6\.1-terra/i,
+    /gpt-6\.2-sol/i,
+    /gpt-6-luna/i,
+    /luna/i,
+    /haiku/i,
+    /flash/i,
+    /\blow\b|-low$/i,
+  ],
+  imageGen: [
+    /carbon-medium/i,
+    /hydrogen-medium/i,
+    /gpt-6\.3-astra/i,
+    /gpt-6\.2-sol/i,
+    /sol/i,
+    /medium/i,
+  ],
+};
+
+/**
+ * Pick a sensible default model id for a role (`chat` | `analysis` | `imageGen`).
+ */
+export function pickRecommendedModel(provider, role = 'chat') {
+  const models = Array.isArray(provider?.models) ? provider.models : [];
+  if (models.length === 0) return '';
+  const patterns = ROLE_MODEL_PRIORITY[role] || ROLE_MODEL_PRIORITY.chat;
+  for (const pattern of patterns) {
+    const matched = models.find((m) => pattern.test(String(m?.id || '')));
+    if (matched?.id) return matched.id;
+  }
+  return models[0]?.id || '';
+}
+
+/**
+ * Resolve both connected provider and effective model id for a scenario role.
+ */
+export function resolveRoleModel(catalog, role, { preferredProvider = null, preferredModel = null } = {}) {
+  const picked = pickConnectedProvider(catalog, role, preferredProvider || null);
+  if (!picked) return { provider: null, model: '' };
+  const models = Array.isArray(picked.models) ? picked.models : [];
+  const canUsePreferredModel =
+    picked.id === preferredProvider &&
+    preferredModel &&
+    (models.length === 0 || models.some((m) => m.id === preferredModel));
+  return {
+    provider: picked,
+    model: canUsePreferredModel ? preferredModel : pickRecommendedModel(picked, role),
+  };
+}
+
 export async function runCliProvider(providerId, params) {
   if (providerId === 'antigravity-cli') {
     return generateWithAntigravityCli(params);

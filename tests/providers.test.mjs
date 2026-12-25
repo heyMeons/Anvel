@@ -8,6 +8,7 @@ import { parseAgyModelsOutput } from '../server/providers/antigravity-cli.mjs';
 import {
   discoverProviderCatalog,
   pickConnectedProvider,
+  pickRecommendedModel,
 } from '../server/providers/index.mjs';
 import { extractImagePathsFromText } from '../server/providers/utils.mjs';
 
@@ -214,6 +215,61 @@ test('analyzeImageFile falls back to second connected CLI when first CLI throws'
     assert.equal(res.engine, 'Gemini');
     assert.equal(res.dimensions.length, 1);
     assert.equal(res.dimensions[0].key, 'style');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('pickRecommendedModel chooses role-appropriate models for chat, analysis, and imageGen', () => {
+  const agy = {
+    id: 'antigravity-cli',
+    models: [
+      { id: 'gemini-4-carbon-medium', label: 'Gemini Carbon (Medium)' },
+      { id: 'gemini-4-neon-high', label: 'Gemini Neon (High)' },
+      { id: 'gemini-4-hydrogen-low', label: 'Gemini Hydrogen (Low)' },
+    ],
+  };
+  assert.equal(pickRecommendedModel(agy, 'chat'), 'gemini-4-neon-high');
+  assert.equal(pickRecommendedModel(agy, 'analysis'), 'gemini-4-hydrogen-low');
+  assert.equal(pickRecommendedModel(agy, 'imageGen'), 'gemini-4-carbon-medium');
+
+  const codex = {
+    id: 'codex-cli',
+    models: [
+      { id: 'gpt-6.3-astra', label: 'GPT-6.3-Astra' },
+      { id: 'gpt-6.2-sol', label: 'GPT-6.2-Sol' },
+      { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' },
+      { id: 'gpt-6-luna', label: 'GPT-6-Luna' },
+    ],
+  };
+  assert.equal(pickRecommendedModel(codex, 'chat'), 'gpt-6.3-astra');
+  assert.equal(pickRecommendedModel(codex, 'analysis'), 'gpt-6.1-terra');
+  assert.equal(pickRecommendedModel(codex, 'imageGen'), 'gpt-6.3-astra');
+});
+
+test('ConfigStore persists analysisProvider and analysisModel cleanly', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-cfg-roles-'));
+  try {
+    const store = new ConfigStore(tmpDir, { persistPointer: false });
+    const initial = store.getConfig();
+    assert.equal(initial.analysisProvider, null);
+    assert.equal(initial.analysisModel, null);
+
+    store.updateConfig({
+      chatProvider: 'antigravity-cli',
+      chatModel: 'gemini-4-neon-high',
+      analysisProvider: 'codex-cli',
+      analysisModel: 'gpt-6.1-terra',
+      defaultProvider: 'antigravity-cli',
+      defaultModel: 'gemini-4-carbon-medium',
+    });
+    const reloaded = store.getConfig();
+    assert.equal(reloaded.chatProvider, 'antigravity-cli');
+    assert.equal(reloaded.chatModel, 'gemini-4-neon-high');
+    assert.equal(reloaded.analysisProvider, 'codex-cli');
+    assert.equal(reloaded.analysisModel, 'gpt-6.1-terra');
+    assert.equal(reloaded.defaultProvider, 'antigravity-cli');
+    assert.equal(reloaded.defaultModel, 'gemini-4-carbon-medium');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

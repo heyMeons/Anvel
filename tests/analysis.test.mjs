@@ -137,3 +137,59 @@ test('AnalysisRunner stores analysis on the image node itself and broadcasts', a
   assert.throws(() => runner.start({ nodeId: 'empty' }), /还没有图片/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('AnalysisRunner prioritizes configStore analysisProvider and analysisModel over node settings', async () => {
+  const { ConfigStore } = await import('../server/config-store.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nc-analysis-cfg-'));
+  try {
+    const configStore = new ConfigStore(dir, { persistPointer: false });
+    configStore.updateConfig({
+      analysisProvider: 'codex-cli',
+      analysisModel: 'gpt-6.1-terra',
+    });
+    const storage = new BoardStorage(path.join(dir, 'board'), { name: 'cfg-test' });
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const asset = storage.saveAssetFromBuffer(png, { filename: 'b.png', mimeType: 'image/png' });
+    const canvas = storage.loadCanvas();
+    canvas.nodes = [
+      {
+        id: 'img-cfg',
+        type: 'generate',
+        position: { x: 0, y: 0 },
+        data: {
+          provider: 'antigravity-cli',
+          model: 'gemini-4-neon-high',
+          versions: [{ id: 'v1', assetId: asset.assetId, file: asset.file }],
+          activeVersionId: 'v1',
+        },
+      },
+    ];
+    canvas.edges = [];
+    storage.saveCanvas(canvas);
+
+    let calledWith = null;
+    const runner = new AnalysisRunner({
+      storage,
+      configStore,
+      broadcast: () => {},
+      analyze: async (args) => {
+        calledWith = args;
+        return { dimensions: DIMS, engine: 'Codex', model: 'gpt-6.1-terra' };
+      },
+    });
+
+    runner.start({ nodeId: 'img-cfg' });
+    await new Promise((r) => setTimeout(r, 30));
+
+    assert.equal(calledWith.provider, 'codex-cli');
+    assert.equal(calledWith.model, 'gpt-6.1-terra');
+    const saved = storage.loadCanvas().nodes.find((n) => n.id === 'img-cfg');
+    assert.equal(saved.data.analysis.engine, 'Codex');
+    assert.equal(saved.data.analysis.model, 'gpt-6.1-terra');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
