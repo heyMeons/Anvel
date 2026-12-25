@@ -43,6 +43,7 @@ import { useCanvasStore } from '../../store/canvas-store';
 import type { AspectRatio, GenerateNodeData, ImageCount, ProviderId } from '../../types';
 import { ImeInput, ImeTextarea, isImeEvent } from '../ImeInputs';
 import { ModelBrandIcon } from '../ModelBrandIcon';
+import { GeneratingEffectCanvas } from './GeneratingEffectCanvas';
 import { ImageActionToolbar } from './ImageActionToolbar';
 import { ImageAnalysisPanel, isAnalysisPanelVisible } from './ImageAnalysisPanel';
 import { InputSlotPanel } from './InputSlotPanel';
@@ -221,6 +222,25 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const failedJob =
     activeJob?.status === 'failed' && activeJob.id !== data.dismissedErrorJobId ? activeJob : null;
   const failure = failedJob ? describeJobError(failedJob.error, failedJob.finishedAt || failedJob.updatedAt) : null;
+
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const busyStartAnchor = activeJob?.startedAt || activeJob?.createdAt || null;
+  const busyJobId = isBusy ? activeJob?.id || null : null;
+
+  useEffect(() => {
+    if (!busyJobId) {
+      setElapsedSec(0);
+      return;
+    }
+    const parsed = busyStartAnchor ? Date.parse(busyStartAnchor) : NaN;
+    const baseMs = Number.isFinite(parsed) ? parsed : Date.now();
+    const update = () => {
+      setElapsedSec(Math.max(0, Math.floor((Date.now() - baseMs) / 1000)));
+    };
+    update();
+    const timer = window.setInterval(update, 250);
+    return () => window.clearInterval(timer);
+  }, [busyJobId, busyStartAnchor]);
 
   const visibleProviders = useMemo(
     () => providers.filter((p) => p.capabilities.imageGen),
@@ -466,7 +486,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       <div
         className={`nc-board nc-board-media ${hasImage ? 'has-image' : ''} ${selected ? 'is-selected' : ''} ${
           hasBottomJoined ? 'has-analysis-panel' : ''
-        }`}
+        } ${isBusy ? 'is-generating' : ''}`}
         style={hasImage ? undefined : { height: EMPTY_MEDIA_HEIGHT }}
       >
         <Handle
@@ -513,79 +533,66 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               onDoubleClick={openMediaLightbox}
             />
           ) : (
-            <div className="nc-media-empty">
-              <div className="nc-media-empty-center">
-                <ImageIcon size={34} strokeWidth={1.3} />
+            !failure &&
+            !isBusy && (
+              <div className="nc-media-empty">
+                <div className="nc-media-empty-center">
+                  <ImageIcon size={34} strokeWidth={1.3} />
+                </div>
               </div>
-            </div>
+            )
           )}
 
           {failure && failedJob && !isBusy && (
-            <div className="nc-fail-layer">
-              <div className="nc-fail-card nc-glass nodrag" title={failure.raw} onMouseDown={(e) => e.stopPropagation()}>
-                <div className="nc-fail-head">
-                  <CircleAlert size={13} className="nc-fail-icon" />
-                  <span className="nc-fail-title">{failure.title}</span>
-                  <button
-                    type="button"
-                    className="nc-fail-close"
-                    aria-label="关闭提示"
-                    data-action="dismiss-error"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      updateNodeData(id, { dismissedErrorJobId: failedJob.id });
-                    }}
-                  >
-                    <X size={12} />
-                  </button>
-                </div>
-                <div className="nc-fail-hint">{failure.hint}</div>
-                <button
-                  type="button"
-                  className="nc-hover-action-pill nc-fail-retry"
-                  data-action="retry-generate"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    void runNodes([id]);
-                  }}
-                >
-                  <RotateCw size={11} /> 重试
-                </button>
+            <div className={`nc-fail-layer ${hasImage ? 'has-backdrop' : ''}`} title={failure.raw}>
+              <button
+                type="button"
+                className="nc-fail-close nodrag"
+                aria-label="关闭提示"
+                data-action="dismiss-error"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  updateNodeData(id, { dismissedErrorJobId: failedJob.id });
+                }}
+              >
+                <X size={13} />
+              </button>
+              <div className="nc-fail-head">
+                <CircleAlert size={15} className="nc-fail-icon" />
+                <span className="nc-fail-title">{failure.title}</span>
               </div>
+              <div className="nc-fail-hint">{failure.hint}</div>
+              <button
+                type="button"
+                className="nc-btn nc-fail-retry nodrag"
+                data-action="retry-generate"
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void runNodes([id]);
+                }}
+              >
+                <RotateCw size={12} /> 重试
+              </button>
             </div>
           )}
 
           {/* Busy overlay intentionally omits `nodrag` so user can drag the card anywhere while generating */}
           {isBusy && activeJob && (
-            <div className="nc-busy-overlay nc-glass">
-              <Loader2 size={24} className="nc-spin" style={{ color: 'var(--nc-text)' }} />
-              <div style={{ fontSize: 12.5, fontWeight: 600 }}>
-                {activeJob.status === 'awaiting_agent'
-                  ? '等待宿主对话生图...'
-                  : activeJob.status === 'running'
-                    ? '正在生成画面...'
-                    : '排队中...'}
+            <div className="nc-busy-overlay" role="status" aria-live="polite">
+              <GeneratingEffectCanvas />
+              <div className="nc-busy-content">
+                <Loader2 size={22} strokeWidth={1.9} className="nc-spin nc-busy-spinner" />
+                <div className="nc-busy-label">图片生成中</div>
+                <div className="nc-busy-timer">{elapsedSec}s</div>
               </div>
-              <div className="nc-muted">
-                {activeJob.progress || `${activeJob.provider} · ${activeJob.model || '默认模型'}`}
-              </div>
-              <button
-                type="button"
-                className="nc-btn nc-btn-danger nodrag"
-                style={{ marginTop: 4 }}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  void cancelJob(activeJob.id);
-                }}
-              >
-                <Square size={11} /> 取消
-              </button>
             </div>
           )}
         </div>
 
         {/* Unified Liquid Glass Corner Controls when image is present */}
-        {hasImage && activeVersion && (
+        {hasImage && activeVersion && !isBusy && !failure && (
           <>
             {versions.length > 1 && (
               <div className="nc-corner-slot nc-corner-tl nc-corner-hover-only">

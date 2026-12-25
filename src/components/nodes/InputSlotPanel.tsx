@@ -14,8 +14,8 @@ interface Props {
 
 /**
  * Joined replacement-image input slot docked seamlessly beneath GenerateNode.
- * Visually mirrors the compact collapsed row of ImageAnalysisPanel, with an always-visible
- * left target handle (`slot-in-replace`) so the user can wire or quick-upload `@图2`.
+ * Visually mirrors the compact collapsed row of ImageAnalysisPanel, with a left target handle
+ * (`slot-in-replace`) whose visibility stays in lockstep with the main card's `+` handles.
  */
 export function InputSlotPanel({ nodeId, slot, connectedItem, hasBelowPanel = false }: Props) {
   const fileRef = useRef<HTMLInputElement | null>(null);

@@ -1,5 +1,17 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 17:50 — Meon Canvas 1.10：扁平无嵌套报错态、MetalForge 紫峰星点生成动效、极简生成信息与插槽连接点同步联动
+- **改动步骤**：
+  1. **报错态彻底解开嵌套卡片**：移除 `GenerateNode.tsx` 与 `src/styles/app.css` 中的 `.nc-fail-card` 嵌套外壳及红色描边；空白节点报错时隐藏默认占位图标，直接在原节点卡片表面居中排布报错标题、提示与「重试」按钮（右上角静默 `×` 关闭，保留卡片整体拖拽，仅按钮设 `nodrag`）；有图节点报错时使用无描边同形半透明遮罩（深浅双色适配），同步纳入 `.nc-board-media.has-analysis-panel .nc-fail-layer` 底部直角切齐规则。
+  2. **复刻 MetalForge `spike-purple` 生图动效与极简信息**：新增 `src/components/nodes/GeneratingEffectCanvas.tsx`，将用户配置的 48 项 MetalForge 参数（`#040406` 底色、`#3B1FE0`/`#8A6BFF` 双层三次贝塞尔波浪山峰、`animSpeed=3`/`animAmount=2`/`animSpread=1.5`/`waveFreq=2.55`/`lightSway=1`、`dotSpacing=12`/`dotSize=0.8`/`dotAmt=0.45` `twinkle` 正圆星点与 8-bit 防条带抖动）1:1 移植为轻量 WebGL Fragment Shader（带 2D Canvas 降级、后台标签页暂停、`prefers-reduced-motion` 静帧与卸载 `WEBGL_LOSE_CONTEXT` 显存释放）；清空生成中排队/进度文案与冗余按钮，仅保留旋转 loading 圈、「图片生成中」与实时等宽秒表（`tabular-nums`，取消按钮保留在底部 Dock）。
+  3. **插槽连接点与主卡片加号严格同步显隐**：移除 `.mc-input-slot-panel .mc-slot-handle` 常驻 `opacity: 1 !important`，在 `src/styles/app.css` 中通过 `.nc-artboard-wrap:has(> .nc-board:hover, > .mc-input-slot-panel:hover, > .nc-board.is-selected)` 与 `.nc-canvas-wrap[data-connecting='true']` 统一驱动卡片主连接点与插槽连接点同帧出现、同帧消失。
+- **涉及范围**：`src/components/nodes/GeneratingEffectCanvas.tsx`（新增）、`src/components/nodes/GenerateNode.tsx`、`src/components/nodes/InputSlotPanel.tsx`、`src/styles/app.css`、`CHANGES.md`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `fed695e`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `800.35 kB` / gzip `228.55 kB`）；`npm test` **31/31** 通过。
+  - 隔离临时目录浏览器实拍与交互验收（`1280×800`，深浅双色，0 控制台报错）：WebGL 紫峰星点动效在 `3s → 5s → 6s → 37s → 55s` 连续流动且仅显示转圈+「图片生成中」+秒表；`.nc-fail-card` 为 `0`，空卡与有图卡报错直接平铺无嵌套描边且底缝切齐直角；未选中静息态卡片与插槽 `+` 均为 `opacity: 0`，hover 主卡或插槽或拖出连线（`data-connecting="true"`）时两者同步变为 `opacity: 1`，移回空白同步归零。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`（102M）、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`（112M）。
+
 ## 2026-12-25 17:27 — Meon Canvas 1.9：全局「聊改」改名「Agent」、选中节点底部输入框居中对齐与生图链路大幅提速
 - **改动步骤**：
   1. **「聊改」统一改名为「Agent」**：替换 `ImageNode.tsx`、`PromptNode.tsx`（含注释）、`GenerateNode.tsx`（两处）中的「聊改」以及 `LightboxModal.tsx` 中的「找 Agent 聊改」为「Agent」，保留 `AgentChatPanel.tsx` 悬停说明不变。

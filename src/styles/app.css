@@ -1365,24 +1365,75 @@ html[data-theme='light'] .nc-corner-pill.is-open {
   border-radius: 999px;
 }
 
+.nc-board-media.is-generating:not(.has-analysis-panel) {
+  border-color: rgba(255, 255, 255, 0.14);
+  box-shadow:
+    0 18px 42px -12px rgba(138, 107, 255, 0.24),
+    0 10px 26px -12px rgba(0, 0, 0, 0.65);
+}
+
 .nc-busy-overlay {
   position: absolute;
   inset: 0;
+  z-index: 25;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 18px;
+  padding: 20px;
   text-align: center;
   border-radius: inherit;
   border: none;
   box-shadow: none;
+  overflow: hidden;
+  background: #040406;
   cursor: grab;
 }
 
 .nc-busy-overlay:active {
   cursor: grabbing;
+}
+
+.nc-busy-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.nc-busy-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: #ffffff;
+  text-shadow: 0 2px 14px rgba(4, 4, 6, 0.72);
+  pointer-events: none;
+  user-select: none;
+}
+
+.nc-busy-spinner {
+  color: rgba(255, 255, 255, 0.94);
+  filter: drop-shadow(0 2px 10px rgba(4, 4, 6, 0.55));
+}
+
+.nc-busy-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: rgba(255, 255, 255, 0.96);
+}
+
+.nc-busy-timer {
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: rgba(226, 220, 255, 0.84);
 }
 
 .nc-hover-action-pill {
@@ -1428,7 +1479,11 @@ html[data-theme='light'] .nc-corner-pill.is-open {
 }
 
 .nc-board:hover .nc-plus-handle,
-.nc-board.is-selected .nc-plus-handle {
+.nc-board.is-selected .nc-plus-handle,
+.nc-artboard-wrap:has(> .nc-board:hover, > .mc-input-slot-panel:hover, > .nc-board.is-selected) > .nc-board .nc-plus-handle,
+.nc-artboard-wrap:has(> .nc-board:hover, > .mc-input-slot-panel:hover, > .nc-board.is-selected) > .mc-input-slot-panel .mc-slot-handle,
+.nc-canvas-wrap[data-connecting='true'] .nc-board .nc-plus-handle,
+.nc-canvas-wrap[data-connecting='true'] .mc-input-slot-panel .mc-slot-handle {
   opacity: 1;
   pointer-events: auto;
 }
@@ -3060,7 +3115,8 @@ html[data-theme='light'] .nc-version-tile-zoom {
 
 .nc-board-media.has-analysis-panel .nc-media-stage,
 .nc-board-media.has-analysis-panel .nc-media-dropzone,
-.nc-board-media.has-analysis-panel .nc-busy-overlay {
+.nc-board-media.has-analysis-panel .nc-busy-overlay,
+.nc-board-media.has-analysis-panel .nc-fail-layer {
   border-radius: 17px 17px 0 0;
 }
 
@@ -3195,8 +3251,6 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
 .mc-input-slot-panel .mc-slot-handle {
   width: 20px !important;
   height: 20px !important;
-  opacity: 1 !important;
-  pointer-events: auto !important;
 }
 
 .mc-slot-badge {
@@ -3506,37 +3560,47 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
 }
 
 /* ============================================================
-   Generation failure notice (Chinese reason, retry / dismiss)
+   Generation failure notice — flat on artboard card (no nested card/border)
    ============================================================ */
 
 .nc-fail-layer {
   position: absolute;
   inset: 0;
-  z-index: 20;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 14px;
-  pointer-events: none;
-}
-
-.nc-fail-card {
-  pointer-events: auto;
-  width: 100%;
-  max-width: 300px;
-  padding: 10px 12px 10px;
-  border-radius: 14px;
-  border: 1px solid rgba(248, 113, 113, 0.32);
+  z-index: 25;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  cursor: default;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 22px 26px;
+  text-align: center;
+  border-radius: inherit;
+  border: none;
+  box-shadow: none;
+  background: transparent;
+  cursor: grab;
+}
+
+.nc-fail-layer:active {
+  cursor: grabbing;
+}
+
+.nc-fail-layer.has-backdrop {
+  background: rgba(14, 14, 14, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+html[data-theme='light'] .nc-fail-layer.has-backdrop {
+  background: rgba(255, 255, 255, 0.88);
 }
 
 .nc-fail-head {
-  display: flex;
+  display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 6px;
+  max-width: 100%;
 }
 
 .nc-fail-icon {
@@ -3545,25 +3609,29 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
 }
 
 .nc-fail-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--nc-text);
+  line-height: 1.35;
 }
 
 .nc-fail-close {
-  width: 22px;
-  height: 22px;
-  margin-right: -4px;
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 26px;
+  height: 26px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   border: none;
-  border-radius: 6px;
+  border-radius: 8px;
   background: transparent;
   color: var(--nc-text-muted);
   cursor: pointer;
+  transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .nc-fail-close:hover {
@@ -3571,8 +3639,13 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
   color: var(--nc-text);
 }
 
+.nc-fail-close:active {
+  transform: scale(0.95);
+}
+
 .nc-fail-hint {
-  font-size: 11.5px;
+  max-width: 290px;
+  font-size: 12px;
   line-height: 1.55;
   color: var(--nc-text-muted);
   display: -webkit-box;
@@ -3582,9 +3655,27 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
 }
 
 .nc-fail-retry {
-  align-self: flex-start;
-  margin-left: -4px;
-  border-color: var(--nc-pill-border);
+  margin-top: 6px;
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--nc-pill-bg);
+  border: 1px solid var(--nc-pill-border);
+  color: var(--nc-text);
+  transition: background-color 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nc-fail-retry:hover {
+  background: var(--nc-pill-bg-hover);
+  border-color: var(--nc-board-border-hover);
+}
+
+.nc-fail-retry:active {
+  transform: scale(0.97);
 }
 
 /* Dock input chips: image & prompt share the same rounded-rect style, removable on hover / select */
