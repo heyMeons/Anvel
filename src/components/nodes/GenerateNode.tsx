@@ -640,7 +640,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   openChatWithNode(id);
                 }}
               >
-                <MessageSquare size={11} /> 聊改
+                <MessageSquare size={11} /> Agent
               </button>
             </div>
           </>
@@ -821,7 +821,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     style={{ height: 26, fontSize: 11, padding: '0 9px', marginLeft: 'auto' }}
                     onClick={() => openChatWithNode(id)}
                   >
-                    <MessageSquare size={11} /> 聊改
+                    <MessageSquare size={11} /> Agent
                   </button>
                 )}
               </div>

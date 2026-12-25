@@ -1,5 +1,23 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 17:27 — Meon Canvas 1.9：全局「聊改」改名「Agent」、选中节点底部输入框居中对齐与生图链路大幅提速
+- **改动步骤**：
+  1. **「聊改」统一改名为「Agent」**：替换 `ImageNode.tsx`、`PromptNode.tsx`（含注释）、`GenerateNode.tsx`（两处）中的「聊改」以及 `LightboxModal.tsx` 中的「找 Agent 聊改」为「Agent」，保留 `AgentChatPanel.tsx` 悬停说明不变。
+  2. **图片节点底部输入框与顶部工具条统一居中对齐**：将 `src/styles/app.css` 中 `.nc-node-dock-wrap` 从 `left: 0;` 改为 `left: 50%; transform: translateX(-50%);`，与 `.mc-image-action-bar` 共用节点水平中轴线。
+  3. **生图链路耗时拆解与提速（AGY 编排提速 + Codex 去冗余 + 同节点多图并发）**：
+     - 依据本机 3 条真实成功记录拆解，原 80.0s / 81.2s / 99.8s 耗时中真正 `generate_image` 仅 13–14s，其余 66–86s 消耗在冷启动、默认 `carbon-medium` 调度、`invoke_subagent` 返回后的空回复重试（6–18s）、`run_command(cp)`（11–35s）与结尾 JSON 退出（8–17s）。
+     - `server/providers/antigravity-cli.mjs`：改写指令强制首步直接派发 `image-generator`、返回后立刻输出短句消灭空回复重试、禁止 shell `cp`；追踪 `init.conversation_id` 并在每 250ms 仅扫描本轮 `brain/<rootConvId>/` 顶层非隐藏新图（排除参考图路径与 `.user_uploaded`），连续两次 `size/mtimeMs` 稳定后即原子拷贝至 `jobDir/result.<ext>` 并中止剩余 CLI 收尾；顺带合并 `step_update.text_delta` 字符串拼接避免报错被逐行切碎。
+     - `server/providers/index.mjs` & `src/store/canvas-store.ts`：`ROLE_MODEL_PRIORITY.imageGen` 优先推荐 `hydrogen-low`（仅影响未锁定默认模型，不改变子代理内置出图模型与用户显式选择）。
+     - `server/providers/codex-cli.mjs`：新增 `readEnabledCodexMcpServers` 与 `buildCodexExecArgs`，传 `-c model_reasoning_effort="low"` 并逐项禁用已启用的无关 MCP（保留用户代理与端点配置，不盲目加 `--ignore-user-config`）。
+     - `server/job-runner.mjs`：将同节点 `count = 2..4` 的串行循环改为上限 2 并发的 worker 池并支持部分成功保留。
+- **涉及范围**：`src/components/nodes/ImageNode.tsx`、`src/components/nodes/PromptNode.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/components/LightboxModal.tsx`、`src/styles/app.css`、`src/store/canvas-store.ts`、`server/providers/antigravity-cli.mjs`、`server/providers/index.mjs`、`server/providers/codex-cli.mjs`、`server/job-runner.mjs`、`tests/providers.test.mjs`、`CHANGES.md`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `9690895`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `787.56 kB` / gzip `224.14 kB`）；`npm test` **31/31** 通过（含新增 AGY Early Capture 模拟端到端与 Codex 参数单测）。
+  - 隔离临时目录浏览器验收（`1280×800`，0 控制台报错）：`document.body.innerText` 中「聊改」为 `0`；`.nc-board`、`.mc-image-action-bar`、`.nc-node-dock-wrap` 水平中心均为精确 `600px`；两节点右下角及灯箱 CTA 均显示「Agent」。
+  - 真实 AGY 链路上游实测：启动至派发子代理与零空回复重试均通过（`c8624c5a` 在 10.07s 启动子代理、0 个 `ERROR_MESSAGE`、0 个 `run_command`），因当前上游 `gemini-nano-banana-3` 临时 `HTTP 503` 总失败返回已由旧版 ~119s 缩至 `21.50s`；Codex 参数优化未发起真实收费生图请求。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`（102M）、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`（112M）。
+
 ## 2026-12-25 17:10 — Meon Canvas 1.8：画布/管理页右键「设为封面」、衔接容器切直角修复与设计规范沉淀
 - **改动步骤**：
   1. **画布图片节点右键「设为封面」（设为当前画板封面）**：`server/storage.mjs` 为 `canvas.json` 新增 `coverFile` 持久化字段，`server/desktop-server.mjs` 新增 `POST /api/board/set-cover`，`server/workspace-fs.mjs` 统一按 `coverFile` 优先解析画板与文件夹预览封面；`CanvasWorkspace.tsx` 对含图片的节点右键菜单置顶加入「设为封面」（已设为当前封面时标示「当前封面」）。

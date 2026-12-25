@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { detectImageMimeFromFile, isValidImageFile } from '../storage.mjs';
 import {
   SUBJECT_REF_RULE,
   auxReferenceRule,
@@ -16,10 +17,67 @@ import {
 } from './utils.mjs';
 
 export const ANTIGRAVITY_CLI_MODELS = [
+  { id: 'gemini-4-hydrogen-low', label: 'Gemini 4 Hydrogen (Low)' },
   { id: 'gemini-4-carbon-medium', label: 'Gemini 4 Carbon (Medium)' },
   { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon (Medium)' },
   { id: 'gemini-4-hydrogen-medium', label: 'Gemini 4 Hydrogen (Medium)' },
 ];
+
+const MIME_TO_FILE_EXT = {
+  'image/png': '.png',
+  'image/jpeg': '.jpg',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
+};
+
+const SAFE_CONV_ID_RE = /^[a-z0-9][a-z0-9-]{7,80}$/i;
+
+export function isSafeConversationId(id) {
+  return typeof id === 'string' && SAFE_CONV_ID_RE.test(id.trim());
+}
+
+/**
+ * Scan ONLY the top-level non-hidden files inside this turn's own agy brain directory
+ * so parallel jobs never steal each other's images and `.user_uploaded` is ignored.
+ */
+export function findGeneratedImageInBrainDir(brainConvDir, { afterMs = 0, excludedPaths = new Set() } = {}) {
+  if (!brainConvDir || !fs.existsSync(brainConvDir)) return null;
+  let entries;
+  try {
+    entries = fs.readdirSync(brainConvDir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  let best = null;
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.name.startsWith('.')) continue;
+    const full = path.join(brainConvDir, entry.name);
+    const resolved = path.resolve(full);
+    if (excludedPaths.has(resolved)) continue;
+    try {
+      const st = fs.statSync(full);
+      if (st.size <= 0 || st.mtimeMs < afterMs) continue;
+      if (!isValidImageFile(full)) continue;
+      if (!best || st.mtimeMs > best.mtimeMs) {
+        best = { path: full, size: st.size, mtimeMs: st.mtimeMs };
+      }
+    } catch {
+      // file may still be flushing
+    }
+  }
+  return best;
+}
+
+function copyImageWithRealExt(srcPath, jobDir) {
+  const mime = detectImageMimeFromFile(srcPath);
+  const ext = (mime && MIME_TO_FILE_EXT[mime]) || path.extname(srcPath) || '.png';
+  const destPath = path.join(jobDir, `result${ext}`);
+  if (path.resolve(srcPath) === path.resolve(destPath)) return destPath;
+  const tmpPath = `${destPath}.part-${process.pid}-${Date.now()}`;
+  fs.copyFileSync(srcPath, tmpPath);
+  fs.renameSync(tmpPath, destPath);
+  return destPath;
+}
 
 const AGY_MODEL_SLUG_RE = /^[a-z0-9][a-z0-9._:-]{1,95}$/i;
 
@@ -193,10 +251,12 @@ export async function probeAgyVersion(bin = findAgyBinary()) {
   return probeCliVersion(bin, ['--version'], 3_500);
 }
 
-function buildAgyInstruction({ prompt, negativePrompt, aspectRatio, referenceImages, outputPath }) {
+export function buildAgyInstruction({ prompt, negativePrompt, aspectRatio, referenceImages }) {
   const lines = [
     'Use your built-in `image-generator` subagent to generate exactly ONE image matching the specification below.',
-    'Do not ask clarifying questions. Immediately invoke `image-generator` with a concise, vivid brief.',
+    'Do not ask clarifying questions. On your very first step, immediately invoke `image-generator` with a concise, vivid brief — do NOT read files yourself first.',
+    'Immediately after `invoke_subagent` returns, reply with ONE short line ("Waiting for image-generator.") and stop calling tools — NEVER emit an empty response.',
+    'Do NOT run shell commands to copy, move, or verify the generated file.',
     '',
     `Prompt:\n${prompt || 'Create a high-quality visual artwork.'}`,
   ];
@@ -225,9 +285,8 @@ function buildAgyInstruction({ prompt, negativePrompt, aspectRatio, referenceIma
   }
   lines.push(
     '',
-    `After image-generator returns the generated image path, copy that file to: ${outputPath} (keeping its image content intact).`,
     'If image-generator fails (such as HTTP 503 capacity unavailable, quota exhausted, or safety block), do NOT schedule timers or wait in the background — immediately reply with the exact error text in one concise line and stop.',
-    `Finally, when the image is ready, respond with ONLY a single JSON line: {"path": "${outputPath}"}`
+    'When image-generator returns the generated image path, reply with ONLY that exact absolute file path on a single line and stop.'
   );
   return lines.join('\n');
 }
@@ -241,7 +300,8 @@ export async function generateWithAntigravityCli({
   negativePrompt,
   aspectRatio,
   referenceImages,
-  model = 'gemini-4-carbon-medium',
+  model = 'gemini-4-hydrogen-low',
+  brainRoot = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain'),
   signal,
   onProgress,
 }) {
@@ -251,13 +311,11 @@ export async function generateWithAntigravityCli({
   }
 
   fs.mkdirSync(jobDir, { recursive: true });
-  const outputPath = path.join(jobDir, 'result.png');
   const instruction = buildAgyInstruction({
     prompt,
     negativePrompt,
     aspectRatio,
     referenceImages,
-    outputPath,
   });
 
   const args = [
@@ -278,50 +336,149 @@ export async function generateWithAntigravityCli({
   }
 
   const startedAt = Date.now();
+  const afterMs = startedAt - 2500;
+  const excludedPaths = new Set(
+    (Array.isArray(referenceImages) ? referenceImages : [])
+      .map((r) => (r?.filePath ? path.resolve(r.filePath) : ''))
+      .filter(Boolean)
+  );
   const textFragments = [];
-  onProgress?.('正在启动 Antigravity CLI 后台生图...');
+  let deltaText = '';
+  let finalResultText = '';
+  let rootConvId = null;
+  let earlyCapturedPath = null;
+  let lastCandidate = null;
+  let userAborted = false;
 
-  const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
-    cwd: jobDir,
-    timeoutMs: 240_000,
-    signal,
-    onLine: (line) => {
+  const captureController = new AbortController();
+  const onExternalAbort = () => {
+    userAborted = true;
+    captureController.abort();
+  };
+  if (signal) {
+    if (signal.aborted) {
+      throw new Error('任务已取消');
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+
+  const tryCaptureCandidate = (candidate, requireStable) => {
+    if (earlyCapturedPath || userAborted || !candidate) return;
+    const isStable =
+      !requireStable ||
+      (lastCandidate &&
+        lastCandidate.path === candidate.path &&
+        lastCandidate.size === candidate.size &&
+        lastCandidate.mtimeMs === candidate.mtimeMs);
+    lastCandidate = candidate;
+    if (!isStable) return;
+    try {
+      earlyCapturedPath = copyImageWithRealExt(candidate.path, jobDir);
+      onProgress?.('图片已生成，正在快速收尾...');
+      captureController.abort();
+    } catch {
+      // Wait for the next poll tick or normal CLI exit if copy races with flush
+    }
+  };
+
+  const pollTimer = setInterval(() => {
+    if (earlyCapturedPath || userAborted) return;
+    const fromJobDir = findNewestImageInDir(jobDir, { afterMs, recursive: true });
+    if (fromJobDir && !excludedPaths.has(path.resolve(fromJobDir))) {
       try {
-        const evt = JSON.parse(line);
-        if (evt.event === 'step_update' && evt.step_update) {
-          const su = evt.step_update;
-          if (su.text_delta) textFragments.push(String(su.text_delta));
-          const st = String(su.step_type || '');
-          if (st && st !== 'user_input' && st !== 'agent_response') {
-            onProgress?.('Antigravity 正在调用 image-generator 生成图片...');
-          }
-        } else if (evt.event === 'result' && evt.result?.response) {
-          textFragments.push(String(evt.result.response));
-        } else if (evt.type === 'assistant' && evt.message?.content) {
-          for (const item of evt.message.content) {
-            if (item.type === 'text' && item.text) textFragments.push(item.text);
-          }
-          onProgress?.('Antigravity 正在调用 image-generator 生成图片...');
-        } else if (evt.type === 'result' && evt.result) {
-          textFragments.push(String(evt.result));
+        const st = fs.statSync(fromJobDir);
+        if (st.size > 0) {
+          tryCaptureCandidate({ path: fromJobDir, size: st.size, mtimeMs: st.mtimeMs }, true);
+          return;
         }
       } catch {
-        textFragments.push(line);
+        // ignore transient stat error
       }
-    },
-  });
+    }
+    if (rootConvId && brainRoot) {
+      const convDir = path.join(brainRoot, rootConvId);
+      const hit = findGeneratedImageInBrainDir(convDir, { afterMs, excludedPaths });
+      if (hit) {
+        tryCaptureCandidate(hit, true);
+      }
+    }
+  }, 250);
+  pollTimer.unref?.();
 
-  const afterMs = startedAt - 2500;
+  onProgress?.('正在启动 Antigravity CLI 后台生图...');
+
+  let spawnResult = { code: 0, stdout: '', stderr: '' };
+  try {
+    spawnResult = await spawnCliProcess(bin, args, {
+      cwd: jobDir,
+      timeoutMs: 240_000,
+      signal: captureController.signal,
+      onLine: (line) => {
+        try {
+          const evt = JSON.parse(line);
+          if (!rootConvId && evt.event === 'init' && isSafeConversationId(evt.conversation_id)) {
+            rootConvId = String(evt.conversation_id).trim();
+          }
+          if (evt.event === 'step_update' && evt.step_update) {
+            const su = evt.step_update;
+            if (su.text_delta) deltaText += String(su.text_delta);
+            const st = String(su.step_type || '');
+            if (st && st !== 'user_input' && st !== 'agent_response') {
+              onProgress?.('Antigravity 正在调用 image-generator 生成图片...');
+            }
+          } else if (evt.event === 'result' && evt.result?.response) {
+            finalResultText = String(evt.result.response);
+          } else if (evt.type === 'assistant' && evt.message?.content) {
+            for (const item of evt.message.content) {
+              if (item.type === 'text' && item.text) textFragments.push(item.text);
+            }
+            onProgress?.('Antigravity 正在调用 image-generator 生成图片...');
+          } else if (evt.type === 'result' && evt.result) {
+            finalResultText = String(evt.result);
+          }
+        } catch {
+          textFragments.push(line);
+        }
+      },
+    });
+  } catch (err) {
+    if (!earlyCapturedPath || userAborted) {
+      throw err;
+    }
+  } finally {
+    clearInterval(pollTimer);
+    if (signal) signal.removeEventListener('abort', onExternalAbort);
+  }
+
+  const combinedText = (finalResultText || [deltaText, ...textFragments].filter(Boolean).join('\n')).trim();
+
+  if (earlyCapturedPath && !userAborted) {
+    return {
+      filePath: earlyCapturedPath,
+      modelLabel: model || 'gemini-4-hydrogen-low',
+      rawOutput: combinedText.slice(0, 1000),
+    };
+  }
+
+  const { code, stdout, stderr } = spawnResult;
   // Layer 1: file inside jobDir
   let foundPath = findNewestImageInDir(jobDir, { afterMs, recursive: true });
-  // Layer 2: absolute image path in stdout / parsed fragments
+  // Layer 2: top-level file inside this turn's own brain directory
+  if (!foundPath && rootConvId && brainRoot) {
+    const hit = findGeneratedImageInBrainDir(path.join(brainRoot, rootConvId), {
+      afterMs,
+      excludedPaths,
+    });
+    if (hit) foundPath = hit.path;
+  }
+  // Layer 3: absolute image path in stdout / parsed fragments
   if (!foundPath) {
-    const candidates = extractImagePathsFromText([stdout, ...textFragments].join('\n'), { afterMs });
-    foundPath = candidates[0] || null;
+    const candidates = extractImagePathsFromText([stdout, combinedText].join('\n'), { afterMs });
+    foundPath = candidates.find((p) => !excludedPaths.has(path.resolve(p))) || null;
   }
 
   if (!foundPath) {
-    const modelText = textFragments.join('\n').trim();
+    const modelText = combinedText;
     const cleanedStderr = (stderr || '')
       .split(/\r?\n/)
       .filter((line) => !/root agent idle;\s*waiting for \d+ background task/i.test(line))
@@ -335,7 +492,7 @@ export async function generateWithAntigravityCli({
 
   return {
     filePath: foundPath,
-    modelLabel: model || 'gemini-4-carbon-medium',
-    rawOutput: textFragments.join('\n').slice(0, 1000),
+    modelLabel: model || 'gemini-4-hydrogen-low',
+    rawOutput: combinedText.slice(0, 1000),
   };
 }

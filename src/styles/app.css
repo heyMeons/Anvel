@@ -1461,7 +1461,8 @@ html[data-theme='light'] .nc-corner-pill.is-open {
 .nc-node-dock-wrap {
   position: absolute;
   top: calc(100% + 12px);
-  left: 0;
+  left: 50%;
+  transform: translateX(-50%);
   width: 496px;
   display: flex;
   flex-direction: column;

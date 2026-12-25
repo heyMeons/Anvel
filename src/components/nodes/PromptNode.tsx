@@ -103,7 +103,7 @@ export function PromptNode({ id, data, selected }: NodeProps & { data: PromptNod
             )}
           </div>
 
-          {/* Hover-only expandable bottom bar: left role dropdown, right Copy & 聊改 */}
+          {/* Hover-only expandable bottom bar: left role dropdown, right Copy & Agent */}
           <div className="nc-prompt-footer-wrap">
             <div className="nc-prompt-footer-inner">
               <div className="nc-prompt-footer-bar">
@@ -137,7 +137,7 @@ export function PromptNode({ id, data, selected }: NodeProps & { data: PromptNod
                       openChatWithNode(id);
                     }}
                   >
-                    <MessageSquare size={11} /> 聊改
+                    <MessageSquare size={11} /> Agent
                   </button>
                 </div>
               </div>

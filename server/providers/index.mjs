@@ -268,8 +268,9 @@ const ROLE_MODEL_PRIORITY = {
     /\blow\b|-low$/i,
   ],
   imageGen: [
-    /carbon-medium/i,
+    /hydrogen-low/i,
     /hydrogen-medium/i,
+    /carbon-medium/i,
     /gpt-6\.3-astra/i,
     /gpt-6\.2-sol/i,
     /sol/i,

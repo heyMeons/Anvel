@@ -4,7 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { ConfigStore } from '../server/config-store.mjs';
-import { parseAgyModelsOutput, sortAgyModelsByFamily } from '../server/providers/antigravity-cli.mjs';
+import {
+  buildAgyInstruction,
+  findGeneratedImageInBrainDir,
+  generateWithAntigravityCli,
+  isSafeConversationId,
+  parseAgyModelsOutput,
+  sortAgyModelsByFamily,
+} from '../server/providers/antigravity-cli.mjs';
+import { buildCodexExecArgs, readEnabledCodexMcpServers } from '../server/providers/codex-cli.mjs';
 import {
   discoverProviderCatalog,
   pickConnectedProvider,
@@ -231,7 +239,7 @@ test('pickRecommendedModel chooses role-appropriate models for chat, analysis, a
   };
   assert.equal(pickRecommendedModel(agy, 'chat'), 'gemini-4-neon-high');
   assert.equal(pickRecommendedModel(agy, 'analysis'), 'gemini-4-hydrogen-low');
-  assert.equal(pickRecommendedModel(agy, 'imageGen'), 'gemini-4-carbon-medium');
+  assert.equal(pickRecommendedModel(agy, 'imageGen'), 'gemini-4-hydrogen-low');
 
   const codex = {
     id: 'codex-cli',
@@ -297,4 +305,100 @@ test('sortAgyModelsByFamily groups variants of the same model together ordered L
     'gemini-4-carbon-high',
     'gemini-helium-low',
   ]);
+});
+
+test('AGY fast-path instruction forbids shell copy and early-captures image before CLI shutdown', async () => {
+  const instr = buildAgyInstruction({
+    prompt: 'minimal logo',
+    negativePrompt: '',
+    aspectRatio: '1:1',
+    referenceImages: [],
+  });
+  assert.match(instr, /NEVER emit an empty response/i);
+  assert.match(instr, /Do NOT run shell commands to copy/i);
+  assert.equal(isSafeConversationId('541a57f1-e720-4b95-89d4-ee72b809a692'), true);
+  assert.equal(isSafeConversationId('../escape'), false);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-agy-early-'));
+  try {
+    const brainRoot = path.join(tmpDir, 'brain');
+    const convId = '11111111-2222-3333-4444-555555555555';
+    const convDir = path.join(brainRoot, convId);
+    const refDir = path.join(tmpDir, 'refs');
+    const jobDir = path.join(tmpDir, 'job');
+    fs.mkdirSync(convDir, { recursive: true });
+    fs.mkdirSync(refDir, { recursive: true });
+    const pngBuf = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    );
+    const refImg = path.join(refDir, 'ref.png');
+    fs.writeFileSync(refImg, pngBuf);
+    fs.mkdirSync(path.join(convDir, '.user_uploaded'), { recursive: true });
+    fs.writeFileSync(path.join(convDir, '.user_uploaded', 'ignored.png'), pngBuf);
+    assert.equal(
+      findGeneratedImageInBrainDir(convDir, { afterMs: 0, excludedPaths: new Set([path.resolve(refImg)]) }),
+      null
+    );
+
+    const mockScript = path.join(tmpDir, 'mock-agy.mjs');
+    fs.writeFileSync(
+      mockScript,
+      `import fs from 'node:fs';
+import path from 'node:path';
+console.log(JSON.stringify({ event: 'init', conversation_id: '${convId}' }));
+setTimeout(() => {
+  fs.writeFileSync(path.join(${JSON.stringify(convDir)}, 'generated_fast.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=', 'base64'));
+}, 80);
+// Simulate 15s of wasted post-generation agent chatter / cp / shutdown
+setTimeout(() => { console.log(JSON.stringify({ event: 'result', result: { response: 'late' } })); }, 15000);
+`,
+      'utf8'
+    );
+    const wrapper = path.join(tmpDir, 'mock-agy.sh');
+    fs.writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+
+    const t0 = Date.now();
+    const res = await generateWithAntigravityCli({
+      binaryPath: wrapper,
+      jobDir,
+      prompt: 'test',
+      referenceImages: [{ filePath: refImg, role: 'reference', index: 1 }],
+      brainRoot,
+    });
+    const elapsed = Date.now() - t0;
+    assert.ok(fs.existsSync(res.filePath), 'early-captured image should be copied to jobDir');
+    assert.ok(res.filePath.endsWith('.png'));
+    assert.ok(elapsed < 4000, `expected early capture to abort slow tail, got ${elapsed}ms`);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('Codex exec args lower reasoning effort and disable enabled MCP servers without dropping user config', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-codex-cfg-'));
+  try {
+    fs.writeFileSync(
+      path.join(tmpDir, 'config.toml'),
+      `model = "gpt-6.3-astra"\nmodel_reasoning_effort = "ultra"\n\n[mcp_servers.node_repl]\ncommand = "node"\n\n[mcp_servers.openaiDeveloperDocs]\nurl = "https://example.com"\n\n[mcp_servers.computer-use]\nenabled = false\n`,
+      'utf8'
+    );
+    const mcps = readEnabledCodexMcpServers(tmpDir);
+    assert.deepEqual(mcps, ['node_repl', 'openaiDeveloperDocs']);
+
+    const args = buildCodexExecArgs({
+      jobDir: tmpDir,
+      lastMsgPath: path.join(tmpDir, 'last.txt'),
+      model: 'gpt-6.3-astra',
+      referenceImages: [],
+      instruction: 'draw a cube',
+      disabledMcps: mcps,
+    });
+    assert.ok(args.includes('model_reasoning_effort="low"'));
+    assert.ok(args.includes('mcp_servers.node_repl.enabled=false'));
+    assert.ok(args.includes('mcp_servers.openaiDeveloperDocs.enabled=false'));
+    assert.ok(!args.includes('--ignore-user-config'), 'must preserve user proxy/endpoint config');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

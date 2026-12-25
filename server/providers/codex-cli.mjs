@@ -165,6 +165,72 @@ function rememberClaimedImage(filePath) {
   }
 }
 
+const SAFE_MCP_NAME_RE = /^[a-zA-Z0-9_-]+$/;
+
+/**
+ * List MCP servers enabled in `~/.codex/config.toml` so image generation can disable
+ * unrelated slow MCPs (e.g. `node_repl` with 120s startup timeout) without discarding proxy settings.
+ */
+export function readEnabledCodexMcpServers(codexHome = process.env.CODEX_HOME?.trim() || path.join(os.homedir(), '.codex')) {
+  const tomlPath = path.join(codexHome, 'config.toml');
+  try {
+    if (!fs.existsSync(tomlPath)) return [];
+    const txt = fs.readFileSync(tomlPath, 'utf8');
+    const names = [];
+    const seen = new Set();
+    const sectionRe = /^\[mcp_servers\.([a-zA-Z0-9_-]+)\]([\s\S]*?)(?=^\[|(?![\s\S]))/gm;
+    let m;
+    while ((m = sectionRe.exec(txt)) !== null) {
+      const name = m[1];
+      if (!SAFE_MCP_NAME_RE.test(name) || seen.has(name)) continue;
+      const body = m[2] || '';
+      if (/^\s*enabled\s*=\s*false\b/m.test(body)) continue;
+      seen.add(name);
+      names.push(name);
+    }
+    return names;
+  } catch {
+    return [];
+  }
+}
+
+export function buildCodexExecArgs({ jobDir, lastMsgPath, model, referenceImages, instruction, disabledMcps = [] }) {
+  const args = [
+    'exec',
+    '--ephemeral',
+    '--skip-git-repo-check',
+    '--enable',
+    'image_generation',
+    '-c',
+    'model_reasoning_effort="low"',
+    '-s',
+    'workspace-write',
+    '--json',
+    '-C',
+    jobDir,
+    '-o',
+    lastMsgPath,
+  ];
+  for (const mcpName of disabledMcps) {
+    if (SAFE_MCP_NAME_RE.test(mcpName)) {
+      args.push('-c', `mcp_servers.${mcpName}.enabled=false`);
+    }
+  }
+  if (model) {
+    args.push('-m', model);
+  }
+  if (Array.isArray(referenceImages)) {
+    for (const ref of referenceImages) {
+      if (ref.filePath && fs.existsSync(ref.filePath)) {
+        args.push('-i', ref.filePath);
+      }
+    }
+  }
+  // `-i <FILE>...` is variadic: terminate options so the instruction isn't swallowed as an image path
+  args.push('--', instruction);
+  return args;
+}
+
 export async function generateWithCodexCli({
   binaryPath,
   customPath,
@@ -192,33 +258,14 @@ export async function generateWithCodexCli({
     jobDir,
   });
 
-  const args = [
-    'exec',
-    '--ephemeral',
-    '--skip-git-repo-check',
-    '--enable',
-    'image_generation',
-    '-s',
-    'workspace-write',
-    '--json',
-    '-C',
+  const args = buildCodexExecArgs({
     jobDir,
-    '-o',
     lastMsgPath,
-  ];
-
-  if (model) {
-    args.push('-m', model);
-  }
-  if (Array.isArray(referenceImages)) {
-    for (const ref of referenceImages) {
-      if (ref.filePath && fs.existsSync(ref.filePath)) {
-        args.push('-i', ref.filePath);
-      }
-    }
-  }
-  // `-i <FILE>...` is variadic: terminate options so the instruction isn't swallowed as an image path
-  args.push('--', instruction);
+    model,
+    referenceImages,
+    instruction,
+    disabledMcps: readEnabledCodexMcpServers(),
+  });
 
   const startedAt = Date.now();
   let threadId = null;

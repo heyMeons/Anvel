@@ -176,7 +176,7 @@ export function LightboxModal() {
                 closeLightbox();
               }}
             >
-              <MessageSquare size={13} /> 找 Agent 聊改
+              <MessageSquare size={13} /> Agent
             </button>
           </div>
         </div>

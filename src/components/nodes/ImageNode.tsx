@@ -132,7 +132,7 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
               openChatWithNode(id);
             }}
           >
-            <MessageSquare size={11} /> 聊改
+            <MessageSquare size={11} /> Agent
           </button>
         </div>
 

@@ -288,53 +288,91 @@ export class JobRunner {
             const count = Math.min(4, Math.max(1, Math.round(Number(resolved.count) || 1)));
             const baseJobDir = path.join(this.storage.jobsDir, job.id);
             let lastAttached = null;
+            let completedCount = 0;
+            const shotErrors = [];
 
-            for (let i = 1; i <= count; i += 1) {
-              if (this.disposed || controller.signal.aborted) break;
+            const shotIndices = Array.from({ length: count }, (_, idx) => idx + 1);
+            const shotConcurrency = Math.min(2, count);
+            if (count > 1) {
+              this.#updateJob(job.id, { progress: `并发生成 ${count} 张（同时 ${shotConcurrency} 张）...` });
+            }
+
+            const runShot = async (i) => {
+              if (this.disposed || controller.signal.aborted) return;
               if (this.storage.getJob(job.id)?.status === 'cancelled') {
                 controller.abort();
-                break;
+                return;
               }
               const shotDir = count > 1 ? path.join(baseJobDir, `shot-${i}`) : baseJobDir;
               const prefix = count > 1 ? `[${i}/${count}] ` : '';
-              if (count > 1) {
-                this.#updateJob(job.id, { progress: `正在生成第 ${i}/${count} 张...` });
+              try {
+                const result = await runCliProvider(job.provider, {
+                  binaryPath,
+                  jobDir: shotDir,
+                  assetsDir: this.storage.assetsDir,
+                  prompt: resolved.mergedPrompt,
+                  negativePrompt: resolved.negativePrompt,
+                  aspectRatio: resolved.aspectRatio,
+                  referenceImages: resolved.referenceImages,
+                  model: job.model,
+                  signal: controller.signal,
+                  onProgress: (msg) => {
+                    if (!this.disposed && !controller.signal.aborted) {
+                      this.#updateJob(job.id, { progress: `${prefix}${msg}` });
+                    }
+                  },
+                });
+                if (this.disposed || controller.signal.aborted) return;
+                const attached = await this.#attachVersionToNode(job, result.filePath, {
+                  summary: result.rawOutput,
+                  modelLabel: result.modelLabel,
+                });
+                completedCount += 1;
+                lastAttached = attached;
+                if (count > 1 && !this.disposed && !controller.signal.aborted) {
+                  this.#updateJob(job.id, {
+                    progress: `已完成 ${completedCount}/${count} 张...`,
+                  });
+                }
+              } catch (err) {
+                if (!this.disposed && !controller.signal.aborted) {
+                  shotErrors.push(err);
+                }
               }
-              const result = await runCliProvider(job.provider, {
-                binaryPath,
-                jobDir: shotDir,
-                assetsDir: this.storage.assetsDir,
-                prompt: resolved.mergedPrompt,
-                negativePrompt: resolved.negativePrompt,
-                aspectRatio: resolved.aspectRatio,
-                referenceImages: resolved.referenceImages,
-                model: job.model,
-                signal: controller.signal,
-                onProgress: (msg) => {
-                  if (!this.disposed && !controller.signal.aborted) {
-                    this.#updateJob(job.id, { progress: `${prefix}${msg}` });
-                  }
-                },
-              });
-              if (this.disposed || controller.signal.aborted) break;
-              lastAttached = await this.#attachVersionToNode(job, result.filePath, {
-                summary: result.rawOutput,
-                modelLabel: result.modelLabel,
-              });
-            }
+            };
+
+            const shotQueue = [...shotIndices];
+            await Promise.all(
+              Array.from({ length: shotConcurrency }, async () => {
+                while (shotQueue.length > 0 && !this.disposed && !controller.signal.aborted) {
+                  const nextIdx = shotQueue.shift();
+                  if (nextIdx) await runShot(nextIdx);
+                }
+              })
+            );
 
             this.activeControllers.delete(job.id);
             this.pendingJobIds.delete(job.id);
-            if (!this.disposed && !controller.signal.aborted && lastAttached) {
-              this.#updateJob(job.id, {
-                status: 'succeeded',
-                progress: count > 1 ? `生成完成（共 ${count} 张）` : '生成完成',
-                resultAssetId: lastAttached.imported.assetId,
-                resultFile: lastAttached.imported.file,
-                resultUrl: lastAttached.url,
-                versionId: lastAttached.version.id,
-                finishedAt: new Date().toISOString(),
-              });
+            if (!this.disposed && !controller.signal.aborted) {
+              if (lastAttached) {
+                const summary =
+                  count > 1
+                    ? shotErrors.length > 0
+                      ? `生成完成（成功 ${completedCount}/${count} 张）`
+                      : `生成完成（共 ${count} 张）`
+                    : '生成完成';
+                this.#updateJob(job.id, {
+                  status: 'succeeded',
+                  progress: summary,
+                  resultAssetId: lastAttached.imported.assetId,
+                  resultFile: lastAttached.imported.file,
+                  resultUrl: lastAttached.url,
+                  versionId: lastAttached.version.id,
+                  finishedAt: new Date().toISOString(),
+                });
+              } else if (shotErrors.length > 0) {
+                throw shotErrors[0];
+              }
             }
           } catch (err) {
             this.activeControllers.delete(job.id);
