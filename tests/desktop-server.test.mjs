@@ -713,3 +713,124 @@ test('GET /api/activity reports live status and reopening board reconciles inter
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('POST /api/board/set-cover and POST /api/fs/set-folder-cover persist board & parent folder covers cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-cover-test-'));
+  const server = await startDesktopServer({
+    workspaceDir: tmpDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+  try {
+    // 1. Create a root project folder with 2 child boards
+    const projRes = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: '',
+      name: '封面测试项目',
+    });
+    assert.equal(projRes.status, 200);
+    const projPath = projRes.json.created.path;
+
+    const b1Res = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: projPath,
+      name: '画板一',
+    });
+    assert.equal(b1Res.status, 200);
+    const b1Path = b1Res.json.board.path;
+
+    const b2Res = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: projPath,
+      name: '画板二',
+    });
+    assert.equal(b2Res.status, 200);
+    const b2Path = b2Res.json.board.path;
+
+    // Upload 2 images into 画板一 and 1 image into 画板二
+    const uploadImg = async (boardPath, filename) => {
+      const res = await fetch(
+        `${server.origin}/api/board/upload?board=${encodeURIComponent(boardPath)}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'image/png',
+            'X-Canvas-Token': server.token,
+            'X-File-Name': encodeURIComponent(filename),
+          },
+          body: SAMPLE_PNG,
+        }
+      );
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+
+    const imgA = await uploadImg(b1Path, 'cover-a.png');
+    await new Promise((r) => setTimeout(r, 20));
+    const imgB = await uploadImg(b1Path, 'cover-b.png');
+    const imgC = await uploadImg(b2Path, 'cover-c.png');
+
+    // 2. Set imgA explicitly as 画板一 cover (even though imgB is newer)
+    const setBoardRes = await apiJson(server.origin, server.token, 'POST', '/api/board/set-cover', {
+      path: b1Path,
+      file: imgA.file,
+    });
+    assert.equal(setBoardRes.status, 200);
+    assert.equal(setBoardRes.json.board.coverFile, imgA.file);
+    assert.ok(setBoardRes.json.board.coverUrl.includes(encodeURIComponent(imgA.file)));
+
+    // Subsequent board save must preserve coverFile
+    const saveRes = await apiJson(server.origin, server.token, 'POST', '/api/board/save', {
+      path: b1Path,
+      nodes: [],
+      edges: [],
+    });
+    assert.equal(saveRes.status, 200);
+    assert.equal(saveRes.json.board.coverFile, imgA.file);
+
+    // 3. Set 画板一's cover as parent folder (封面测试项目) cover
+    const setFolderRes = await apiJson(
+      server.origin,
+      server.token,
+      'POST',
+      '/api/fs/set-folder-cover',
+      { boardPath: b1Path }
+    );
+    assert.equal(setFolderRes.status, 200);
+    assert.equal(setFolderRes.json.folderCoverBoardPath, b1Path);
+    assert.equal(setFolderRes.json.coverFile, imgA.file);
+    assert.equal(setFolderRes.json.parentName, '封面测试项目');
+
+    // Listing root shows 封面测试项目 with imgA as its coverUrl & previewUrls[0]
+    const rootList = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    assert.equal(rootList.status, 200);
+    const projSummary = rootList.json.folders.find((f) => f.path === projPath);
+    assert.ok(projSummary);
+    assert.equal(projSummary.coverBoardPath, b1Path);
+    assert.ok(projSummary.coverUrl.includes(encodeURIComponent(imgA.file)));
+    assert.equal(projSummary.previewUrls[0], projSummary.coverUrl);
+
+    // Renaming 画板一 keeps parent folder's cover pointing to renamed board seamlessly
+    const renameRes = await apiJson(server.origin, server.token, 'POST', '/api/fs/rename', {
+      path: b1Path,
+      name: '画板一-精选',
+    });
+    assert.equal(renameRes.status, 200);
+    assert.equal(renameRes.json.folderCoverBoardPath, renameRes.json.nextPath);
+
+    // Switching parent folder cover to 画板二 updates coverUrl to imgC
+    const switchRes = await apiJson(
+      server.origin,
+      server.token,
+      'POST',
+      '/api/fs/set-folder-cover',
+      { boardPath: b2Path }
+    );
+    assert.equal(switchRes.status, 200);
+    assert.equal(switchRes.json.folderCoverBoardPath, b2Path);
+    const rootList2 = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    const projSummary2 = rootList2.json.folders.find((f) => f.path === projPath);
+    assert.ok(projSummary2.coverUrl.includes(encodeURIComponent(imgC.file)));
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

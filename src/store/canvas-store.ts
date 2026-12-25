@@ -171,6 +171,7 @@ interface CanvasStoreState {
   folders: FolderSummary[];
   boards: BoardSummary[];
   looseImagesCount: number;
+  folderCoverBoardPath: string | null;
   activeBoard: BoardSummary | null;
   siblingBoards: BoardSummary[];
   projectsLoading: boolean;
@@ -235,6 +236,8 @@ interface CanvasStoreState {
   convertFolderToBoard: (dirPath?: string) => Promise<ActionResult>;
   openBoard: (boardPath: string) => Promise<void>;
   syncBoardFiles: () => Promise<void>;
+  setBoardCover: (file: string) => Promise<void>;
+  setFolderCoverFromBoard: (boardPath: string) => Promise<void>;
   renameEntry: (entryPath: string, name: string) => Promise<ActionResult>;
   deleteEntry: (entryPath: string, deleteFromDisk?: boolean) => Promise<ActionResult>;
   backToFolder: () => Promise<void>;
@@ -819,6 +822,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   folders: [],
   boards: [],
   looseImagesCount: 0,
+  folderCoverBoardPath: null,
   activeBoard: null,
   siblingBoards: [],
   projectsLoading: false,
@@ -1092,6 +1096,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       folders: payload.folders || [],
       boards: payload.boards || [],
       looseImagesCount: payload.looseImagesCount || 0,
+      folderCoverBoardPath: payload.folderCoverBoardPath ?? null,
       config: payload.config,
       providers: payload.providers || [],
       runtimeInfo: payload.runtimeInfo,
@@ -1338,6 +1343,48 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     } catch (err) {
       set({ syncingBoardFiles: false });
       get().pushToast('error', `同步失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  setBoardCover: async (file) => {
+    const board = get().activeBoard;
+    const cleanFile = String(file || '').trim();
+    if (!board || !cleanFile) return;
+    try {
+      await flushSaveNow(get()).catch(() => {});
+      const res = await desktopClient.request<{
+        board?: BoardSummary;
+        siblingBoards?: BoardSummary[];
+      }>('POST', '/api/board/set-cover', {
+        path: board.path,
+        file: cleanFile,
+        clientId: CLIENT_ID,
+      });
+      set((s) => ({
+        ...(res.board ? { activeBoard: res.board } : {}),
+        ...(res.siblingBoards ? { siblingBoards: res.siblingBoards } : {}),
+        boards: res.board
+          ? s.boards.map((b) => (b.path === res.board!.path ? res.board! : b))
+          : s.boards,
+      }));
+      get().pushToast('success', '已设为当前画板封面');
+    } catch (err) {
+      get().pushToast('error', `设置封面失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  setFolderCoverFromBoard: async (boardPath) => {
+    const cleanPath = String(boardPath || '').trim();
+    if (!cleanPath) return;
+    try {
+      const payload = await desktopClient.request<
+        FsListPayload & { parentName?: string }
+      >('POST', '/api/fs/set-folder-cover', { boardPath: cleanPath });
+      get().applyFsListPayload(payload);
+      const targetName = payload.parentName || '上一层文件夹';
+      get().pushToast('success', `已设为「${targetName}」的封面`);
+    } catch (err) {
+      get().pushToast('error', `设置文件夹封面失败: ${err instanceof Error ? err.message : String(err)}`);
     }
   },
 

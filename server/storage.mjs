@@ -159,6 +159,7 @@ export function createBlankCanvasDoc(name = '未命名画板') {
     nodes: [],
     edges: [],
     dismissedFiles: [],
+    coverFile: null,
   };
 }
 
@@ -180,6 +181,14 @@ function normalizeCanvasDoc(raw, fallbackName = '未命名画板') {
         )
       )
     : [];
+  let coverFile = null;
+  if (typeof base.coverFile === 'string' && base.coverFile.trim()) {
+    try {
+      coverFile = normalizeRelFilePath(base.coverFile);
+    } catch {
+      coverFile = null;
+    }
+  }
   return {
     ...base,
     version: 1,
@@ -197,6 +206,7 @@ function normalizeCanvasDoc(raw, fallbackName = '未命名画板') {
     nodes: Array.isArray(base.nodes) ? base.nodes : [],
     edges: Array.isArray(base.edges) ? base.edges : [],
     dismissedFiles: dismissed,
+    coverFile,
   };
 }
 
@@ -400,6 +410,8 @@ export class BoardStorage {
         updatedAt: now,
         dismissedFiles:
           canvas?.dismissedFiles !== undefined ? canvas.dismissedFiles : current.dismissedFiles,
+        coverFile:
+          canvas?.coverFile !== undefined ? canvas.coverFile : current.coverFile ?? null,
       },
       current.name
     );

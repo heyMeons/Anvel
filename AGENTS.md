@@ -45,6 +45,14 @@
 - 打包 Windows 免安装版（`.zip`，可在 macOS 跨平台生成）：`npm run dist:win:zip`
 - 打包 Windows 安装包（NSIS `.exe` + 绿色版，在 Windows 或 CI 运行）：`npm run dist:win`
 
+## UI 与几何设计规范（强制遵守）
+
+- **衔接容器切直角铁律（Joined Container Flush Seam）**：当卡片、画板或容器在下方（或上方、左右任意一侧）拼接附属插槽、折叠面板或子抽屉时，**相接一侧的外壳容器、内层媒体舞台、图片、空态区及所有遮罩层（如 `.nc-busy-overlay` 加载遮罩、Dropzone、错误遮罩）必须同步将贴合侧圆角清零（`0px`）**；内层遮罩优先使用 `border-radius: inherit` 且不得叠加重复内边框，严禁在直缝上方露出圆弧拐角或双层边。
+- **输入框与选择框垂直居中**：所有单行输入框、下拉选择框与组合控件内的文字与图标必须光学垂直居中（优先用 Flex 自定义控件如 `BrandSelect`，避免 Chromium 原生 `<select>` 偏顶）。
+- **模型品牌矢量图标**：全站所有选择或展示模型/CLI 的入口均须在左侧前置对应品牌矢量图标（`ModelBrandIcon`）。
+- **纯黑白中性灰阶与统一细点阵**：深浅两套主题均采用纯中性黑白灰阶（深色 `#0a0a0a` / `#141414`，浅色 `#fafafa` / `#ffffff`，禁止冷蓝偏色），画布与项目管理桌面统一使用单层 `22px` 均匀细点阵。
+- **Windows 中文输入法保护**：所有节点内与画布相关文本输入必须使用组合态安全的 `<ImeInput />` / `<ImeTextarea />` 并附加 `nodrag nopan nokey`，禁止在 `composition` 期间同步改写全局 `nodes`。
+
 ## 工程规范与清理约定
 
 - 前端构建产物 `dist/app.html` 必须保持零外部 CDN 依赖（纯离线可用）。

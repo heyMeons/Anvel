@@ -86,6 +86,7 @@ function FlowInner() {
   const canUndo = useCanvasStore((s) => s.past.length > 0);
   const canRedo = useCanvasStore((s) => s.future.length > 0);
 
+  const activeBoard = useCanvasStore((s) => s.activeBoard);
   const activeBoardPath = useCanvasStore((s) => s.activeBoard?.path || s.activeCanvasId);
   const nodes = useCanvasStore((s) => s.nodes);
   const edges = useCanvasStore((s) => s.edges);
@@ -108,6 +109,7 @@ function FlowInner() {
   const cloneNodeInPlace = useCanvasStore((s) => s.cloneNodeInPlace);
   const duplicateNode = useCanvasStore((s) => s.duplicateNode);
   const deleteNode = useCanvasStore((s) => s.deleteNode);
+  const setBoardCover = useCanvasStore((s) => s.setBoardCover);
   const duplicateSelected = useCanvasStore((s) => s.duplicateSelected);
   const mergeConnectSelected = useCanvasStore((s) => s.mergeConnectSelected);
   const autoLayout = useCanvasStore((s) => s.autoLayout);
@@ -853,33 +855,64 @@ function FlowInner() {
         >
           {contextMenu.view === 'root' ? (
             <>
-              {contextMenu.targetNodeId && (
-                <>
-                  <button
-                    type="button"
-                    className="nc-context-item"
-                    onClick={() => {
-                      duplicateNode(contextMenu.targetNodeId!);
-                      setContextMenu(null);
-                    }}
-                  >
-                    <span className="nc-context-item-main">复制</span>
-                    <span className="nc-context-shortcut">{dupShortcut}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="nc-context-item is-danger"
-                    onClick={() => {
-                      deleteNode(contextMenu.targetNodeId!);
-                      setContextMenu(null);
-                    }}
-                  >
-                    <span className="nc-context-item-main">删除</span>
-                    <span className="nc-context-shortcut">{delShortcut}</span>
-                  </button>
-                  <div className="nc-context-sep" />
-                </>
-              )}
+              {contextMenu.targetNodeId && (() => {
+                const targetNode = nodes.find((n) => n.id === contextMenu.targetNodeId);
+                let targetCoverFile: string | null = null;
+                if (targetNode?.type === 'generate') {
+                  const vs = targetNode.data.versions || [];
+                  const activeVer =
+                    vs.find((v) => v.id === targetNode.data.activeVersionId) || vs[vs.length - 1];
+                  targetCoverFile = activeVer?.file || activeVer?.assetId || null;
+                } else if (targetNode?.type === 'image') {
+                  targetCoverFile = targetNode.data.assetId || null;
+                }
+                const isAlreadyBoardCover = Boolean(
+                  targetCoverFile && activeBoard?.coverFile === targetCoverFile
+                );
+                return (
+                  <>
+                    {targetCoverFile && (
+                      <button
+                        type="button"
+                        className="nc-context-item"
+                        data-action="set-board-cover"
+                        onClick={() => {
+                          void setBoardCover(targetCoverFile!);
+                          setContextMenu(null);
+                        }}
+                      >
+                        <span className="nc-context-item-main">设为封面</span>
+                        {isAlreadyBoardCover && (
+                          <span className="nc-context-shortcut">当前封面</span>
+                        )}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="nc-context-item"
+                      onClick={() => {
+                        duplicateNode(contextMenu.targetNodeId!);
+                        setContextMenu(null);
+                      }}
+                    >
+                      <span className="nc-context-item-main">复制</span>
+                      <span className="nc-context-shortcut">{dupShortcut}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="nc-context-item is-danger"
+                      onClick={() => {
+                        deleteNode(contextMenu.targetNodeId!);
+                        setContextMenu(null);
+                      }}
+                    >
+                      <span className="nc-context-item-main">删除</span>
+                      <span className="nc-context-shortcut">{delShortcut}</span>
+                    </button>
+                    <div className="nc-context-sep" />
+                  </>
+                );
+              })()}
 
               <button
                 type="button"

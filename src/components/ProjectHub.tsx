@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState, type FormEvent } from 'react';
+import { Fragment, useEffect, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import {
   Check,
   ChevronRight,
@@ -113,6 +113,7 @@ export function ProjectHub() {
   const folders = useCanvasStore((s) => s.folders);
   const boards = useCanvasStore((s) => s.boards);
   const looseImagesCount = useCanvasStore((s) => s.looseImagesCount);
+  const folderCoverBoardPath = useCanvasStore((s) => s.folderCoverBoardPath);
   const projectsLoading = useCanvasStore((s) => s.projectsLoading);
   const providers = useCanvasStore((s) => s.providers);
   const isFullscreen = useCanvasStore((s) => s.isFullscreen);
@@ -124,6 +125,7 @@ export function ProjectHub() {
   const importRoot = useCanvasStore((s) => s.importRoot);
   const convertFolderToBoard = useCanvasStore((s) => s.convertFolderToBoard);
   const openBoard = useCanvasStore((s) => s.openBoard);
+  const setFolderCoverFromBoard = useCanvasStore((s) => s.setFolderCoverFromBoard);
   const renameEntry = useCanvasStore((s) => s.renameEntry);
   const deleteEntry = useCanvasStore((s) => s.deleteEntry);
   const changeWorkspaceDir = useCanvasStore((s) => s.changeWorkspaceDir);
@@ -144,6 +146,31 @@ export function ProjectHub() {
   const [nameInput, setNameInput] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [boardContextMenu, setBoardContextMenu] = useState<{
+    board: BoardSummary;
+    screenX: number;
+    screenY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!boardContextMenu) return;
+    const close = () => setBoardContextMenu(null);
+    const onKeyDown = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setBoardContextMenu(null);
+      }
+    };
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('click', close);
+      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [boardContextMenu]);
 
   useEffect(() => {
     if (!modalMode) return;
@@ -343,13 +370,17 @@ export function ProjectHub() {
   const renderFolderCard = (folder: FolderSummary) => {
     const entryIsRoot = Boolean(folder.isRoot || isRoot);
     const previews = (folder.previewUrls || []).slice(0, 4);
+    const coverUrl = folder.coverUrl || previews[0] || undefined;
+    const orderedPreviews = coverUrl
+      ? [...previews.filter((u) => u !== coverUrl), coverUrl]
+      : previews;
     const seed = (hashString(folder.path || folder.name) % 97) + 1;
     const cycle = theme === 'light' ? FOLDER_ART_CYCLE_LIGHT : FOLDER_ART_CYCLE_DARK;
     const art = cycle[hashString(folder.name) % cycle.length];
 
     const files: FolderFile[] =
-      previews.length > 0
-        ? previews.map((url, idx) => ({
+      orderedPreviews.length > 0
+        ? orderedPreviews.map((url, idx) => ({
             name: `${folder.name} #${idx + 1}`,
             image: url,
           }))
@@ -382,8 +413,8 @@ export function ProjectHub() {
         submeta={entryIsRoot ? compactLocation(folder.dirPath) : undefined}
         submetaTitle={entryIsRoot ? folder.dirPath : undefined}
         tone={theme}
-        art={previews.length > 0 ? 'none' : art}
-        image={previews[0]}
+        art={coverUrl ? 'none' : art}
+        image={coverUrl}
         seed={seed}
         files={files}
         action="more"
@@ -407,19 +438,32 @@ export function ProjectHub() {
     );
   };
 
+  const handleBoardContextMenu = (e: ReactMouseEvent<HTMLElement>, board: BoardSummary) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const menuW = 208;
+    const menuH = 220;
+    const screenX = Math.max(12, Math.min(e.clientX, window.innerWidth - menuW - 12));
+    const screenY = Math.max(12, Math.min(e.clientY, window.innerHeight - menuH - 12));
+    setBoardContextMenu({ board, screenX, screenY });
+  };
+
   const renderBoardCard = (board: BoardSummary) => {
     const entryIsRoot = Boolean(board.isRoot || isRoot);
+    const isParentFolderCover = Boolean(!entryIsRoot && folderCoverBoardPath === board.path);
     return (
       <article
         key={`board:${board.path}`}
         className="mc-project-card"
+        data-board-path={board.path}
         onClick={() => void openBoard(board.path)}
+        onContextMenu={(e) => handleBoardContextMenu(e, board)}
       >
         <div className="mc-project-cover">
           <BoardCover board={board} />
 
           <span className="mc-entry-kind-badge is-board">
-            <Layers size={11} /> 画板
+            <Layers size={11} /> {isParentFolderCover ? '画板 · 封面' : '画板'}
           </span>
 
           <div className="mc-project-card-tools" onClick={(e) => e.stopPropagation()}>
@@ -741,6 +785,92 @@ export function ProjectHub() {
           </div>
         )}
       </main>
+
+      {boardContextMenu && (() => {
+        const targetBoard = boardContextMenu.board;
+        const entryIsRoot = Boolean(targetBoard.isRoot || isRoot);
+        const canSetFolderCover = !entryIsRoot && Boolean(currentDirPath);
+        const hasBoardCover = Boolean(targetBoard.coverUrl);
+        const isCurrentFolderCover = folderCoverBoardPath === targetBoard.path;
+        return (
+          <div
+            className="nc-context-menu nc-glass"
+            style={{ left: boardContextMenu.screenX, top: boardContextMenu.screenY }}
+            onClick={(e) => e.stopPropagation()}
+            onContextMenu={(e) => e.preventDefault()}
+          >
+            <button
+              type="button"
+              className="nc-context-item"
+              onClick={() => {
+                setBoardContextMenu(null);
+                void openBoard(targetBoard.path);
+              }}
+            >
+              <span className="nc-context-item-main">打开画板</span>
+            </button>
+
+            {canSetFolderCover && (
+              <button
+                type="button"
+                className="nc-context-item"
+                data-action="set-folder-cover"
+                disabled={!hasBoardCover}
+                onClick={() => {
+                  setBoardContextMenu(null);
+                  void setFolderCoverFromBoard(targetBoard.path);
+                }}
+              >
+                <span className="nc-context-item-main">设为封面</span>
+                {isCurrentFolderCover ? (
+                  <span className="nc-context-shortcut">当前封面</span>
+                ) : !hasBoardCover ? (
+                  <span className="nc-context-shortcut">暂无图片</span>
+                ) : null}
+              </button>
+            )}
+
+            <div className="nc-context-sep" />
+
+            <button
+              type="button"
+              className="nc-context-item"
+              onClick={() => {
+                setBoardContextMenu(null);
+                void openInFileManager(targetBoard.dirPath);
+              }}
+            >
+              <span className="nc-context-item-main">
+                {desktopClient.platform === 'darwin' ? '在访达中显示' : '打开本地目录'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="nc-context-item"
+              onClick={() => {
+                setBoardContextMenu(null);
+                openRenameModal(targetBoard);
+              }}
+            >
+              <span className="nc-context-item-main">重命名</span>
+            </button>
+
+            <button
+              type="button"
+              className="nc-context-item is-danger"
+              onClick={() => {
+                setBoardContextMenu(null);
+                openDeleteModal(targetBoard);
+              }}
+            >
+              <span className="nc-context-item-main">
+                {entryIsRoot ? '从列表移除 / 删除' : '删除画板'}
+              </span>
+            </button>
+          </div>
+        );
+      })()}
 
       {modalMode && (
         <div

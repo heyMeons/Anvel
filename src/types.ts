@@ -119,6 +119,8 @@ export interface FolderSummary {
   folderCount: number;
   boardCount: number;
   looseImageCount: number;
+  coverUrl?: string | null;
+  coverBoardPath?: string | null;
   previewUrls: string[];
   updatedAt: string;
 }
@@ -132,6 +134,7 @@ export interface BoardSummary {
   nodeCount: number;
   imageCount: number;
   promptCount: number;
+  coverFile?: string | null;
   coverUrl: string | null;
   updatedAt: string;
 }
@@ -145,6 +148,7 @@ export interface CanvasDocument {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   dismissedFiles?: string[];
+  coverFile?: string | null;
 }
 
 export interface ProviderModelOption {
@@ -246,6 +250,7 @@ export interface FsListPayload {
   folders: FolderSummary[];
   boards: BoardSummary[];
   looseImagesCount: number;
+  folderCoverBoardPath?: string | null;
   config: AppConfig;
   providers: ProviderInfo[];
   runtimeInfo: RuntimeInfo;

@@ -1375,7 +1375,9 @@ html[data-theme='light'] .nc-corner-pill.is-open {
   gap: 8px;
   padding: 18px;
   text-align: center;
-  border-radius: 17px;
+  border-radius: inherit;
+  border: none;
+  box-shadow: none;
   cursor: grab;
 }
 
@@ -3047,15 +3049,22 @@ html[data-theme='light'] .nc-version-tile-zoom {
    each row owning its own prompt output handle
    ============================================================ */
 
-/* Joined card: image board squares its bottom corners and the panel continues it seamlessly */
+/* Joined card: image board squares its bottom corners (including every inner stage/overlay/dropzone)
+   so the attached slot or analysis panel continues seamlessly with zero residual rounded bottom corners */
 .nc-board-media.has-analysis-panel {
   border-bottom-left-radius: 0;
   border-bottom-right-radius: 0;
   box-shadow: none;
 }
 
-.nc-board-media.has-analysis-panel .nc-media-stage {
+.nc-board-media.has-analysis-panel .nc-media-stage,
+.nc-board-media.has-analysis-panel .nc-media-dropzone,
+.nc-board-media.has-analysis-panel .nc-busy-overlay {
   border-radius: 17px 17px 0 0;
+}
+
+.nc-board-media.has-analysis-panel.is-selected {
+  box-shadow: none;
 }
 
 .nc-analysis-panel {
@@ -3075,7 +3084,13 @@ html[data-theme='light'] .nc-version-tile-zoom {
 .nc-board.is-selected + .mc-input-slot-panel + .nc-analysis-panel {
   border-color: var(--nc-board-border-selected);
   border-top-color: var(--nc-board-border);
-  box-shadow: var(--nc-board-shadow-selected);
+  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.55);
+}
+
+html[data-theme='light'] .nc-board.is-selected + .nc-analysis-panel,
+html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel,
+html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-analysis-panel {
+  box-shadow: 0 18px 40px -12px rgba(0, 0, 0, 0.16);
 }
 
 /* ============================================================
@@ -3156,8 +3171,7 @@ html[data-theme='light'] .nc-version-tile-zoom {
 }
 
 .mc-input-slot-panel.has-below-panel {
-  border-bottom-left-radius: 0;
-  border-bottom-right-radius: 0;
+  border-radius: 0;
   box-shadow: none;
 }
 

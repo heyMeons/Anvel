@@ -1,5 +1,17 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 17:10 — Meon Canvas 1.8：画布/管理页右键「设为封面」、衔接容器切直角修复与设计规范沉淀
+- **改动步骤**：
+  1. **画布图片节点右键「设为封面」（设为当前画板封面）**：`server/storage.mjs` 为 `canvas.json` 新增 `coverFile` 持久化字段，`server/desktop-server.mjs` 新增 `POST /api/board/set-cover`，`server/workspace-fs.mjs` 统一按 `coverFile` 优先解析画板与文件夹预览封面；`CanvasWorkspace.tsx` 对含图片的节点右键菜单置顶加入「设为封面」（已设为当前封面时标示「当前封面」）。
+  2. **画板管理页右键「设为封面」（设为上一层文件夹封面）**：`server/workspace-fs.mjs` 新增 `.meon-folder.json` 便携目录元数据与 `setParentFolderCoverFromBoard`（随文件夹分享保持有效，子画板重命名时自动同步指针），`server/desktop-server.mjs` 新增 `POST /api/fs/set-folder-cover`；`ProjectHub.tsx` 为画板卡片新增右键菜单与「设为封面」入口（已设为上级文件夹封面时标示「画板 · 封面」），并让 `GlassFolderCard` 的玻璃背板与最前景预览卡同时呈现选定封面。
+  3. **修复衔接卡片内层圆角穿帮并写入双层设计规范**：定位到 `.nc-busy-overlay` 叠加 `nc-glass` 边框与写死的 `17px` 四角圆角导致在底部插槽接壤处露出圆弧拐角；改为 `border-radius: inherit; border: none; box-shadow: none;` 并在 `.nc-board-media.has-analysis-panel` 下统一将 `.nc-media-stage`、`.nc-media-dropzone`、`.nc-busy-overlay` 底侧清零为直角，同时移除选中态穿过横缝的叠影。将该「衔接容器切直角铁律」正式写入项目 `AGENTS.md` 与全局 `meon-ui-ux` 视觉几何规范手册。
+- **涉及范围**：`server/storage.mjs`、`server/workspace-fs.mjs`、`server/desktop-server.mjs`、`src/types.ts`、`src/store/canvas-store.ts`、`src/components/CanvasWorkspace.tsx`、`src/components/ProjectHub.tsx`、`src/styles/app.css`、`tests/desktop-server.test.mjs`、`AGENTS.md`、`~/.gemini/config/skills/meon-ui-ux/references/visual-and-typography.md`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `643b735`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `787.53 kB` / gzip `224.17 kB`）；`npm test` **29/29** 通过（含新增画板封面与上级文件夹封面持久化及重命名同步集成测试）。
+  - 隔离临时目录浏览器端到端实测：画布右键橙图设为 `画板A` 封面 → 返回管理页 `画板A` 即时切换为橙色封面 → 右键 `画板A` 设为上级文件夹封面并标示「画板 · 封面」→ 返回根目录 `封面验收项目` 磨砂玻璃文件夹背板与最前景悬停预览卡均呈现橙色封面；同时核实拼接卡片与插槽无缝直边贴合零圆角残影。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`；已重启运行最新版 `Meon Canvas.app`。
+
 ## 2026-12-25 17:00 — Meon Canvas 1.7：Windows 中文输入法修复、纯黑白点阵主题、磨砂玻璃文件夹与图片顶部 7 项预设工具栏及替换插槽
 - **改动步骤**：
   1. **根治 Windows 桌面端中文输入法打字异常（按 1 个字母出 2 个相同字母）**：定位到节点内受控 `<input>`/`<textarea>` 在中文输入法组合态（`compositionstart`→`compositionupdate`）期间同步调用 `updateNodeData` 触发 Zustand/ReactFlow 重渲染与 `ResizeObserver` 布局变动，导致 Windows Chromium TSF 中断预编辑缓冲区并重复上屏字母；新增 `src/components/ImeInputs.tsx`（`<ImeInput />` / `<ImeTextarea />`，组合态期间完全交还原生 DOM 控制、`compositionend` 后统一同步外部状态、外部变更通过 `useLayoutEffect` 安全同步），全量替换 `PromptNode`、`GenerateNode`、`ConcatNode`、`ImageNode`、`ImageAnalysisPanel`、`AgentChatPanel` 的文本输入，移除 `PromptNode` 在 `visibility: hidden` 阶段触发的原生 `autoFocus`，并为全局快捷键与 `desktop/main.mjs` `before-input-event` 增补 `isComposing` 保护。

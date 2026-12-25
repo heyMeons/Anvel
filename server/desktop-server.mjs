@@ -537,6 +537,21 @@ export async function startDesktopServer({
         return;
       }
 
+      if (req.method === 'POST' && pathname === '/api/fs/set-folder-cover') {
+        const body = await readJsonBody(req);
+        const updated = workspaceFs.setParentFolderCoverFromBoard(
+          body.boardPath || body.path,
+          formatBoardAssetUrl
+        );
+        sendJson(req, res, 200, {
+          ...updated,
+          config: configStore.getConfig(),
+          providers: getProviderCatalog(configStore),
+          runtimeInfo: buildRuntimeInfo(),
+        });
+        return;
+      }
+
       // ---- Single-Board API ----
       if (req.method === 'POST' && pathname === '/api/board/open') {
         const body = await readJsonBody(req);
@@ -575,11 +590,43 @@ export async function startDesktopServer({
             viewport: body.viewport ?? existing.viewport,
             dismissedFiles:
               body.dismissedFiles !== undefined ? body.dismissedFiles : existing.dismissedFiles,
+            coverFile:
+              body.coverFile !== undefined ? body.coverFile : existing.coverFile ?? null,
           }),
           localAssetUrl
         );
         const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
         activeBoardName = board.name;
+        broadcast('canvas:updated', { canvas: saved, source: body.clientId || 'client' });
+        sendJson(req, res, 200, {
+          canvas: saved,
+          board,
+          siblingBoards: workspaceFs.getSiblingBoards(normPath, formatBoardAssetUrl),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/board/set-cover') {
+        const body = await readJsonBody(req);
+        const { normPath } = ensureActiveBoard(body.path || null);
+        const rawFile = typeof body.file === 'string' ? body.file.trim() : '';
+        if (!rawFile) {
+          throw createHttpError('缺少封面图片文件路径', 400);
+        }
+        const asset = storage.getAsset(rawFile);
+        if (!asset) {
+          throw createHttpError('找不到该封面图片文件', 404);
+        }
+        const existing = storage.loadCanvas();
+        const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
+        const saved = hydrateCanvasUrls(
+          storage.saveCanvas({
+            ...existing,
+            coverFile: asset.file,
+          }),
+          localAssetUrl
+        );
+        const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
         broadcast('canvas:updated', { canvas: saved, source: body.clientId || 'client' });
         sendJson(req, res, 200, {
           canvas: saved,
