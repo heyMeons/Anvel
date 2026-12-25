@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
   ArrowRight,
   ArrowUp,
-  ArrowUpRight,
   AtSign,
   Bot,
   Check,
   ChevronDown,
   Image as ImageIcon,
+  Link2,
   Loader2,
   Merge,
   RotateCcw,
@@ -17,15 +17,17 @@ import {
   X,
 } from 'lucide-react';
 import { useCanvasStore } from '../store/canvas-store';
-import type { CanvasNode } from '../types';
+import type { CanvasNode, ProviderId } from '../types';
 
 export function AgentChatPanel() {
   const chatOpen = useCanvasStore((s) => s.chatOpen);
   const toggleChat = useCanvasStore((s) => s.toggleChat);
   const chatSession = useCanvasStore((s) => s.chatSession);
   const chatFocusedNodeIds = useCanvasStore((s) => s.chatFocusedNodeIds);
+  const chatProvider = useCanvasStore((s) => s.chatProvider);
   const chatModel = useCanvasStore((s) => s.chatModel);
   const setChatModel = useCanvasStore((s) => s.setChatModel);
+  const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
   const providers = useCanvasStore((s) => s.providers);
   const toggleChatNode = useCanvasStore((s) => s.toggleChatNode);
   const attachSelectedNodesToChat = useCanvasStore((s) => s.attachSelectedNodesToChat);
@@ -33,9 +35,7 @@ export function AgentChatPanel() {
   const sendChatMessage = useCanvasStore((s) => s.sendChatMessage);
   const stopChatTurn = useCanvasStore((s) => s.stopChatTurn);
   const resetChatSession = useCanvasStore((s) => s.resetChatSession);
-  const forwardNodeToHostChat = useCanvasStore((s) => s.forwardNodeToHostChat);
   const openLightbox = useCanvasStore((s) => s.openLightbox);
-  const canSendMessage = useCanvasStore((s) => s.capabilities.canSendMessage);
   const nodes = useCanvasStore((s) => s.nodes);
 
   const [draft, setDraft] = useState('');
@@ -51,15 +51,33 @@ export function AgentChatPanel() {
   const messages = chatSession?.messages || [];
   const isStreaming = messages.some((m) => m.status === 'streaming');
 
-  const agyModels = useMemo(() => {
-    const discovered = providers.find((p) => p.id === 'antigravity-cli')?.models || [];
-    if (chatModel && discovered.every((m) => m.id !== chatModel)) {
-      return [{ id: chatModel, label: chatModel }, ...discovered];
+  const connectedChatProviders = useMemo(
+    () => providers.filter((p) => p.connected && p.installed && p.capabilities.chat),
+    [providers]
+  );
+
+  const modelChoices = useMemo(() => {
+    const items: Array<{ providerId: ProviderId; providerShort: string; id: string; label: string }> = [];
+    for (const p of connectedChatProviders) {
+      for (const m of p.models || []) {
+        items.push({
+          providerId: p.id,
+          providerShort: p.shortName,
+          id: m.id,
+          label: m.label,
+        });
+      }
     }
-    return discovered.length > 0
-      ? discovered
-      : [{ id: chatModel || 'gemini-4-carbon-medium', label: chatModel || 'gemini-4-carbon-medium' }];
-  }, [providers, chatModel]);
+    return items;
+  }, [connectedChatProviders]);
+
+  const activeModelChoice = useMemo(
+    () =>
+      modelChoices.find((m) => m.providerId === chatProvider && m.id === chatModel) ||
+      modelChoices[0] ||
+      null,
+    [modelChoices, chatProvider, chatModel]
+  );
 
   const focusedNodes = useMemo(() => {
     const map = new Map(nodes.map((n) => [n.id, n]));
@@ -207,17 +225,6 @@ export function AgentChatPanel() {
             </div>
 
             <div className="nc-row" style={{ gap: 2 }}>
-              {canSendMessage && focusedNodes[0] && (
-                <button
-                  type="button"
-                  className="nc-tool-btn nc-tip nc-tip-bottom-right"
-                  data-tip="发往宿主主对话"
-                  onClick={() => void forwardNodeToHostChat(focusedNodes[0].id)}
-                >
-                  <ArrowUpRight size={14} />
-                </button>
-              )}
-
               <button
                 type="button"
                 className="nc-tool-btn nc-tip nc-tip-bottom-right"
@@ -245,22 +252,43 @@ export function AgentChatPanel() {
                 <div className="nc-chat-empty-orb">
                   <Sparkles size={18} />
                 </div>
-                <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--nc-text)' }}>
-                  让 创作Agent 辅助你的无限创意
-                </div>
-                <div className="nc-chat-quick-list">
-                  {quickPrompts.map((qp) => (
+                {connectedChatProviders.length === 0 ? (
+                  <>
+                    <div style={{ fontSize: 13.5, fontWeight: 600, color: 'var(--nc-text)' }}>
+                      先接入一个本地 Agent CLI
+                    </div>
+                    <div className="nc-muted" style={{ textAlign: 'center', maxWidth: 220 }}>
+                      支持 Antigravity、Codex、Claude Code 与 Gemini CLI，纯本地调用
+                    </div>
                     <button
-                      key={qp}
                       type="button"
-                      className="nc-chat-quick-row"
-                      onClick={() => void handleSend(qp)}
+                      className="nc-btn nc-btn-cta"
+                      style={{ marginTop: 4 }}
+                      onClick={() => setSettingsOpen(true)}
                     >
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{qp}</span>
-                      <ArrowRight size={13} style={{ flexShrink: 0, opacity: 0.65 }} />
+                      <Link2 size={13} /> 前往一键接入
                     </button>
-                  ))}
-                </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--nc-text)' }}>
+                      让 创作Agent 辅助你的无限创意
+                    </div>
+                    <div className="nc-chat-quick-list">
+                      {quickPrompts.map((qp) => (
+                        <button
+                          key={qp}
+                          type="button"
+                          className="nc-chat-quick-row"
+                          onClick={() => void handleSend(qp)}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>{qp}</span>
+                          <ArrowRight size={13} style={{ flexShrink: 0, opacity: 0.65 }} />
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
             ) : (
               messages.map((msg) => (
@@ -379,33 +407,51 @@ export function AgentChatPanel() {
             {modelMenuOpen && (
               <div className="nc-at-popover nc-glass">
                 <div style={{ padding: '3px 6px 5px', fontSize: 11, color: 'var(--nc-text-muted)' }}>
-                  切换对话与生图模型
+                  切换已接入 CLI 模型
                 </div>
-                {agyModels.map((m) => {
-                  const isCurrent = m.id === chatModel;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      className={`nc-at-option ${isCurrent ? 'is-attached' : ''}`}
-                      onClick={() => {
-                        setChatModel(m.id);
-                        setModelMenuOpen(false);
-                      }}
-                    >
-                      <span
-                        style={{
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
+                {modelChoices.length === 0 ? (
+                  <button
+                    type="button"
+                    className="nc-at-option"
+                    onClick={() => {
+                      setModelMenuOpen(false);
+                      setSettingsOpen(true);
+                    }}
+                  >
+                    <span>尚未接入 CLI，点击前往配置</span>
+                  </button>
+                ) : (
+                  modelChoices.map((m) => {
+                    const isCurrent =
+                      m.providerId === activeModelChoice?.providerId &&
+                      m.id === activeModelChoice?.id;
+                    return (
+                      <button
+                        key={`${m.providerId}:${m.id}`}
+                        type="button"
+                        className={`nc-at-option ${isCurrent ? 'is-attached' : ''}`}
+                        onClick={() => {
+                          setChatModel(m.id, m.providerId);
+                          setModelMenuOpen(false);
                         }}
                       >
-                        {m.label}
-                      </span>
-                      {isCurrent && <Check size={12} style={{ flexShrink: 0 }} />}
-                    </button>
-                  );
-                })}
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          <span className="nc-muted" style={{ marginRight: 5 }}>
+                            {m.providerShort}
+                          </span>
+                          {m.label}
+                        </span>
+                        {isCurrent && <Check size={12} style={{ flexShrink: 0 }} />}
+                      </button>
+                    );
+                  })
+                )}
               </div>
             )}
 
@@ -466,7 +512,9 @@ export function AgentChatPanel() {
                     }}
                   >
                     <span className="nc-chat-model-btn-label">
-                      {agyModels.find((m) => m.id === chatModel)?.label || chatModel}
+                      {activeModelChoice
+                        ? `${activeModelChoice.providerShort} · ${activeModelChoice.label}`
+                        : '未接入 CLI'}
                     </span>
                     <ChevronDown size={12} style={{ flexShrink: 0, opacity: 0.7 }} />
                   </button>
@@ -501,10 +549,10 @@ export function AgentChatPanel() {
       <div className="nc-orb-wrap">
         <button
           type="button"
-          className={`nc-agent-orb nc-tip nc-tip-right ${chatOpen ? 'is-open' : ''} ${
+          className={`nc-agent-orb ${!chatOpen ? 'nc-tip nc-tip-right' : ''} ${chatOpen ? 'is-open' : ''} ${
             isStreaming ? 'is-streaming' : ''
           }`}
-          data-tip={isStreaming ? '创作 Agent 运行中...' : '创作 Agent（边聊边改图）'}
+          data-tip={!chatOpen ? (isStreaming ? '创作 Agent 运行中...' : '创作 Agent（边聊边改图）') : undefined}
           onClick={toggleChat}
           aria-label="创作 Agent"
         >

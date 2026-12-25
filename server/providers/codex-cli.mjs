@@ -1,13 +1,12 @@
-import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
   SUBJECT_REF_RULE,
   auxReferenceRule,
-  buildAugmentedPath,
   extractImagePathsFromText,
   findNewestImageInDir,
+  probeCliVersion,
   resolveBinary,
   spawnCliProcess,
 } from './utils.mjs';
@@ -71,36 +70,37 @@ export function discoverCodexModels() {
   return CODEX_CLI_MODELS;
 }
 
-export function findCodexBinary() {
-  return resolveBinary([
-    process.env.CODEX_BIN,
-    '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
-    path.join(os.homedir(), '.local', 'bin', 'codex'),
-    '/usr/local/bin/codex',
-    '/opt/homebrew/bin/codex',
-  ]);
+export function findCodexBinary(customPath = null) {
+  const home = os.homedir();
+  const candidates = [customPath, process.env.CODEX_BIN];
+  if (process.platform === 'win32') {
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(
+        path.join(process.env.LOCALAPPDATA, 'Programs', 'codex', 'codex.exe'),
+        path.join(process.env.LOCALAPPDATA, 'Programs', 'OpenAI', 'Codex', 'codex.exe'),
+        path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'codex.exe')
+      );
+    }
+    if (process.env.APPDATA) {
+      candidates.push(
+        path.join(process.env.APPDATA, 'npm', 'codex.cmd'),
+        path.join(process.env.APPDATA, 'npm', 'codex.exe')
+      );
+    }
+    candidates.push(path.join(home, '.local', 'bin', 'codex.exe'));
+  } else {
+    candidates.push(
+      '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex',
+      path.join(home, '.local', 'bin', 'codex'),
+      '/usr/local/bin/codex',
+      '/opt/homebrew/bin/codex'
+    );
+  }
+  return resolveBinary(candidates, ['codex']);
 }
 
 export async function probeCodexVersion(bin = findCodexBinary()) {
-  if (!bin) return null;
-  return new Promise((resolve) => {
-    execFile(
-      bin,
-      ['--version'],
-      {
-        timeout: 3_000,
-        env: {
-          ...process.env,
-          PATH: buildAugmentedPath(),
-        },
-      },
-      (_err, stdout, stderr) => {
-        const text = `${stdout || ''}\n${stderr || ''}`;
-        const match = text.match(/\b(\d+\.\d+\.\d+(?:-[a-z0-9.]+)?)\b/i);
-        resolve(match ? match[1] : null);
-      }
-    );
-  });
+  return probeCliVersion(bin, ['--version'], 3_500);
 }
 
 function buildCodexInstruction({ prompt, negativePrompt, aspectRatio, referenceImages, jobDir }) {
@@ -136,6 +136,8 @@ function buildCodexInstruction({ prompt, negativePrompt, aspectRatio, referenceI
 }
 
 export async function generateWithCodexCli({
+  binaryPath,
+  customPath,
   jobDir,
   prompt,
   negativePrompt,
@@ -145,7 +147,7 @@ export async function generateWithCodexCli({
   signal,
   onProgress,
 }) {
-  const bin = findCodexBinary();
+  const bin = binaryPath || findCodexBinary(customPath);
   if (!bin) {
     throw new Error('未找到本地 codex CLI 可执行文件');
   }

@@ -44,6 +44,7 @@ const SHORTCUT_COLUMNS: Array<{ title: string; items: ShortcutItem[] }> = [
       { label: '撤销', keys: ['⌘', 'Z'] },
       { label: '重做', keys: ['⌘', '⇧', 'Z'] },
       { label: '画布节点搜索', keys: ['⌘', 'F'] },
+      { label: '切换全屏', keys: ['F11'] },
       { label: '删除选中', keys: ['⌫'] },
     ],
   },

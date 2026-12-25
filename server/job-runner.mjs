@@ -1,13 +1,15 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { resolveGenerateInputs, topoSortGenerateNodes } from './dag.mjs';
-import { runCliProvider } from './providers/index.mjs';
+import { getProviderCatalog, pickConnectedProvider, runCliProvider } from './providers/index.mjs';
 
 export class JobRunner {
-  constructor({ storage, broadcast, formatAssetUrl }) {
+  constructor({ storage, broadcast, formatAssetUrl, configStore = null, getCatalog = null }) {
     this.storage = storage;
     this.broadcast = broadcast;
     this.formatAssetUrl = formatAssetUrl;
+    this.configStore = configStore;
+    this.getCatalog = getCatalog || (() => getProviderCatalog(this.configStore));
     this.activeControllers = new Map(); // jobId -> AbortController
     this.canvasWriteLocks = new Map(); // canvasId -> Promise
   }
@@ -34,6 +36,24 @@ export class JobRunner {
       this.broadcast('job:updated', updated);
     }
     return updated;
+  }
+
+  #resolveExecutableProvider(requestedProvider, requestedModel) {
+    const catalog = this.getCatalog();
+    const picked = pickConnectedProvider(catalog, 'imageGen', requestedProvider || null);
+    if (!picked) {
+      throw new Error('尚未接入支持生图的本地 CLI，请前往设置一键接入 Antigravity CLI 或 Codex CLI');
+    }
+    const useOriginalModel =
+      picked.id === requestedProvider &&
+      requestedModel &&
+      (picked.models || []).some((m) => m.id === requestedModel);
+    return {
+      provider: picked.id,
+      model: useOriginalModel ? requestedModel : picked.models?.[0]?.id || '',
+      binaryPath: picked.binaryPath,
+      providerName: picked.name,
+    };
   }
 
   async #attachVersionToNode(job, imagePath, { summary = '', modelLabel = '' } = {}) {
@@ -117,10 +137,6 @@ export class JobRunner {
     });
   }
 
-  /**
-   * Queue and run one or more Generate nodes in topological dependency order.
-   * Returns { jobs, awaitingAgentJobs }.
-   */
   async runNodes(canvasId, requestedNodeIds) {
     const canvas = this.storage.loadCanvas(canvasId);
     if (!canvas) throw new Error(`找不到画布: ${canvasId}`);
@@ -136,69 +152,60 @@ export class JobRunner {
     }
 
     const createdJobs = [];
-    const awaitingAgentJobs = [];
-
-    // Pre-create job records so UI immediately reflects queued state
     const jobByNode = new Map();
+
     for (const level of levels) {
       for (const nodeId of level) {
         const resolved = resolveGenerateInputs(canvas.nodes, canvas.edges, nodeId, (id) =>
           this.#resolveAsset(id)
         );
         if (!resolved.mergedPrompt && resolved.referenceImages.length === 0) {
-          throw new Error(`节点「${resolved.title}」缺少提示词或参考图输入，请先连接输入节点或填写补充要求`);
+          throw new Error(`节点「${resolved.title}」缺少提示词或参考图输入，请先连接输入节点或填写描述`);
         }
+        const execSpec = this.#resolveExecutableProvider(resolved.provider, resolved.model);
         const jobId = `job-${crypto.randomUUID().slice(0, 10)}`;
-        const isChatMode = resolved.provider === 'antigravity-chat';
         const job = this.storage.createJobRecord({
           id: jobId,
           canvasId,
           nodeId,
           nodeTitle: resolved.title,
-          provider: resolved.provider,
-          model: resolved.model,
-          status: isChatMode ? 'awaiting_agent' : 'queued',
-          progress: isChatMode ? '等待 Antigravity 对话生图...' : '排队中...',
-          resolved,
+          provider: execSpec.provider,
+          model: execSpec.model,
+          status: 'queued',
+          progress: `排队中（${execSpec.providerName}）...`,
+          resolved: {
+            ...resolved,
+            provider: execSpec.provider,
+            model: execSpec.model,
+          },
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
-        jobByNode.set(nodeId, job);
+        jobByNode.set(nodeId, { job, binaryPath: execSpec.binaryPath });
         createdJobs.push(job);
         this.broadcast('job:updated', job);
-        if (isChatMode) {
-          awaitingAgentJobs.push(job);
-        }
       }
     }
 
-    // Fire-and-forget topological CLI execution (does not block MCP response)
-    const cliLevels = levels
-      .map((lvl) => lvl.filter((nid) => jobByNode.get(nid)?.provider !== 'antigravity-chat'))
-      .filter((lvl) => lvl.length > 0);
-
-    if (cliLevels.length > 0) {
-      void this.#executeCliLevels(canvasId, cliLevels, jobByNode);
-    }
+    void this.#executeCliLevels(canvasId, levels, jobByNode);
 
     return {
       jobs: createdJobs,
-      awaitingAgentJobs,
+      awaitingAgentJobs: [],
     };
   }
 
   async #executeCliLevels(canvasId, cliLevels, jobByNode) {
     for (const level of cliLevels) {
-      // Concurrency up to 2 per topological level
       const queue = [...level];
       const workers = Array.from({ length: Math.min(2, queue.length) }, async () => {
         while (queue.length > 0) {
           const nodeId = queue.shift();
           if (!nodeId) break;
-          const job = jobByNode.get(nodeId);
-          if (!job) continue;
+          const entry = jobByNode.get(nodeId);
+          if (!entry) continue;
+          const { job, binaryPath } = entry;
 
-          // Re-resolve inputs right before running so upstream completed outputs are picked up!
           const latestCanvas = this.storage.loadCanvas(canvasId);
           const resolved = latestCanvas
             ? resolveGenerateInputs(latestCanvas.nodes, latestCanvas.edges, nodeId, (id) =>
@@ -211,7 +218,7 @@ export class JobRunner {
           this.#updateJob(job.id, {
             status: 'running',
             progress: '正在准备执行...',
-            resolved,
+            resolved: { ...resolved, provider: job.provider, model: job.model },
             startedAt: new Date().toISOString(),
           });
 
@@ -228,13 +235,14 @@ export class JobRunner {
                 this.#updateJob(job.id, { progress: `正在生成第 ${i}/${count} 张...` });
               }
               const result = await runCliProvider(job.provider, {
+                binaryPath,
                 jobDir: shotDir,
                 assetsDir: this.storage.assetsDir,
                 prompt: resolved.mergedPrompt,
                 negativePrompt: resolved.negativePrompt,
                 aspectRatio: resolved.aspectRatio,
                 referenceImages: resolved.referenceImages,
-                model: resolved.model,
+                model: job.model,
                 signal: controller.signal,
                 onProgress: (msg) => {
                   this.#updateJob(job.id, { progress: `${prefix}${msg}` });

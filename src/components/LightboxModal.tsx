@@ -100,7 +100,7 @@ export function LightboxModal() {
                 <a
                   className="nc-btn"
                   href={displayUrl}
-                  download={`${lightbox.title || 'node-canvas'}.png`}
+                  download={`${lightbox.title || 'meon-canvas'}.png`}
                   style={{ textDecoration: 'none' }}
                 >
                   <Download size={13} /> 下载图片

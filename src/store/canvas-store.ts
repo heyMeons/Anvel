@@ -8,20 +8,31 @@ import {
   type Viewport,
 } from '@xyflow/react';
 import { create } from 'zustand';
-import { autoLayoutNodesClient, resolveImageInputsPreview, resolvePromptPreview, validateEdgeClient } from '../lib/dag';
+import {
+  autoLayoutNodesClient,
+  validateEdgeClient,
+} from '../lib/dag';
+import { desktopClient } from '../lib/desktop-client';
 import { snapCoord, snapPosition } from '../lib/grid';
 import { describeJobError } from '../lib/job-error';
-import { mcpBridge, type HostCapabilitiesInfo } from '../lib/mcp-client';
 import type {
+  AppConfig,
   BootstrapPayload,
   CanvasDocument,
   CanvasEdge,
   CanvasNode,
   CanvasSummary,
   ChatSession,
+  DesktopView,
+  DevRuntimeInfo,
   GenerationJob,
   LightboxState,
+  ProjectSummary,
+  ProjectsPayload,
+  ProviderCapabilities,
+  ProviderId,
   ProviderInfo,
+  ProviderTestResult,
   RuntimeInfo,
 } from '../types';
 
@@ -45,7 +56,46 @@ function cloneSnapshot(nodes: CanvasNode[], edges: CanvasEdge[]): GraphSnapshot 
   };
 }
 
+export function resolveDefaultProvider(
+  providers: ProviderInfo[],
+  capability: keyof ProviderCapabilities,
+  preferredId?: ProviderId | string | null
+): { provider: ProviderId | ''; model: string } {
+  const isReady = (p: ProviderInfo) =>
+    Boolean(p.connected && p.installed && p.capabilities?.[capability]);
+
+  if (preferredId) {
+    const exact = providers.find((p) => p.id === preferredId && isReady(p));
+    if (exact) {
+      return { provider: exact.id, model: exact.models?.[0]?.id || '' };
+    }
+  }
+  const first = providers.find(isReady);
+  if (first) {
+    return { provider: first.id, model: first.models?.[0]?.id || '' };
+  }
+  return { provider: '', model: '' };
+}
+
 interface CanvasStoreState {
+  // Desktop shell & 3-stage navigation
+  view: DesktopView;
+  initialized: boolean;
+  serviceState: 'stopped' | 'starting' | 'running' | 'error';
+  serviceError: string | null;
+  isFullscreen: boolean;
+  theme: 'dark' | 'light';
+  devRuntime: DevRuntimeInfo | null;
+  serverChangedHint: string | null;
+
+  // Workspace & projects
+  workspaceDir: string;
+  projects: ProjectSummary[];
+  activeProject: ProjectSummary | null;
+  projectsLoading: boolean;
+  config: AppConfig | null;
+
+  // Canvas session state
   ready: boolean;
   loading: boolean;
   savingState: 'idle' | 'saving' | 'saved' | 'error';
@@ -59,7 +109,6 @@ interface CanvasStoreState {
   viewport: Viewport;
   jobs: Record<string, GenerationJob>;
   providers: ProviderInfo[];
-  capabilities: HostCapabilitiesInfo;
   lightbox: LightboxState | null;
   toasts: ToastMessage[];
   layoutTick: number;
@@ -67,6 +116,8 @@ interface CanvasStoreState {
   showMiniMap: boolean;
   interactionMode: 'select' | 'pan';
   refreshingProviders: boolean;
+  testingProviderId: ProviderId | null;
+  lastTestResult: Record<string, ProviderTestResult | undefined>;
   shortcutsOpen: boolean;
   searchOpen: boolean;
   settingsOpen: boolean;
@@ -77,11 +128,40 @@ interface CanvasStoreState {
   chatOpen: boolean;
   chatSession: ChatSession | null;
   chatFocusedNodeIds: string[];
+  chatProvider: ProviderId | '';
   chatModel: string;
 
+  // Desktop lifecycle actions
   initialize: () => Promise<void>;
+  startService: () => Promise<void>;
+  stopService: () => Promise<void>;
+  restartService: () => Promise<void>;
+  toggleFullscreen: () => Promise<void>;
+  setTheme: (theme: 'dark' | 'light') => void;
+  toggleTheme: () => void;
+  setDevSourceDir: (dirPath: string | null) => Promise<void>;
+  reloadWindow: () => Promise<void>;
+
+  // Workspace & project actions
+  loadProjects: () => Promise<void>;
+  createProject: (name: string) => Promise<void>;
+  openProject: (projectId: string, canvasId?: string | null) => Promise<void>;
+  renameProject: (projectId: string, name: string) => Promise<void>;
+  deleteProject: (projectId: string) => Promise<void>;
+  backToProjects: () => Promise<void>;
+  changeWorkspaceDir: (dirPath?: string) => Promise<void>;
+  openInFileManager: (targetPath: string) => Promise<void>;
+
+  // Provider / CLI actions
+  refreshProviders: () => Promise<void>;
+  connectProvider: (providerId: ProviderId, customPath?: string | null) => Promise<boolean>;
+  disconnectProvider: (providerId: ProviderId) => Promise<void>;
+  connectAllProviders: () => Promise<void>;
+  testProvider: (providerId: ProviderId, customPath?: string | null) => Promise<ProviderTestResult | null>;
+
+  // Canvas actions
+  applyProjectsPayload: (payload: ProjectsPayload) => void;
   applyBootstrap: (payload: BootstrapPayload) => void;
-  setCapabilities: (caps: HostCapabilitiesInfo) => void;
   handleSseCanvasUpdated: (canvas: CanvasDocument, source?: string) => void;
   handleSseJobUpdated: (job: GenerationJob) => void;
   handleSseChatUpdated: (session: ChatSession) => void;
@@ -116,7 +196,7 @@ interface CanvasStoreState {
   redo: () => void;
 
   switchCanvas: (canvasId: string) => Promise<void>;
-  createCanvas: (name: string, fromTemplate?: 'blank' | 'starter') => Promise<void>;
+  createCanvas: (name: string) => Promise<void>;
   renameCanvas: (name: string) => Promise<void>;
   deleteCurrentCanvas: () => Promise<void>;
 
@@ -131,13 +211,11 @@ interface CanvasStoreState {
   ) => Promise<void>;
   runNodes: (nodeIds?: string[]) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
-  sendNodeToAgentChat: (nodeId: string, customNote?: string) => Promise<void>;
-  forwardNodeToHostChat: (nodeId: string, customNote?: string) => Promise<void>;
-  syncSelectionToAgentContext: () => Promise<void>;
+  sendNodeToAgentChat: (nodeId: string) => Promise<void>;
 
   openChatWithNode: (nodeId?: string) => void;
   toggleChat: () => void;
-  setChatModel: (model: string) => void;
+  setChatModel: (model: string, provider?: ProviderId) => void;
   attachSelectedNodesToChat: () => void;
   toggleChatNode: (nodeId: string) => void;
   detachChatNode: (nodeId: string) => void;
@@ -152,7 +230,6 @@ interface CanvasStoreState {
   setSearchOpen: (open: boolean) => void;
   toggleSettings: () => void;
   setSettingsOpen: (open: boolean) => void;
-  refreshProviders: () => Promise<void>;
 
   openLightbox: (state: LightboxState) => void;
   closeLightbox: () => void;
@@ -165,10 +242,10 @@ interface CanvasStoreState {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let eventSource: EventSource | null = null;
+let unsubs: Array<() => void> = [];
 
 const ANALYSIS_COLUMN_GAP = 450;
 
-/** Find a free spot at column `x`, starting at `y`, below any overlapping node in that column. */
 function findFreeSlot(nodes: CanvasNode[], x: number, y: number, height = 320): { x: number; y: number } {
   const spawnX = snapCoord(x);
   let spawnY = snapCoord(y);
@@ -183,44 +260,11 @@ function findFreeSlot(nodes: CanvasNode[], x: number, y: number, height = 320): 
   return { x: spawnX, y: spawnY };
 }
 
-async function flushSaveNow(state: CanvasStoreState) {
-  if (saveTimer) {
-    clearTimeout(saveTimer);
-    saveTimer = null;
+function disconnectSse() {
+  if (eventSource) {
+    eventSource.close();
+    eventSource = null;
   }
-  if (!state.activeCanvasId) return;
-  await mcpBridge.callTool('app_save_graph', {
-    canvasId: state.activeCanvasId,
-    nodes: state.nodes,
-    edges: state.edges,
-    viewport: state.viewport,
-    clientId: CLIENT_ID,
-  });
-}
-
-function scheduleSave(get: () => CanvasStoreState, set: (partial: Partial<CanvasStoreState>) => void) {
-  if (saveTimer) clearTimeout(saveTimer);
-  set({ savingState: 'saving' });
-  saveTimer = setTimeout(async () => {
-    const state = get();
-    if (!state.activeCanvasId) return;
-    try {
-      const res = await mcpBridge.callTool<{ canvases?: CanvasSummary[] }>('app_save_graph', {
-        canvasId: state.activeCanvasId,
-        nodes: state.nodes,
-        edges: state.edges,
-        viewport: state.viewport,
-        clientId: CLIENT_ID,
-      });
-      set({
-        savingState: 'saved',
-        ...(res.canvases ? { canvases: res.canvases } : {}),
-      });
-    } catch (err) {
-      set({ savingState: 'error' });
-      state.pushToast('error', `自动保存失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  }, 420);
 }
 
 function connectSse(
@@ -231,10 +275,7 @@ function connectSse(
   onChatUpdated: (session: ChatSession) => void,
   onChatDelta: (delta: { canvasId: string; messageId: string; text: string }) => void
 ) {
-  if (eventSource) {
-    eventSource.close();
-    eventSource = null;
-  }
+  disconnectSse();
   const url = `${httpOrigin}/api/events?token=${encodeURIComponent(token)}`;
   const es = new EventSource(url);
   es.addEventListener('canvas:updated', (ev) => {
@@ -276,7 +317,54 @@ function connectSse(
   eventSource = es;
 }
 
-function makeDefaultNodeData(type: CanvasNode['type'], initialData: Record<string, unknown> = {}) {
+async function flushSaveNow(state: CanvasStoreState) {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  if (!state.activeCanvasId || !state.activeProject) return;
+  await desktopClient.request('POST', '/api/canvas/save', {
+    projectId: state.activeProject.id,
+    canvasId: state.activeCanvasId,
+    nodes: state.nodes,
+    edges: state.edges,
+    viewport: state.viewport,
+    clientId: CLIENT_ID,
+  });
+}
+
+function scheduleSave(get: () => CanvasStoreState, set: (partial: Partial<CanvasStoreState>) => void) {
+  if (saveTimer) clearTimeout(saveTimer);
+  set({ savingState: 'saving' });
+  saveTimer = setTimeout(async () => {
+    const state = get();
+    if (!state.activeCanvasId || !state.activeProject) return;
+    try {
+      const res = await desktopClient.request<{ canvases?: CanvasSummary[] }>('POST', '/api/canvas/save', {
+        projectId: state.activeProject.id,
+        canvasId: state.activeCanvasId,
+        nodes: state.nodes,
+        edges: state.edges,
+        viewport: state.viewport,
+        clientId: CLIENT_ID,
+      });
+      set({
+        savingState: 'saved',
+        ...(res.canvases ? { canvases: res.canvases } : {}),
+      });
+    } catch (err) {
+      set({ savingState: 'error' });
+      state.pushToast('error', `自动保存失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }, 420);
+}
+
+function makeDefaultNodeData(
+  type: CanvasNode['type'],
+  providers: ProviderInfo[],
+  config: AppConfig | null,
+  initialData: Record<string, unknown> = {}
+) {
   if (type === 'prompt') {
     return {
       title: '提示词',
@@ -304,11 +392,16 @@ function makeDefaultNodeData(type: CanvasNode['type'], initialData: Record<strin
       ...initialData,
     };
   }
+  const picked = resolveDefaultProvider(providers, 'imageGen', config?.defaultProvider);
+  const pickedModel =
+    picked.provider && picked.provider === config?.defaultProvider && config?.defaultModel
+      ? config.defaultModel
+      : picked.model;
   return {
-    title: '图片',
+    title: '空白图片',
     role: 'reference',
-    provider: 'antigravity-cli',
-    model: 'gemini-4-carbon-medium',
+    provider: picked.provider,
+    model: pickedModel,
     aspectRatio: 'auto',
     count: 1,
     extraPrompt: '',
@@ -319,7 +412,7 @@ function makeDefaultNodeData(type: CanvasNode['type'], initialData: Record<strin
   };
 }
 
-function normalizeLegacyImageNodes(nodes: CanvasNode[], defaultModel: string): CanvasNode[] {
+function normalizeLegacyImageNodes(nodes: CanvasNode[], defaultGen: { provider: ProviderId | ''; model: string }): CanvasNode[] {
   return nodes.map((n) => {
     const snappedPos = snapPosition(n.position);
     if (n.type !== 'image') {
@@ -346,8 +439,8 @@ function normalizeLegacyImageNodes(nodes: CanvasNode[], defaultModel: string): C
       data: {
         title: n.data.title || '图片',
         role: n.data.role || 'reference',
-        provider: 'antigravity-cli',
-        model: defaultModel,
+        provider: defaultGen.provider,
+        model: defaultGen.model,
         aspectRatio: 'auto',
         count: 1,
         extraPrompt: '',
@@ -359,11 +452,6 @@ function normalizeLegacyImageNodes(nodes: CanvasNode[], defaultModel: string): C
   });
 }
 
-/**
- * v2.6 stored analysis as a separate `analysis` node. Fold it back into its source image node:
- * keep only transferable dimensions (drop subject/scene, which leaked the original subject),
- * rewire their edges onto the image node's `prompt-out-<key>` handles, and flag as legacy.
- */
 function migrateLegacyAnalysisNodes(
   nodes: CanvasNode[],
   edges: CanvasEdge[]
@@ -410,21 +498,39 @@ function migrateLegacyAnalysisNodes(
   return { nodes: nextNodes, edges: nextEdges, changed: true };
 }
 
+function applyThemeToDom(theme: 'dark' | 'light') {
+  document.documentElement.setAttribute('data-theme', theme);
+}
+
 export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
+  view: 'launcher',
+  initialized: false,
+  serviceState: 'stopped',
+  serviceError: null,
+  isFullscreen: false,
+  theme: 'dark',
+  devRuntime: null,
+  serverChangedHint: null,
+
+  workspaceDir: '',
+  projects: [],
+  activeProject: null,
+  projectsLoading: false,
+  config: null,
+
   ready: false,
-  loading: true,
+  loading: false,
   savingState: 'idle',
   httpOrigin: '',
   token: '',
   canvases: [],
   activeCanvasId: null,
-  canvasName: 'NodeCanvas',
+  canvasName: 'Meon Canvas',
   nodes: [],
   edges: [],
-  viewport: { x: 40, y: 40, zoom: 0.92 },
+  viewport: { x: 0, y: 0, zoom: 1 },
   jobs: {},
   providers: [],
-  capabilities: mcpBridge.getCapabilities(),
   lightbox: null,
   toasts: [],
   layoutTick: 0,
@@ -432,6 +538,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   showMiniMap: false,
   interactionMode: 'select',
   refreshingProviders: false,
+  testingProviderId: null,
+  lastTestResult: {},
   shortcutsOpen: false,
   searchOpen: false,
   settingsOpen: false,
@@ -442,7 +550,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   chatOpen: false,
   chatSession: null,
   chatFocusedNodeIds: [],
-  chatModel: 'gemini-4-carbon-medium',
+  chatProvider: '',
+  chatModel: '',
 
   pushToast: (type, text) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -456,8 +565,312 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
   },
 
-  setCapabilities: (capabilities) => {
-    set({ capabilities });
+  setTheme: (theme) => {
+    applyThemeToDom(theme);
+    set({ theme });
+    if (get().serviceState === 'running') {
+      void desktopClient.request('POST', '/api/config/update', { theme }).catch(() => {});
+    }
+  },
+
+  toggleTheme: () => {
+    const next = get().theme === 'dark' ? 'light' : 'dark';
+    get().setTheme(next);
+  },
+
+  toggleFullscreen: async () => {
+    const next = await desktopClient.toggleFullscreen();
+    set({ isFullscreen: next });
+  },
+
+  setDevSourceDir: async (dirPath) => {
+    try {
+      const info = await desktopClient.setDevSourceDir(dirPath);
+      set({ devRuntime: info });
+      if (dirPath) {
+        get().pushToast('success', '已绑定本机热更新目录，修改前端/构建将自动刷新');
+      } else {
+        get().pushToast('info', '已恢复使用应用内置版本');
+      }
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  reloadWindow: async () => {
+    await desktopClient.reloadWindow();
+  },
+
+  initialize: async () => {
+    // Cleanup any previous listeners
+    for (const u of unsubs) u();
+    unsubs = [];
+
+    document.documentElement.setAttribute('data-platform', desktopClient.platform);
+    const fsNow = await desktopClient.getFullscreen();
+    document.documentElement.setAttribute('data-fullscreen', fsNow ? 'true' : 'false');
+    set({ isFullscreen: fsNow });
+
+    unsubs.push(
+      desktopClient.onFullscreenChanged((isFs) => {
+        document.documentElement.setAttribute('data-fullscreen', isFs ? 'true' : 'false');
+        set({ isFullscreen: isFs });
+      }),
+      desktopClient.onServerChanged((info) => {
+        set({ serverChangedHint: info.file });
+      })
+    );
+
+    const devInfo = await desktopClient.getDevRuntimeInfo();
+    const status = await desktopClient.getServiceStatus();
+    set({ devRuntime: devInfo, initialized: true });
+
+    // If Electron already has an awakened running service (e.g. reopened window on macOS), enter ProjectHub directly
+    if (status.running && status.httpOrigin && status.token) {
+      set({
+        serviceState: 'running',
+        httpOrigin: status.httpOrigin,
+        token: status.token,
+        workspaceDir: status.workspaceDir || '',
+        view: 'projects',
+      });
+      await get().loadProjects();
+    } else {
+      set({
+        serviceState: 'stopped',
+        workspaceDir: status.workspaceDir || '',
+        view: 'launcher',
+      });
+    }
+  },
+
+  startService: async () => {
+    set({ serviceState: 'starting', serviceError: null });
+    try {
+      const status = await desktopClient.startService();
+      if (!status.running || !status.httpOrigin || !status.token) {
+        throw new Error('本地服务未返回有效连接地址');
+      }
+      const devInfo = await desktopClient.getDevRuntimeInfo();
+      set({
+        serviceState: 'running',
+        serviceError: null,
+        httpOrigin: status.httpOrigin,
+        token: status.token,
+        workspaceDir: status.workspaceDir || '',
+        devRuntime: devInfo,
+        view: 'projects',
+      });
+      await get().loadProjects();
+      // Trigger a fresh CLI scan in background after entering ProjectHub
+      void get().refreshProviders();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set({ serviceState: 'error', serviceError: msg });
+    }
+  },
+
+  stopService: async () => {
+    disconnectSse();
+    await desktopClient.stopService();
+    set({
+      serviceState: 'stopped',
+      view: 'launcher',
+      settingsOpen: false,
+      ready: false,
+      httpOrigin: '',
+      token: '',
+      activeProject: null,
+      activeCanvasId: null,
+      nodes: [],
+      edges: [],
+      serverChangedHint: null,
+    });
+  },
+
+  restartService: async () => {
+    set({ serviceState: 'starting', serverChangedHint: null });
+    disconnectSse();
+    try {
+      const status = await desktopClient.restartService();
+      if (!status.running || !status.httpOrigin || !status.token) {
+        throw new Error('重启本地服务失败');
+      }
+      const devInfo = await desktopClient.getDevRuntimeInfo();
+      set({
+        serviceState: 'running',
+        httpOrigin: status.httpOrigin,
+        token: status.token,
+        devRuntime: devInfo,
+      });
+      const currentProj = get().activeProject;
+      const currentCanvas = get().activeCanvasId;
+      if (currentProj && get().view === 'canvas') {
+        await get().openProject(currentProj.id, currentCanvas);
+      } else {
+        await get().loadProjects();
+      }
+      get().pushToast('success', '本地服务已热重启');
+    } catch (err) {
+      set({ serviceState: 'error', serviceError: err instanceof Error ? err.message : String(err) });
+      get().pushToast('error', `重启失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  applyProjectsPayload: (payload) => {
+    const theme = payload.config?.theme === 'light' ? 'light' : 'dark';
+    applyThemeToDom(theme);
+    const defaultChat = resolveDefaultProvider(
+      payload.providers || [],
+      'chat',
+      payload.config?.chatProvider
+    );
+    set({
+      workspaceDir: payload.workspaceDir,
+      projects: payload.projects || [],
+      config: payload.config,
+      providers: payload.providers || [],
+      runtimeInfo: payload.runtimeInfo,
+      theme,
+      projectsLoading: false,
+      chatProvider: defaultChat.provider,
+      chatModel:
+        defaultChat.provider && defaultChat.provider === payload.config?.chatProvider && payload.config?.chatModel
+          ? payload.config.chatModel
+          : defaultChat.model,
+    });
+  },
+
+  loadProjects: async () => {
+    set({ projectsLoading: true });
+    try {
+      const payload = await desktopClient.request<ProjectsPayload>('GET', '/api/projects');
+      get().applyProjectsPayload(payload);
+    } catch (err) {
+      set({ projectsLoading: false });
+      get().pushToast('error', `读取项目失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  createProject: async (name) => {
+    set({ loading: true });
+    try {
+      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/projects/create', {
+        name: name.trim() || '新项目',
+      });
+      get().applyBootstrap(payload);
+      set({ view: 'canvas' });
+      get().pushToast('success', `已创建项目「${payload.project.name}」`);
+    } catch (err) {
+      set({ loading: false });
+      get().pushToast('error', `新建项目失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  openProject: async (projectId, canvasId = null) => {
+    set({ loading: true });
+    try {
+      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/projects/open', {
+        projectId,
+        canvasId,
+      });
+      get().applyBootstrap(payload);
+      set({ view: 'canvas' });
+    } catch (err) {
+      set({ loading: false });
+      get().pushToast('error', `打开项目失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  renameProject: async (projectId, name) => {
+    try {
+      const payload = await desktopClient.request<ProjectsPayload & { project: ProjectSummary }>(
+        'POST',
+        '/api/projects/rename',
+        { projectId, name }
+      );
+      get().applyProjectsPayload(payload);
+      if (get().activeProject?.id === projectId) {
+        set({ activeProject: payload.project });
+      }
+      get().pushToast('success', `已重命名为「${payload.project.name}」`);
+    } catch (err) {
+      get().pushToast('error', `重命名失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  deleteProject: async (projectId) => {
+    try {
+      const payload = await desktopClient.request<ProjectsPayload>('POST', '/api/projects/delete', {
+        projectId,
+      });
+      get().applyProjectsPayload(payload);
+      if (get().activeProject?.id === projectId) {
+        disconnectSse();
+        set({ activeProject: null, activeCanvasId: null, view: 'projects', nodes: [], edges: [] });
+      }
+      get().pushToast('info', '已删除项目文件夹');
+    } catch (err) {
+      get().pushToast('error', `删除项目失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  backToProjects: async () => {
+    if (get().view === 'canvas') {
+      try {
+        await flushSaveNow(get());
+      } catch {
+        // ignore save error on exit
+      }
+    }
+    disconnectSse();
+    set({
+      view: 'projects',
+      chatOpen: false,
+      searchOpen: false,
+      shortcutsOpen: false,
+      lightbox: null,
+    });
+    await get().loadProjects();
+  },
+
+  changeWorkspaceDir: async (dirPath) => {
+    try {
+      let nextPath = dirPath || null;
+      if (!nextPath) {
+        nextPath = await desktopClient.pickDirectory({
+          title: '选择 Meon Canvas 项目存储根目录',
+          defaultPath: get().workspaceDir || undefined,
+        });
+      }
+      if (!nextPath) return;
+      const payload = await desktopClient.request<ProjectsPayload>('POST', '/api/workspace/set', {
+        workspaceDir: nextPath,
+      });
+      disconnectSse();
+      get().applyProjectsPayload(payload);
+      set({ activeProject: null, activeCanvasId: null, view: 'projects', nodes: [], edges: [] });
+      get().pushToast('success', '已切换本地工作目录');
+    } catch (err) {
+      get().pushToast('error', `切换目录失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  openInFileManager: async (targetPath) => {
+    if (!targetPath) return;
+    if (!desktopClient.isElectron) {
+      try {
+        await navigator.clipboard.writeText(targetPath);
+        get().pushToast('info', `已复制路径：${targetPath}`);
+      } catch {
+        get().pushToast('info', targetPath);
+      }
+      return;
+    }
+    const err = await desktopClient.openPathInOs(targetPath);
+    if (err) {
+      get().pushToast('error', `无法打开目录: ${err}`);
+    }
   },
 
   applyBootstrap: (payload) => {
@@ -467,18 +880,24 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
     const prevOrigin = get().httpOrigin;
     const prevToken = get().token;
-    const agyModels = (payload.providers || []).find((p) => p.id === 'antigravity-cli')?.models || [];
-    const candidateChatModel =
-      payload.chatSession?.model || get().chatModel || agyModels[0]?.id || 'gemini-4-carbon-medium';
+    const providers = payload.providers || [];
+    const defaultGen = resolveDefaultProvider(providers, 'imageGen', payload.config?.defaultProvider);
+    const defaultChat = resolveDefaultProvider(
+      providers,
+      'chat',
+      payload.chatSession?.engine || payload.config?.chatProvider
+    );
+    const chosenChatModels =
+      providers.find((p) => p.id === defaultChat.provider)?.models || [];
+    const sessionModel = payload.chatSession?.model || get().chatModel;
     const resolvedChatModel =
-      agyModels.length > 0 && !agyModels.some((m) => m.id === candidateChatModel)
-        ? agyModels[0].id
-        : candidateChatModel;
+      chosenChatModels.some((m) => m.id === sessionModel)
+        ? sessionModel
+        : chosenChatModels[0]?.id || defaultChat.model;
 
-    const defaultAgyModel = agyModels[0]?.id || 'gemini-4-carbon-medium';
     const rawNodes = normalizeLegacyImageNodes(
       (payload.canvas?.nodes || []) as CanvasNode[],
-      defaultAgyModel
+      defaultGen
     );
     const genNodeIds = new Set(rawNodes.filter((n) => n.type === 'generate').map((n) => n.id));
     const migrated = migrateLegacyAnalysisNodes(rawNodes, (payload.canvas?.edges || []) as CanvasEdge[]);
@@ -488,21 +907,30 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         : e
     );
 
+    const theme = payload.config?.theme === 'light' ? 'light' : 'dark';
+    applyThemeToDom(theme);
+
     set({
       ready: true,
       loading: false,
       httpOrigin: payload.httpOrigin,
       token: payload.token,
+      activeProject: payload.project,
+      projects: payload.projects || get().projects,
+      workspaceDir: payload.runtimeInfo?.workspaceDir || get().workspaceDir,
+      config: payload.config || get().config,
+      theme,
       canvases: payload.canvases || [],
       activeCanvasId: payload.activeCanvasId,
-      canvasName: payload.canvas?.name || '未命名画布',
+      canvasName: payload.canvas?.name || '主画布',
       nodes: migrated.nodes,
       edges: normalizedEdges,
-      viewport: payload.canvas?.viewport || { x: 40, y: 40, zoom: 0.92 },
+      viewport: payload.canvas?.viewport || { x: 0, y: 0, zoom: 1 },
       jobs: jobsMap,
-      providers: payload.providers || [],
+      providers,
       savingState: 'idle',
       chatSession: payload.chatSession ?? null,
+      chatProvider: defaultChat.provider,
       chatModel: resolvedChatModel,
       chatFocusedNodeIds: [],
       runtimeInfo: payload.runtimeInfo ?? get().runtimeInfo,
@@ -512,7 +940,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
     if (migrated.changed) scheduleSave(get, set);
 
-    if (payload.httpOrigin && payload.token && (payload.httpOrigin !== prevOrigin || payload.token !== prevToken)) {
+    if (
+      payload.httpOrigin &&
+      payload.token &&
+      (!eventSource || payload.httpOrigin !== prevOrigin || payload.token !== prevToken)
+    ) {
       connectSse(
         payload.httpOrigin,
         payload.token,
@@ -524,32 +956,18 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
-  initialize: async () => {
-    mcpBridge.onBootstrap((payload) => get().applyBootstrap(payload));
-    mcpBridge.onCapabilityChange((caps) => get().setCapabilities(caps));
-    try {
-      await mcpBridge.init();
-    } catch (err) {
-      set({ loading: false });
-      get().pushToast('error', `初始化失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
-  },
-
   handleSseCanvasUpdated: (canvas, source) => {
     if (source === CLIENT_ID) return;
     const state = get();
     if (canvas.id !== state.activeCanvasId) return;
-    // Preserve current selection flags on nodes
     const selectedSet = new Set(state.nodes.filter((n) => n.selected).map((n) => n.id));
-    const defaultAgyModel =
-      state.providers.find((p) => p.id === 'antigravity-cli')?.models?.[0]?.id ||
-      'gemini-4-carbon-medium';
+    const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
     const mergedNodes = normalizeLegacyImageNodes(
       (canvas.nodes || []).map((n) => ({
         ...n,
         selected: selectedSet.has(n.id),
       })) as CanvasNode[],
-      defaultAgyModel
+      defaultGen
     );
     const rawEdges = (canvas.edges || []) as CanvasEdge[];
     const genIds = new Set(mergedNodes.filter((n) => n.type === 'generate').map((n) => n.id));
@@ -646,9 +1064,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     scheduleSave(get, set);
   },
 
-  setViewport: (viewport) => {
-    set({ viewport });
-  },
+  setViewport: (viewport) => set({ viewport }),
 
   pushHistory: () => {
     const state = get();
@@ -690,13 +1106,14 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   addNode: (type, position, initialData = {}) => {
-    get().pushHistory();
+    const state = get();
+    state.pushHistory();
     const id = `${type}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const node = {
       id,
       type,
       position: snapPosition(position),
-      data: makeDefaultNodeData(type, initialData),
+      data: makeDefaultNodeData(type, state.providers, state.config, initialData),
     } as CanvasNode;
     set((s) => ({ nodes: [...s.nodes, node] }));
     scheduleSave(get, set);
@@ -717,7 +1134,6 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const selectedNodeIds = new Set(state.nodes.filter((n) => n.selected).map((n) => n.id));
     const selectedEdgeIds = new Set(state.edges.filter((e) => e.selected).map((e) => e.id));
     if (selectedNodeIds.size === 0 && selectedEdgeIds.size === 0) return;
-
     state.pushHistory();
     const nextNodes = state.nodes.filter((n) => !selectedNodeIds.has(n.id));
     const nextEdges = state.edges.filter(
@@ -770,12 +1186,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       selected: true,
       data: clonedData,
     } as CanvasNode;
-
     set({
       nodes: [...state.nodes.map((n) => ({ ...n, selected: false })), duplicate] as CanvasNode[],
     });
     scheduleSave(get, set);
-    state.pushToast('success', '已完整复制节点');
+    state.pushToast('success', '已复制节点');
   },
 
   duplicateSelected: () => {
@@ -788,7 +1203,6 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     state.pushHistory();
     const idMap = new Map<string, string>();
     const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-
     const clonedNodes = selectedNodes.map((n, idx) => {
       const newId = `${n.type}-copy-${suffix}-${idx}`;
       idMap.set(n.id, newId);
@@ -856,7 +1270,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const laidOut = autoLayoutNodesClient(state.nodes, state.edges);
     set({ nodes: laidOut, layoutTick: state.layoutTick + 1 });
     scheduleSave(get, set);
-    state.pushToast('info', '已自动整理节点布局');
+    state.pushToast('info', '已整理节点布局');
   },
 
   mergeConnectSelected: () => {
@@ -866,7 +1280,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       (n) => n.type === 'prompt' || n.type === 'concat' || n.type === 'image' || n.type === 'generate'
     );
     if (sources.length < 2) {
-      state.pushToast('info', '请至少框选 2 个提示词或图片节点后再点击「多图聚合」');
+      state.pushToast('info', '请至少框选 2 个提示词或图片节点');
       return;
     }
 
@@ -875,6 +1289,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const genId = `generate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const imageCount = sources.filter((n) => n.type === 'image' || n.type === 'generate').length;
     const promptCount = sources.filter((n) => n.type === 'prompt' || n.type === 'concat').length;
+    const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
 
     const genNode: CanvasNode = {
       id: genId,
@@ -883,8 +1298,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       selected: true,
       data: {
         title: imageCount > 1 ? `多图融合 (${imageCount}图)` : '聚合图片节点',
-        provider: state.capabilities.canSendMessage ? 'antigravity-chat' : 'antigravity-cli',
-        model: state.capabilities.canSendMessage ? '' : 'gemini-4-carbon-medium',
+        provider: defaultGen.provider,
+        model: defaultGen.model,
         aspectRatio: 'auto',
         count: 1,
         extraPrompt:
@@ -912,10 +1327,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       edges: [...state.edges, ...newEdges],
     });
     scheduleSave(get, set);
-    state.pushToast(
-      'success',
-      `已将 ${promptCount} 个提示词 + ${imageCount} 张图片聚合连线到同一个生图节点`
-    );
+    state.pushToast('success', `已聚合 ${promptCount} 个提示词与 ${imageCount} 张图片`);
   },
 
   removeEdges: (edgeIds) => {
@@ -940,16 +1352,14 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const imageNodes = selected.filter((n) => n.type === 'image' || n.type === 'generate');
 
     if (promptNodes.length === 0 && imageNodes.length === 0) {
-      state.pushToast('info', '请先框选需要交叉组合的提示词节点与图片节点');
+      state.pushToast('info', '请先框选需要交叉组合的提示词或图片节点');
       return;
     }
 
     const pairs: Array<{ promptNode: CanvasNode | null; imageNode: CanvasNode | null }> = [];
     if (promptNodes.length > 0 && imageNodes.length > 0) {
       for (const p of promptNodes) {
-        for (const img of imageNodes) {
-          pairs.push({ promptNode: p, imageNode: img });
-        }
+        for (const img of imageNodes) pairs.push({ promptNode: p, imageNode: img });
       }
     } else if (promptNodes.length > 0) {
       for (const p of promptNodes) pairs.push({ promptNode: p, imageNode: null });
@@ -964,6 +1374,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
     const maxX = selected.reduce((m, n) => Math.max(m, n.position.x), 120);
     const minY = selected.reduce((m, n) => Math.min(m, n.position.y), 80);
+    const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
 
     const newNodes: CanvasNode[] = [];
     const newEdges: CanvasEdge[] = [];
@@ -982,8 +1393,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         }),
         data: {
           title: titleParts.length > 0 ? titleParts.join(' × ') : `组合生图 #${index + 1}`,
-          provider: state.capabilities.canSendMessage ? 'antigravity-chat' : 'antigravity-cli',
-          model: state.capabilities.canSendMessage ? '' : 'gemini-4-carbon-medium',
+          provider: defaultGen.provider,
+          model: defaultGen.model,
           aspectRatio: 'auto',
           count: 1,
           extraPrompt: '',
@@ -1022,13 +1433,18 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       edges: [...state.edges, ...newEdges],
     });
     scheduleSave(get, set);
-    state.pushToast('success', `已交叉生成 ${newNodes.length} 个连线生图节点`);
+    state.pushToast('success', `已生成 ${newNodes.length} 个组合节点`);
   },
 
   switchCanvas: async (canvasId) => {
+    const project = get().activeProject;
+    if (!project) return;
     set({ loading: true });
     try {
-      const payload = await mcpBridge.callTool<BootstrapPayload>('app_get_bootstrap', { canvasId });
+      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/canvas/bootstrap', {
+        projectId: project.id,
+        canvasId,
+      });
       get().applyBootstrap(payload);
     } catch (err) {
       set({ loading: false });
@@ -1036,15 +1452,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
-  createCanvas: async (name, fromTemplate = 'blank') => {
+  createCanvas: async (name) => {
+    const project = get().activeProject;
+    if (!project) return;
     set({ loading: true });
     try {
-      const payload = await mcpBridge.callTool<BootstrapPayload>('app_create_canvas', {
+      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/canvas/create', {
+        projectId: project.id,
         name,
-        fromTemplate,
       });
       get().applyBootstrap(payload);
-      get().pushToast('success', `已创建画布「${name}」`);
+      get().pushToast('success', `已创建空白画布「${name}」`);
     } catch (err) {
       set({ loading: false });
       get().pushToast('error', `创建失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -1052,10 +1470,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   renameCanvas: async (name) => {
+    const project = get().activeProject;
     const id = get().activeCanvasId;
-    if (!id || !name.trim()) return;
+    if (!project || !id || !name.trim()) return;
     try {
-      const payload = await mcpBridge.callTool<BootstrapPayload>('app_rename_canvas', {
+      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/canvas/rename', {
+        projectId: project.id,
         canvasId: id,
         name: name.trim(),
       });
@@ -1066,11 +1486,13 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   deleteCurrentCanvas: async () => {
+    const project = get().activeProject;
     const id = get().activeCanvasId;
-    if (!id) return;
+    if (!project || !id) return;
     set({ loading: true });
     try {
-      const payload = await mcpBridge.callTool<BootstrapPayload>('app_delete_canvas', {
+      const payload = await desktopClient.request<BootstrapPayload>('POST', '/api/canvas/delete', {
+        projectId: project.id,
         canvasId: id,
       });
       get().applyBootstrap(payload);
@@ -1083,32 +1505,12 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   uploadImageFile: async (file, options = {}) => {
     const state = get();
-    if (!state.httpOrigin || !state.token) {
-      state.pushToast('error', '本地图片服务尚未就绪');
+    if (!state.activeProject) {
+      state.pushToast('error', '请先打开一个项目');
       return;
     }
     try {
-      const res = await fetch(
-        `${state.httpOrigin}/api/assets/upload?token=${encodeURIComponent(state.token)}`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': file.type || 'image/png',
-            'X-File-Name': encodeURIComponent(file.name || 'image.png'),
-          },
-          body: file,
-        }
-      );
-      if (!res.ok) {
-        const errBody = await res.json().catch(() => ({ error: res.statusText }));
-        throw new Error(errBody.error || res.statusText);
-      }
-      const uploaded = (await res.json()) as {
-        assetId: string;
-        url: string;
-        filename: string;
-      };
-
+      const uploaded = await desktopClient.uploadImage(file, state.activeProject.id);
       const versionId = `ver-upload-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
       const uploadedVersion = {
         id: versionId,
@@ -1120,36 +1522,27 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         promptSnapshot: '',
         summary: `本地上传 · ${uploaded.filename}`,
       };
+      const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
 
       if (options.connectToNodeId) {
         const latest = get();
         const targetNode = latest.nodes.find((n) => n.id === options.connectToNodeId);
-        const defaultAgyModel =
-          latest.providers.find((p) => p.id === 'antigravity-cli')?.models?.[0]?.id ||
-          'gemini-4-carbon-medium';
-        const spawnX = snapCoord((targetNode?.position.x ?? 500) - 440);
-        let spawnY = snapCoord(targetNode?.position.y ?? 180);
-        const columnNodes = latest.nodes.filter((n) => Math.abs(n.position.x - spawnX) < 260);
-        if (
-          columnNodes.some(
-            (n) => n.position.y < spawnY + 300 && n.position.y + (n.measured?.height ?? 280) > spawnY - 40
-          )
-        ) {
-          spawnY = snapCoord(
-            Math.max(...columnNodes.map((n) => n.position.y + (n.measured?.height ?? 280))) + 40
-          );
-        }
+        const pos = findFreeSlot(
+          latest.nodes,
+          (targetNode?.position.x ?? 500) - 440,
+          targetNode?.position.y ?? 180
+        );
         const newId = `generate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
         const newNode = {
           id: newId,
           type: 'generate',
-          position: { x: spawnX, y: spawnY },
+          position: pos,
           selected: false,
           data: {
             title: uploaded.filename.replace(/\.[^.]+$/, '') || '图片',
             role: 'reference',
-            provider: 'antigravity-cli',
-            model: defaultAgyModel,
+            provider: defaultGen.provider,
+            model: defaultGen.model,
             aspectRatio: 'auto',
             count: 1,
             extraPrompt: '',
@@ -1205,14 +1598,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         }
       } else {
         const pos = options.position || { x: 140, y: 180 };
-        const defaultAgyModel =
-          state.providers.find((p) => p.id === 'antigravity-cli')?.models?.[0]?.id ||
-          'gemini-4-carbon-medium';
         state.addNode('generate', pos, {
           title: uploaded.filename.replace(/\.[^.]+$/, '') || '图片',
           role: 'reference',
-          provider: 'antigravity-cli',
-          model: defaultAgyModel,
+          provider: defaultGen.provider,
+          model: defaultGen.model,
           aspectRatio: 'auto',
           count: 1,
           extraPrompt: '',
@@ -1221,7 +1611,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           activeVersionId: versionId,
         });
       }
-      state.pushToast('success', `已导入图片「${uploaded.filename}」`);
+      state.pushToast('success', `已导入「${uploaded.filename}」`);
     } catch (err) {
       state.pushToast('error', `上传图片失败: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1229,88 +1619,29 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   runNodes: async (nodeIds) => {
     const state = get();
-    if (!state.activeCanvasId) return;
+    if (!state.activeCanvasId || !state.activeProject) return;
 
-    // Flush pending unsaved changes immediately before execution
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
-    }
-
-    // In global full-screen mode (no bound host conversation), automatically route antigravity-chat nodes to antigravity-cli
-    let currentNodes = state.nodes;
-    if (!state.capabilities.canSendMessage) {
-      const targetSet =
-        Array.isArray(nodeIds) && nodeIds.length > 0
-          ? new Set(nodeIds)
-          : new Set(currentNodes.filter((n) => n.type === 'generate').map((n) => n.id));
-      let switchedCount = 0;
-      currentNodes = currentNodes.map((n) => {
-        if (n.type === 'generate' && targetSet.has(n.id) && n.data.provider === 'antigravity-chat') {
-          switchedCount += 1;
-          return {
-            ...n,
-            data: {
-              ...n.data,
-              provider: 'antigravity-cli',
-              model: n.data.model || 'gemini-4-carbon-medium',
-            },
-          } as CanvasNode;
-        }
-        return n;
-      });
-      if (switchedCount > 0) {
-        set({ nodes: currentNodes });
-        state.pushToast('info', '全屏模式已自动切换为 Antigravity 后台 CLI 生图');
-      }
+    const readyImageGen = state.providers.some(
+      (p) => p.connected && p.installed && p.capabilities.imageGen
+    );
+    if (!readyImageGen) {
+      set({ settingsOpen: true });
+      state.pushToast('info', '请先在设置中一键接入 Antigravity CLI 或 Codex CLI');
+      return;
     }
 
     try {
-      await mcpBridge.callTool('app_save_graph', {
-        canvasId: state.activeCanvasId,
-        nodes: currentNodes,
-        edges: state.edges,
-        viewport: state.viewport,
-        clientId: CLIENT_ID,
-      });
-
-      const res = await mcpBridge.callTool<{
-        jobs: GenerationJob[];
-        awaitingAgentJobs: GenerationJob[];
-      }>('app_run_nodes', {
+      await flushSaveNow(get());
+      const res = await desktopClient.request<{ jobs: GenerationJob[] }>('POST', '/api/run', {
+        projectId: state.activeProject.id,
         canvasId: state.activeCanvasId,
         nodeIds,
       });
-
       set((s) => {
         const nextJobs = { ...s.jobs };
         for (const j of res.jobs || []) nextJobs[j.id] = j;
         return { jobs: nextJobs };
       });
-
-      const awaiting = res.awaitingAgentJobs || [];
-      if (awaiting.length > 0) {
-        if (state.capabilities.canSendMessage) {
-          const jobIds = awaiting.map((j) => j.id);
-          const summaryLines = awaiting.map(
-            (j) =>
-              `- 任务 ${j.id}（节点「${j.nodeTitle}」）：比例=${j.resolved?.aspectRatio || 'auto'}，参考图=${j.resolved?.referenceImages?.length || 0}张`
-          );
-          const msg = [
-            `[NodeCanvas 生图请求] 请为我在画布中生成以下 ${awaiting.length} 个节点的图片：`,
-            ...summaryLines,
-            '',
-            `请调用 \`canvas_get_job\` 获取完整提示词与参考图绝对路径（jobIds: ${jobIds.join(', ')}），调用内置 \`image-generator\` 子代理出图后，调用 \`canvas_complete_job\` 将图片写回对应画布节点。`,
-          ].join('\n');
-          await mcpBridge.sendChatMessage(msg);
-          state.pushToast('info', `已发送 ${awaiting.length} 个生图任务给左侧 Antigravity 对话`);
-        } else {
-          state.pushToast(
-            'error',
-            '当前处于全屏侧栏模式（无绑定对话），请切换到“Antigravity 后台 CLI”或“Codex CLI”，或在对话侧边栏打开 NodeCanvas'
-          );
-        }
-      }
     } catch (err) {
       state.pushToast('error', err instanceof Error ? err.message : String(err));
     }
@@ -1318,7 +1649,10 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   cancelJob: async (jobId) => {
     try {
-      const res = await mcpBridge.callTool<{ job: GenerationJob }>('app_cancel_job', { jobId });
+      const res = await desktopClient.request<{ job: GenerationJob }>('POST', '/api/cancel', {
+        projectId: get().activeProject?.id,
+        jobId,
+      });
       if (res.job) get().handleSseJobUpdated(res.job);
     } catch (err) {
       get().pushToast('error', `取消失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -1328,17 +1662,23 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   analyzeImageNode: async (imageNodeId) => {
     const state = get();
     const node = state.nodes.find((n) => n.id === imageNodeId);
-    if (!state.activeCanvasId || !node || node.type !== 'generate') return;
+    if (!state.activeCanvasId || !state.activeProject || !node || node.type !== 'generate') return;
+    if (!state.providers.some((p) => p.connected && p.installed && p.capabilities.analysis)) {
+      set({ settingsOpen: true });
+      state.pushToast('info', '请先接入至少一个本地 CLI 以启用画面分析');
+      return;
+    }
     get().updateNodeData(imageNodeId, {
       analysis: { ...(node.data.analysis || {}), status: 'analyzing', error: null, expanded: true },
     });
     try {
       await flushSaveNow(get());
-      await mcpBridge.callTool('app_analyze_image', {
+      await desktopClient.request('POST', '/api/analyze', {
+        projectId: state.activeProject.id,
         canvasId: state.activeCanvasId,
         nodeId: imageNodeId,
       });
-      get().pushToast('info', '正在分析图片，约需 1-2 分钟...');
+      get().pushToast('info', '正在分析图片，约需 1-2 分钟');
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const latest = get().nodes.find((n) => n.id === imageNodeId);
@@ -1365,7 +1705,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     get().updateNodeData(imageNodeId, {
       analysis: {
         ...node.data.analysis,
-        dimensions: (node.data.analysis.dimensions || []).map((d) => (d.key === key ? { ...d, prompt } : d)),
+        dimensions: (node.data.analysis.dimensions || []).map((d) =>
+          d.key === key ? { ...d, prompt } : d
+        ),
       },
     });
   },
@@ -1377,8 +1719,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const dim = source.data.analysis?.dimensions?.find((d) => d.key === key);
     const label = key === 'all' ? '全部维度' : dim?.label;
     if (!label) return;
-    const defaultAgyModel =
-      state.providers.find((p) => p.id === 'antigravity-cli')?.models?.[0]?.id || 'gemini-4-carbon-medium';
+    const defaultGen = resolveDefaultProvider(state.providers, 'imageGen', state.config?.defaultProvider);
     const pos = findFreeSlot(state.nodes, source.position.x + ANALYSIS_COLUMN_GAP, source.position.y);
     const newId = `generate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const genNode = {
@@ -1386,7 +1727,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       type: 'generate',
       position: pos,
       selected: true,
-      data: makeDefaultNodeData('generate', { title: `引用 · ${label}`, model: defaultAgyModel }),
+      data: makeDefaultNodeData('generate', state.providers, state.config, {
+        title: `引用 · ${label}`,
+        provider: defaultGen.provider,
+        model: defaultGen.model,
+      }),
     } as CanvasNode;
     const edge: CanvasEdge = {
       id: `edge-${imageNodeId}-${key}-${newId}`,
@@ -1402,68 +1747,35 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       edges: [...get().edges, edge],
     });
     scheduleSave(get, set);
-    state.pushToast('info', `已引用「${label}」，再连入一张主体图片即可生成`);
+    state.pushToast('info', `已引用「${label}」，连入主体图片即可生成`);
   },
 
   sendNodeToAgentChat: async (nodeId) => {
     get().openChatWithNode(nodeId);
   },
 
-  forwardNodeToHostChat: async (nodeId, customNote) => {
-    const state = get();
-    const node = state.nodes.find((n) => n.id === nodeId);
-    if (!node) return;
-    if (!state.capabilities.canSendMessage) {
-      state.openChatWithNode(nodeId);
-      return;
-    }
-
-    if (node.type === 'generate') {
-      const promptInfo = resolvePromptPreview(state.nodes, state.edges, nodeId);
-      const imgs = resolveImageInputsPreview(state.nodes, state.edges, nodeId);
-      const activeVer =
-        (node.data.versions || []).find((v) => v.id === node.data.activeVersionId) ||
-        (node.data.versions || []).at(-1);
-
-      const text = [
-        `[NodeCanvas 协同改图] 我选中了生图节点「${node.data.title}」（nodeId: ${node.id}，画布: ${state.activeCanvasId}）。`,
-        promptInfo.mergedPrompt ? `当前合并提示词：${promptInfo.mergedPrompt}` : '当前尚未连接提示词节点。',
-        `已连接参考图：${imgs.length} 张；当前已有生成版本：${node.data.versions?.length || 0} 个${activeVer ? `（当前版本 ${activeVer.id}）` : ''}。`,
-        customNote
-          ? `我的修改想法：${customNote}`
-          : '请先帮我查看这个节点的上游连线与当前出图（可调用 `canvas_get_graph`），然后告诉我你想如何调整，或直接按我的要求重新生图并用 `canvas_complete_job` / `canvas_mutate_graph` 更新画布。',
-      ].join('\n');
-      await mcpBridge.sendChatMessage(text);
-      state.pushToast('success', `已将节点「${node.data.title}」发往左侧主对话`);
-    } else if (node.type === 'image') {
-      const text = `[NodeCanvas 图片讨论] 我选中了图片节点「${node.data.title}」（nodeId: ${node.id}），请调用 \`canvas_get_graph\` 读取它的本地图片路径，帮我分析构图并建议如何连线或修改提示词。`;
-      await mcpBridge.sendChatMessage(text);
-      state.pushToast('success', `已将图片「${node.data.title}」发往左侧主对话`);
-    } else {
-      const text = `[NodeCanvas 节点讨论] 我选中了节点「${node.data.title}」（nodeId: ${node.id}，type: ${node.type}），请调用 \`canvas_get_graph\` 查看上下文并协助修改。`;
-      await mcpBridge.sendChatMessage(text);
-      state.pushToast('success', `已将节点「${node.data.title}」发往左侧主对话`);
-    }
-  },
-
   openChatWithNode: (nodeId) => {
-    set((s) => {
-      const nextFocused = nodeId
+    set((s) => ({
+      chatOpen: true,
+      chatFocusedNodeIds: nodeId
         ? Array.from(new Set([...s.chatFocusedNodeIds, nodeId]))
-        : s.chatFocusedNodeIds;
-      return {
-        chatOpen: true,
-        chatFocusedNodeIds: nextFocused,
-      };
-    });
+        : s.chatFocusedNodeIds,
+    }));
   },
 
-  toggleChat: () => {
-    set((s) => ({ chatOpen: !s.chatOpen }));
-  },
+  toggleChat: () => set((s) => ({ chatOpen: !s.chatOpen })),
 
-  setChatModel: (chatModel) => {
-    set({ chatModel });
+  setChatModel: (chatModel, provider) => {
+    const nextProvider = provider || get().chatProvider;
+    set({ chatModel, ...(nextProvider ? { chatProvider: nextProvider } : {}) });
+    if (get().serviceState === 'running') {
+      void desktopClient
+        .request('POST', '/api/config/update', {
+          chatProvider: nextProvider || null,
+          chatModel,
+        })
+        .catch(() => {});
+    }
   },
 
   attachSelectedNodesToChat: () => {
@@ -1480,14 +1792,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   toggleChatNode: (nodeId) => {
-    set((s) => {
-      const exists = s.chatFocusedNodeIds.includes(nodeId);
-      return {
-        chatFocusedNodeIds: exists
-          ? s.chatFocusedNodeIds.filter((id) => id !== nodeId)
-          : [...s.chatFocusedNodeIds, nodeId],
-      };
-    });
+    set((s) => ({
+      chatFocusedNodeIds: s.chatFocusedNodeIds.includes(nodeId)
+        ? s.chatFocusedNodeIds.filter((id) => id !== nodeId)
+        : [...s.chatFocusedNodeIds, nodeId],
+    }));
   },
 
   detachChatNode: (nodeId) => {
@@ -1498,28 +1807,24 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   sendChatMessage: async (text) => {
     const state = get();
-    if (!state.activeCanvasId || !text.trim()) return;
-    if (saveTimer) {
-      clearTimeout(saveTimer);
-      saveTimer = null;
+    if (!state.activeCanvasId || !state.activeProject || !text.trim()) return;
+    const chatTarget = resolveDefaultProvider(state.providers, 'chat', state.chatProvider);
+    if (!chatTarget.provider) {
+      set({ settingsOpen: true });
+      state.pushToast('info', '请先在设置中一键接入一个本地 Agent CLI');
+      return;
     }
     try {
-      await mcpBridge.callTool('app_save_graph', {
-        canvasId: state.activeCanvasId,
-        nodes: state.nodes,
-        edges: state.edges,
-        viewport: state.viewport,
-        clientId: CLIENT_ID,
-      });
-      const res = await mcpBridge.callTool<{ session: ChatSession }>('app_chat_send', {
+      await flushSaveNow(get());
+      const res = await desktopClient.request<{ session: ChatSession }>('POST', '/api/chat/send', {
+        projectId: state.activeProject.id,
         canvasId: state.activeCanvasId,
         text: text.trim(),
-        model: state.chatModel,
+        provider: chatTarget.provider,
+        model: state.chatModel || chatTarget.model,
         focusedNodeIds: state.chatFocusedNodeIds,
       });
-      if (res.session) {
-        set({ chatSession: res.session });
-      }
+      if (res.session) set({ chatSession: res.session });
     } catch (err) {
       state.pushToast('error', `发送失败: ${err instanceof Error ? err.message : String(err)}`);
     }
@@ -1529,7 +1834,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const id = get().activeCanvasId;
     if (!id) return;
     try {
-      const res = await mcpBridge.callTool<{ session: ChatSession }>('app_chat_stop', {
+      const res = await desktopClient.request<{ session: ChatSession }>('POST', '/api/chat/stop', {
+        projectId: get().activeProject?.id,
         canvasId: id,
       });
       if (res.session) set({ chatSession: res.session });
@@ -1542,7 +1848,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const id = get().activeCanvasId;
     if (!id) return;
     try {
-      const res = await mcpBridge.callTool<{ session: ChatSession }>('app_chat_reset', {
+      const res = await desktopClient.request<{ session: ChatSession }>('POST', '/api/chat/reset', {
+        projectId: get().activeProject?.id,
         canvasId: id,
       });
       if (res.session) set({ chatSession: res.session });
@@ -1551,33 +1858,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
-  syncSelectionToAgentContext: async () => {
-    const state = get();
-    if (!state.capabilities.canUpdateContext) {
-      state.pushToast('info', '当前视图不支持挂载对话上下文');
-      return;
-    }
-    const selected = state.nodes.filter((n) => n.selected);
-    if (selected.length === 0) {
-      await mcpBridge.clearContextPill();
-      state.pushToast('info', '已清空挂载的画布节点上下文');
-      return;
-    }
-    const summary = selected.map((n) => {
-      if (n.type === 'prompt') return `- Prompt「${n.data.title}」(${n.id}): ${n.data.text}`;
-      if (n.type === 'image') return `- Image「${n.data.title}」(${n.id}, asset=${n.data.assetId || '空'})`;
-      if (n.type === 'concat') return `- Concat「${n.data.title}」(${n.id})`;
-      return `- Generate「${n.data.title}」(${n.id}, versions=${n.data.versions?.length || 0})`;
-    });
-    const text = `[NodeCanvas 选中节点 (${selected.length}) | canvasId=${state.activeCanvasId}]\n${summary.join('\n')}\n请调用 canvas_get_graph 获取完整连线与本地图片路径。`;
-    await mcpBridge.updateContextPill(`画布选中 ${selected.length} 个节点`, text);
-    state.pushToast('success', `已挂载 ${selected.length} 个节点到下一条对话`);
-  },
-
   toggleMiniMap: () => set((s) => ({ showMiniMap: !s.showMiniMap })),
-
   setInteractionMode: (interactionMode) => set({ interactionMode }),
-
   toggleShortcuts: () => set((s) => ({ shortcutsOpen: !s.shortcutsOpen })),
   setShortcutsOpen: (shortcutsOpen) => set({ shortcutsOpen }),
   setSearchOpen: (searchOpen) => set({ searchOpen }),
@@ -1587,18 +1869,124 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   refreshProviders: async () => {
     set({ refreshingProviders: true });
     try {
-      const res = await mcpBridge.callTool<{ providers?: ProviderInfo[] }>('app_refresh_providers', {});
-      if (Array.isArray(res.providers)) {
-        const agyCount = res.providers.find((p) => p.id === 'antigravity-cli')?.models?.length || 0;
-        const codexCount = res.providers.find((p) => p.id === 'codex-cli')?.models?.length || 0;
-        set({ providers: res.providers, refreshingProviders: false });
-        get().pushToast('success', `已刷新本机模型（AGY ${agyCount} 个 · Codex ${codexCount} 个）`);
-      } else {
-        set({ refreshingProviders: false });
+      const res = await desktopClient.request<{ providers: ProviderInfo[]; config: AppConfig }>(
+        'POST',
+        '/api/providers/refresh',
+        {}
+      );
+      const installed = res.providers.filter((p) => p.installed).length;
+      const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      set({
+        providers: res.providers,
+        config: res.config,
+        refreshingProviders: false,
+        chatProvider: chatDef.provider,
+        chatModel: chatDef.provider === get().chatProvider && get().chatModel ? get().chatModel : chatDef.model,
+      });
+      if (get().settingsOpen) {
+        get().pushToast('success', `扫描完成，检测到 ${installed} 个本地 Agent CLI`);
       }
     } catch (err) {
       set({ refreshingProviders: false });
-      get().pushToast('error', `刷新模型失败: ${err instanceof Error ? err.message : String(err)}`);
+      get().pushToast('error', `扫描失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  connectProvider: async (providerId, customPath) => {
+    set({ testingProviderId: providerId });
+    try {
+      const res = await desktopClient.request<{
+        providers: ProviderInfo[];
+        config: AppConfig;
+        test: ProviderTestResult;
+      }>('POST', '/api/providers/connect', {
+        providerId,
+        ...(customPath !== undefined ? { customPath } : {}),
+      });
+      const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      set((s) => ({
+        providers: res.providers,
+        config: res.config,
+        testingProviderId: null,
+        lastTestResult: { ...s.lastTestResult, [providerId]: res.test },
+        chatProvider: chatDef.provider,
+        chatModel: s.chatProvider === chatDef.provider && s.chatModel ? s.chatModel : chatDef.model,
+      }));
+      const pName = res.providers.find((p) => p.id === providerId)?.name || providerId;
+      get().pushToast('success', `已接入 ${pName}`);
+      return true;
+    } catch (err) {
+      set({ testingProviderId: null });
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  },
+
+  disconnectProvider: async (providerId) => {
+    try {
+      const res = await desktopClient.request<{ providers: ProviderInfo[]; config: AppConfig }>(
+        'POST',
+        '/api/providers/disconnect',
+        { providerId }
+      );
+      const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      set({
+        providers: res.providers,
+        config: res.config,
+        chatProvider: chatDef.provider,
+        chatModel: chatDef.provider === get().chatProvider ? get().chatModel : chatDef.model,
+      });
+      const pName = res.providers.find((p) => p.id === providerId)?.name || providerId;
+      get().pushToast('info', `已断开 ${pName}`);
+    } catch (err) {
+      get().pushToast('error', `断开失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  connectAllProviders: async () => {
+    try {
+      const res = await desktopClient.request<{ providers: ProviderInfo[]; config: AppConfig }>(
+        'POST',
+        '/api/providers/connect-all',
+        {}
+      );
+      const connectedCount = res.providers.filter((p) => p.connected).length;
+      const chatDef = resolveDefaultProvider(res.providers, 'chat', get().chatProvider);
+      set({
+        providers: res.providers,
+        config: res.config,
+        chatProvider: chatDef.provider,
+        chatModel: chatDef.provider === get().chatProvider && get().chatModel ? get().chatModel : chatDef.model,
+      });
+      get().pushToast('success', `已一键接入 ${connectedCount} 个本地 CLI`);
+    } catch (err) {
+      get().pushToast('error', `一键接入失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
+  testProvider: async (providerId, customPath) => {
+    set({ testingProviderId: providerId });
+    try {
+      const res = await desktopClient.request<{
+        test: ProviderTestResult;
+        providers: ProviderInfo[];
+        config: AppConfig;
+      }>('POST', '/api/providers/test', {
+        providerId,
+        ...(customPath !== undefined ? { customPath } : {}),
+      });
+      set((s) => ({
+        testingProviderId: null,
+        providers: res.providers,
+        config: res.config,
+        lastTestResult: { ...s.lastTestResult, [providerId]: res.test },
+      }));
+      get().pushToast(res.test.ok ? 'success' : 'error', res.test.message);
+      return res.test;
+    } catch (err) {
+      set({ testingProviderId: null });
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+      return null;
     }
   },
 

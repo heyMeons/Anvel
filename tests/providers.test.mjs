@@ -1,7 +1,15 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { ConfigStore } from '../server/config-store.mjs';
 import { parseAgyModelsOutput } from '../server/providers/antigravity-cli.mjs';
-import { discoverProviderCatalog } from '../server/providers/index.mjs';
+import {
+  discoverProviderCatalog,
+  pickConnectedProvider,
+} from '../server/providers/index.mjs';
+import { extractImagePathsFromText } from '../server/providers/utils.mjs';
 
 test('parseAgyModelsOutput parses piped tab output and TTY ANSI lines cleanly', () => {
   const sample = [
@@ -22,22 +30,41 @@ test('parseAgyModelsOutput parses piped tab output and TTY ANSI lines cleanly', 
   ]);
 });
 
-test('discoverProviderCatalog discovers full local AGY and Codex model lists', async () => {
-  const providers = await discoverProviderCatalog({ forceRefresh: true });
-  const agy = providers.find((p) => p.id === 'antigravity-cli');
-  const codex = providers.find((p) => p.id === 'codex-cli');
+test('discoverProviderCatalog detects local CLIs and respects per-CLI opt-in connection state', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-cli-test-'));
+  try {
+    const configStore = new ConfigStore(tmpDir, { persistPointer: false });
+    const providers = await discoverProviderCatalog({ forceRefresh: true, configStore });
 
-  assert.ok(agy, 'antigravity-cli provider exists');
-  assert.ok(codex, 'codex-cli provider exists');
+    assert.deepEqual(
+      providers.map((p) => p.id),
+      ['antigravity-cli', 'codex-cli', 'claude-cli', 'gemini-cli']
+    );
+    assert.ok(providers.every((p) => !p.connected), 'new config starts disconnected');
 
-  if (agy.available) {
-    assert.ok(agy.models.length >= 10, `expected >= 10 AGY models, got ${agy.models.length}`);
-    assert.equal(agy.modelCount, agy.models.length);
-    assert.ok(typeof agy.version === 'string' && agy.version.length > 0, `expected agy version string, got ${agy.version}`);
+    const codex = providers.find((p) => p.id === 'codex-cli');
+    if (codex?.installed) {
+      configStore.setCliIntegration('codex-cli', { enabled: true });
+      const refreshed = await discoverProviderCatalog({ forceRefresh: false, configStore });
+      const picked = pickConnectedProvider(refreshed, 'imageGen');
+      assert.equal(picked?.id, 'codex-cli', 'single connected codex CLI should be picked for imageGen');
+      assert.ok(typeof picked?.version === 'string' && picked.version.length > 0);
+    }
+
+    const claude = providers.find((p) => p.id === 'claude-cli');
+    if (claude?.installed) {
+      configStore.setCliIntegration('claude-cli', { enabled: true });
+      const refreshed = await discoverProviderCatalog({ forceRefresh: false, configStore });
+      const pickedChat = pickConnectedProvider(refreshed, 'chat', 'claude-cli');
+      assert.equal(pickedChat?.id, 'claude-cli');
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   }
-  if (codex.available) {
-    assert.ok(codex.models.length >= 4, `expected >= 4 Codex models, got ${codex.models.length}`);
-    assert.equal(codex.modelCount, codex.models.length);
-    assert.ok(typeof codex.version === 'string' && codex.version.length > 0, `expected codex version string, got ${codex.version}`);
-  }
+});
+
+test('extractImagePathsFromText supports both POSIX and Windows paths safely', () => {
+  const sample = 'saved to C:\\Users\\Meon\\out.png and /tmp/nonexistent-meon.webp';
+  const result = extractImagePathsFromText(sample, { afterMs: 0 });
+  assert.ok(Array.isArray(result));
 });

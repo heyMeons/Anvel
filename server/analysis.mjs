@@ -1,13 +1,13 @@
 /**
  * Image analysis: extract transferable, subject-agnostic reference attributes from an image
- * (pose, art style, linework, composition, lighting, color) via local agy / codex CLI.
- * These are auxiliary references to apply onto ANOTHER subject — never a replica description.
+ * (pose, art style, linework, composition, lighting, color) via any connected local CLI.
  */
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { findAgyBinary } from './providers/antigravity-cli.mjs';
-import { findCodexBinary } from './providers/codex-cli.mjs';
+import { runClaudePrint } from './providers/claude-cli.mjs';
+import { runGeminiPrint } from './providers/gemini-cli.mjs';
+import { getProviderCatalog } from './providers/index.mjs';
 import { spawnCliProcess } from './providers/utils.mjs';
 
 export const ANALYSIS_DIMENSIONS = [
@@ -73,7 +73,6 @@ export function buildAnalysisInstruction(imagePath) {
   ].join('\n');
 }
 
-/** Find the last balanced `{...}` JSON object in free text that contains `dimensions`. */
 function extractJsonCandidates(text) {
   const results = [];
   const src = String(text || '');
@@ -99,7 +98,7 @@ function extractJsonCandidates(text) {
             try {
               results.push(JSON.parse(chunk));
             } catch {
-              // not valid JSON, keep scanning
+              // keep scanning
             }
           }
           break;
@@ -110,10 +109,6 @@ function extractJsonCandidates(text) {
   return results;
 }
 
-/**
- * Parse model output into normalized ordered dimensions.
- * Accepts `{dimensions:[{key,prompt}]}` or `{dimensions:{key:prompt}}`.
- */
 export function parseAnalysisOutput(text) {
   const candidates = extractJsonCandidates(text);
   for (let i = candidates.length - 1; i >= 0; i--) {
@@ -208,51 +203,95 @@ async function runCodexAnalysis({ bin, imagePath, jobDir, model, signal }) {
   return { code, stderr, texts: [lastMessage, fragments.join('\n'), stdout] };
 }
 
-/**
- * Analyze one local image file. Prefers the requested provider, falls back to the other CLI if missing.
- */
-export async function analyzeImageFile({ imagePath, provider, model, jobDir, assetsDir, signal }) {
+async function runClaudeAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal }) {
+  const res = await runClaudePrint({
+    bin,
+    prompt: buildAnalysisInstruction(imagePath),
+    cwd: jobDir,
+    assetsDir,
+    model,
+    signal,
+    timeoutMs: 180_000,
+  });
+  return { code: res.code, stderr: res.stderr, texts: [res.text, res.stdout] };
+}
+
+async function runGeminiAnalysis({ bin, imagePath, jobDir, model, signal }) {
+  const res = await runGeminiPrint({
+    bin,
+    prompt: buildAnalysisInstruction(imagePath),
+    cwd: jobDir,
+    model,
+    signal,
+    timeoutMs: 180_000,
+  });
+  return { code: res.code, stderr: res.stderr, texts: [res.text, res.stdout] };
+}
+
+export async function analyzeImageFile({
+  imagePath,
+  provider,
+  model,
+  jobDir,
+  assetsDir,
+  signal,
+  catalog = null,
+}) {
   if (!imagePath || !fs.existsSync(imagePath)) throw new Error('找不到待分析的图片文件');
   fs.mkdirSync(jobDir, { recursive: true });
 
-  const agyBin = findAgyBinary();
-  const codexBin = findCodexBinary();
-  const wantCodex = provider === 'codex-cli';
-  let engine = wantCodex ? (codexBin ? 'codex' : agyBin ? 'agy' : null) : agyBin ? 'agy' : codexBin ? 'codex' : null;
-  if (!engine) throw new Error('未找到本地 agy 或 codex CLI，无法分析图片');
+  const list = Array.isArray(catalog) ? catalog : getProviderCatalog();
+  const connected = list.filter((p) => p.connected && p.installed && p.capabilities?.analysis);
+  if (connected.length === 0) {
+    throw new Error('尚未接入可用于画面分析的本地 CLI，请前往设置一键接入');
+  }
 
-  // Only pass the model through when it belongs to the engine actually used
-  const sameFamily = (engine === 'codex') === wantCodex;
-  const useModel = sameFamily ? model : undefined;
+  // Put requested provider first, then remaining connected CLIs as automatic fallbacks
+  const ordered = [
+    ...connected.filter((p) => p.id === provider),
+    ...connected.filter((p) => p.id !== provider),
+  ];
 
-  const runEngine = (eng, mdl) =>
-    eng === 'agy'
-      ? runAgyAnalysis({ bin: agyBin, imagePath, jobDir, assetsDir, model: mdl, signal })
-      : runCodexAnalysis({ bin: codexBin, imagePath, jobDir, model: mdl, signal });
   const tryParse = (run) => {
-    for (const text of run.texts) {
+    for (const text of run.texts || []) {
       const dims = parseAnalysisOutput(text);
       if (dims && dims.length > 0) return dims;
     }
     return null;
   };
 
-  let run = await runEngine(engine, useModel);
-  let dims = tryParse(run);
-  // Fall back to the other CLI (e.g. agy quota exhausted) with its default model
-  const other = engine === 'agy' ? (codexBin ? 'codex' : null) : agyBin ? 'agy' : null;
-  if (!dims && other && !signal?.aborted) {
-    engine = other;
-    run = await runEngine(other, undefined);
-    dims = tryParse(run);
-    if (dims) return { dimensions: dims, engine, model: '' };
+  let lastRun = null;
+  for (const entry of ordered) {
+    if (signal?.aborted) throw new Error('任务已取消');
+    const useModel =
+      entry.id === provider && model && (entry.models || []).some((m) => m.id === model)
+        ? model
+        : undefined;
+
+    let run;
+    if (entry.id === 'antigravity-cli') {
+      run = await runAgyAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
+    } else if (entry.id === 'codex-cli') {
+      run = await runCodexAnalysis({ bin: entry.binaryPath, imagePath, jobDir, model: useModel, signal });
+    } else if (entry.id === 'claude-cli') {
+      run = await runClaudeAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
+    } else if (entry.id === 'gemini-cli') {
+      run = await runGeminiAnalysis({ bin: entry.binaryPath, imagePath, jobDir, model: useModel, signal });
+    } else {
+      continue;
+    }
+
+    lastRun = run;
+    const dims = tryParse(run);
+    if (dims) {
+      return { dimensions: dims, engine: entry.shortName || entry.id, model: useModel || '' };
+    }
   }
-  if (dims) return { dimensions: dims, engine, model: useModel || '' };
-  const preview = (run.stderr || run.texts.find(Boolean) || '').trim().slice(-300);
-  throw new Error(`分析结果解析失败 (exit=${run.code})${preview ? `: ${preview}` : ''}`);
+
+  const preview = (lastRun?.stderr || lastRun?.texts?.find(Boolean) || '').trim().slice(-300);
+  throw new Error(`分析结果解析失败 (exit=${lastRun?.code ?? '?'})${preview ? `: ${preview}` : ''}`);
 }
 
-/** Resolve the active image asset held by an image / generate node. */
 export function resolveNodeImageAsset(node) {
   if (!node) return null;
   if (node.type === 'image') return node.data?.assetId || null;
@@ -265,16 +304,25 @@ export function resolveNodeImageAsset(node) {
 }
 
 export class AnalysisRunner {
-  constructor({ storage, broadcast, formatAssetUrl, hydrate, analyze = analyzeImageFile }) {
+  constructor({
+    storage,
+    broadcast,
+    formatAssetUrl,
+    hydrate,
+    configStore = null,
+    getCatalog = null,
+    analyze = analyzeImageFile,
+  }) {
     this.storage = storage;
     this.broadcast = broadcast;
     this.formatAssetUrl = formatAssetUrl;
     this.hydrate = hydrate;
+    this.configStore = configStore;
+    this.getCatalog = getCatalog || (() => getProviderCatalog(this.configStore));
     this.analyze = analyze;
     this.running = new Map();
   }
 
-  /** Merge `patch` into `node.data.analysis` of the image node, persist and broadcast. */
   patchAnalysis(canvasId, nodeId, patch) {
     const canvas = this.storage.loadCanvas(canvasId);
     if (!canvas) return null;
@@ -293,7 +341,6 @@ export class AnalysisRunner {
     return saved;
   }
 
-  /** Kick off analysis of an image node's active image in background; returns immediately. */
   start({ canvasId, nodeId }) {
     const canvas = this.storage.loadCanvas(canvasId);
     if (!canvas) throw new Error(`Canvas not found: ${canvasId}`);
@@ -310,9 +357,8 @@ export class AnalysisRunner {
     const controller = new AbortController();
     this.running.set(nodeId, controller);
 
-    const rawProvider = node.data?.provider;
-    const provider = rawProvider === 'codex-cli' ? 'codex-cli' : 'antigravity-cli';
-    const model = rawProvider === provider ? node.data?.model || '' : '';
+    const provider = node.data?.provider || '';
+    const model = node.data?.model || '';
     this.patchAnalysis(canvasId, nodeId, { status: 'analyzing', error: null, assetId });
 
     const jobDir = path.join(this.storage.jobsDir, `analysis-${crypto.randomUUID().slice(0, 8)}`);
@@ -325,6 +371,7 @@ export class AnalysisRunner {
           jobDir,
           assetsDir: this.storage.assetsDir,
           signal: controller.signal,
+          catalog: this.getCatalog(),
         });
         if (controller.signal.aborted) return;
         this.patchAnalysis(canvasId, nodeId, {

@@ -15,6 +15,7 @@ import {
   ChevronRight,
   Hand,
   Image as ImageIcon,
+  ImagePlus,
   Keyboard,
   Map as MapIcon,
   Maximize2,
@@ -23,12 +24,13 @@ import {
   MousePointer2,
   Plus,
   SlidersHorizontal,
+  Sparkles,
   Type,
   Upload,
 } from 'lucide-react';
 import { computeSmartSnap, type AlignmentGuide, type NodeRect } from '../lib/alignment';
 import { EMPTY_MEDIA_HEIGHT, GRID_MAJOR_SIZE, GRID_SIZE, NODE_WIDTH, snapPosition } from '../lib/grid';
-import { useCanvasStore } from '../store/canvas-store';
+import { resolveDefaultProvider, useCanvasStore } from '../store/canvas-store';
 import type { CanvasNode } from '../types';
 import { AlignmentGuides } from './AlignmentGuides';
 import { NodeSearchBar } from './NodeSearchBar';
@@ -85,6 +87,7 @@ function FlowInner() {
   const edges = useCanvasStore((s) => s.edges);
   const viewport = useCanvasStore((s) => s.viewport);
   const providers = useCanvasStore((s) => s.providers);
+  const config = useCanvasStore((s) => s.config);
   const layoutTick = useCanvasStore((s) => s.layoutTick);
   const showMiniMap = useCanvasStore((s) => s.showMiniMap);
   const interactionMode = useCanvasStore((s) => s.interactionMode);
@@ -116,8 +119,7 @@ function FlowInner() {
   const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
   const pushToast = useCanvasStore((s) => s.pushToast);
 
-  const defaultAgyModel =
-    providers.find((p) => p.id === 'antigravity-cli')?.models?.[0]?.id || 'gemini-4-carbon-medium';
+  const defaultGen = resolveDefaultProvider(providers, 'imageGen', config?.defaultProvider);
 
   const centerFlowPos = useCallback(() => {
     const rect = wrapperRef.current?.getBoundingClientRect();
@@ -210,8 +212,8 @@ function FlowInner() {
       if (connectionState.fromHandle.type !== 'source') return;
 
       const newGen = addNode('generate', snapPosition(flowPos), {
-        provider: 'antigravity-cli',
-        model: defaultAgyModel,
+        provider: defaultGen.provider,
+        model: defaultGen.model,
       });
       const fromHandleId = connectionState.fromHandle.id || 'prompt-out';
 
@@ -222,7 +224,7 @@ function FlowInner() {
         targetHandle: 'any-in',
       });
     },
-    [addNode, defaultAgyModel, nodes, onConnect, pushToast, screenToFlowPosition]
+    [addNode, defaultGen.model, defaultGen.provider, nodes, onConnect, pushToast, screenToFlowPosition]
   );
 
   const handleNodeDragStart = useCallback<OnNodeDrag<CanvasNode>>(
@@ -354,8 +356,8 @@ function FlowInner() {
       if (e.key === 'Tab') {
         e.preventDefault();
         addNode('generate', centerFlowPos(), {
-          provider: 'antigravity-cli',
-          model: defaultAgyModel,
+          provider: defaultGen.provider,
+          model: defaultGen.model,
         });
         return;
       }
@@ -402,7 +404,8 @@ function FlowInner() {
     autoLayout,
     centerFlowPos,
     contextMenu,
-    defaultAgyModel,
+    defaultGen.model,
+    defaultGen.provider,
     duplicateSelected,
     fitView,
     mergeConnectSelected,
@@ -679,6 +682,51 @@ function FlowInner() {
         )}
       </ReactFlow>
 
+      {/* Pure blank canvas (0 nodes) centered quick actions matching bottom dock first 3 items */}
+      {nodes.length === 0 && (
+        <div className="mc-empty-canvas-overlay">
+          <div className="mc-empty-canvas-actions" role="group" aria-label="空白画布快捷操作">
+            <button
+              type="button"
+              className="mc-empty-action-btn nc-glass"
+              onClick={() => triggerContextUpload(centerFlowPos())}
+            >
+              <span className="mc-empty-action-icon">
+                <ImagePlus size={20} strokeWidth={1.7} />
+              </span>
+              <span className="mc-empty-action-label">上传图片</span>
+            </button>
+
+            <button
+              type="button"
+              className="mc-empty-action-btn nc-glass"
+              onClick={() =>
+                addNode('generate', centerFlowPos(), {
+                  provider: defaultGen.provider,
+                  model: defaultGen.model,
+                })
+              }
+            >
+              <span className="mc-empty-action-icon">
+                <Sparkles size={20} strokeWidth={1.7} />
+              </span>
+              <span className="mc-empty-action-label">空白图片节点</span>
+            </button>
+
+            <button
+              type="button"
+              className="mc-empty-action-btn nc-glass"
+              onClick={() => addNode('prompt', centerFlowPos())}
+            >
+              <span className="mc-empty-action-icon">
+                <Type size={20} strokeWidth={1.7} />
+              </span>
+              <span className="mc-empty-action-label">输入提示词</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Bottom-Left Collapsible Liquid Glass Tools Pill (40×40 circle at rest; expands on hover) */}
       <div
         className={`nc-bottom-left nc-glass ${leftBarExpanded ? 'is-expanded' : ''}`}
@@ -917,8 +965,8 @@ function FlowInner() {
                 className="nc-context-item"
                 onClick={() => {
                   addNode('generate', contextMenu.flowPos, {
-                    provider: 'antigravity-cli',
-                    model: defaultAgyModel,
+                    provider: defaultGen.provider,
+                    model: defaultGen.model,
                   });
                   setContextMenu(null);
                 }}

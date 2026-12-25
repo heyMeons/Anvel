@@ -8,8 +8,10 @@ import {
   buildAugmentedPath,
   extractImagePathsFromText,
   findNewestImageInDir,
+  probeCliVersion,
   resolveBinary,
   spawnCliProcess,
+  stripAnsiControl,
 } from './utils.mjs';
 
 export const ANTIGRAVITY_CLI_MODELS = [
@@ -20,13 +22,7 @@ export const ANTIGRAVITY_CLI_MODELS = [
 
 const AGY_MODEL_SLUG_RE = /^[a-z0-9][a-z0-9._:-]{1,95}$/i;
 
-export function stripAnsiControl(str) {
-  return String(str || '').replace(
-    // eslint-disable-next-line no-control-regex
-    /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g,
-    ''
-  );
-}
+export { stripAnsiControl };
 
 /**
  * Parse `agy models` output (`<slug>\t<Display Name>` when piped, `<slug>   <Display Name>` on TTY).
@@ -92,8 +88,8 @@ function prioritizeAgyModels(models, defaultModel) {
   return [...models].sort((a, b) => score(a.id) - score(b.id));
 }
 
-export async function discoverAgyModels({ timeoutMs = 10_000 } = {}) {
-  const bin = findAgyBinary();
+export async function discoverAgyModels({ timeoutMs = 10_000, binaryPath = null, customPath = null } = {}) {
+  const bin = binaryPath || findAgyBinary(customPath);
   if (!bin) return ANTIGRAVITY_CLI_MODELS;
 
   const hints = readAntigravityLocalHints();
@@ -103,6 +99,8 @@ export async function discoverAgyModels({ timeoutMs = 10_000 } = {}) {
       ['models'],
       {
         timeout: timeoutMs,
+        windowsHide: true,
+        shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(bin),
         env: {
           ...process.env,
           PATH: buildAugmentedPath(),
@@ -122,35 +120,37 @@ export async function discoverAgyModels({ timeoutMs = 10_000 } = {}) {
   });
 }
 
-export function findAgyBinary() {
-  return resolveBinary([
-    process.env.AGY_BIN,
-    path.join(os.homedir(), '.local', 'bin', 'agy'),
-    '/usr/local/bin/agy',
-    '/opt/homebrew/bin/agy',
-  ]);
+export function findAgyBinary(customPath = null) {
+  const home = os.homedir();
+  const candidates = [customPath, process.env.AGY_BIN];
+  if (process.platform === 'win32') {
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(
+        path.join(process.env.LOCALAPPDATA, 'Programs', 'antigravity-cli', 'agy.exe'),
+        path.join(process.env.LOCALAPPDATA, 'Programs', 'Antigravity', 'agy.exe'),
+        path.join(process.env.LOCALAPPDATA, 'antigravity-cli', 'agy.exe'),
+        path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps', 'agy.exe')
+      );
+    }
+    if (process.env.APPDATA) {
+      candidates.push(
+        path.join(process.env.APPDATA, 'npm', 'agy.cmd'),
+        path.join(process.env.APPDATA, 'npm', 'agy.exe')
+      );
+    }
+    candidates.push(path.join(home, '.local', 'bin', 'agy.exe'));
+  } else {
+    candidates.push(
+      path.join(home, '.local', 'bin', 'agy'),
+      '/usr/local/bin/agy',
+      '/opt/homebrew/bin/agy'
+    );
+  }
+  return resolveBinary(candidates, ['agy']);
 }
 
 export async function probeAgyVersion(bin = findAgyBinary()) {
-  if (!bin) return null;
-  return new Promise((resolve) => {
-    execFile(
-      bin,
-      ['--version'],
-      {
-        timeout: 3_000,
-        env: {
-          ...process.env,
-          PATH: buildAugmentedPath(),
-        },
-      },
-      (_err, stdout, stderr) => {
-        const text = stripAnsiControl(`${stdout || ''}\n${stderr || ''}`);
-        const match = text.match(/\b(\d+\.\d+\.\d+(?:-[a-z0-9.]+)?)\b/i);
-        resolve(match ? match[1] : null);
-      }
-    );
-  });
+  return probeCliVersion(bin, ['--version'], 3_500);
 }
 
 function buildAgyInstruction({ prompt, negativePrompt, aspectRatio, referenceImages, outputPath }) {
@@ -192,6 +192,8 @@ function buildAgyInstruction({ prompt, negativePrompt, aspectRatio, referenceIma
 }
 
 export async function generateWithAntigravityCli({
+  binaryPath,
+  customPath,
   jobDir,
   assetsDir,
   prompt,
@@ -202,7 +204,7 @@ export async function generateWithAntigravityCli({
   signal,
   onProgress,
 }) {
-  const bin = findAgyBinary();
+  const bin = binaryPath || findAgyBinary(customPath);
   if (!bin) {
     throw new Error('未找到本地 agy CLI 可执行文件');
   }

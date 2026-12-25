@@ -90,10 +90,12 @@ function escapeRegExp(str: string) {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function cliShortName(id: ProviderId): string {
+function cliShortName(id: ProviderId | ''): string {
   if (id === 'antigravity-cli') return 'AGY';
   if (id === 'codex-cli') return 'Codex';
-  return '宿主对话';
+  if (id === 'claude-cli') return 'Claude';
+  if (id === 'gemini-cli') return 'Gemini';
+  return '未接入 CLI';
 }
 
 export function GenerateNode({ id, data, selected }: NodeProps & { data: GenerateNodeData }) {
@@ -109,7 +111,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const edges = useCanvasStore((s) => s.edges);
   const jobs = useCanvasStore((s) => s.jobs);
   const providers = useCanvasStore((s) => s.providers);
-  const canSendMessage = useCanvasStore((s) => s.capabilities.canSendMessage);
+  const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
 
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
@@ -215,17 +217,15 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const failure = failedJob ? describeJobError(failedJob.error, failedJob.finishedAt || failedJob.updatedAt) : null;
 
   const visibleProviders = useMemo(
-    () =>
-      providers.filter(
-        (p) => p.id !== 'antigravity-chat' || canSendMessage || data.provider === 'antigravity-chat'
-      ),
-    [providers, canSendMessage, data.provider]
+    () => providers.filter((p) => p.capabilities.imageGen),
+    [providers]
   );
 
   const currentProvider =
-    providers.find((p) => p.id === data.provider) ||
+    visibleProviders.find((p) => p.id === data.provider && p.connected) ||
+    visibleProviders.find((p) => p.connected) ||
+    visibleProviders.find((p) => p.id === data.provider) ||
     visibleProviders[0] ||
-    providers[0] ||
     null;
 
   const currentModels = useMemo(() => {
@@ -237,10 +237,11 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   }, [currentProvider, data.model]);
 
   const activeModelLabel = useMemo(() => {
+    if (!currentProvider?.connected) return '未接入 CLI';
     const found = currentModels.find((m) => m.id === data.model);
     if (found) return found.label;
     return data.model || currentModels[0]?.label || '默认模型';
-  }, [currentModels, data.model]);
+  }, [currentProvider?.connected, currentModels, data.model]);
 
   // Close open toolbar popover when deselecting, clicking outside, or pressing Escape
   useEffect(() => {
@@ -397,7 +398,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       ? providers.find((p) => p.id === dockPanel.cliId) || null
       : null;
 
-  const currentProviderId = (data.provider || currentProvider?.id || 'antigravity-cli') as ProviderId;
+  const currentProviderId = (currentProvider?.id || data.provider || '') as ProviderId | '';
   const activeRatio = data.aspectRatio || 'auto';
   const activeCount = (Math.min(4, Math.max(1, Number(data.count) || 1)) as ImageCount);
   const stackBehind =
@@ -972,20 +973,16 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
 
                   <div className="nc-dock-popover-list">
                     {visibleProviders.map((p) => {
-                      const isCurrentCli = p.id === currentProviderId;
+                      const isCurrentCli = p.id === currentProviderId && p.connected;
                       return (
                         <button
                           key={p.id}
                           type="button"
-                          disabled={!p.available}
                           className={`nc-at-option ${isCurrentCli ? 'is-attached' : ''}`}
                           onClick={() => {
-                            if (p.mode === 'chat') {
-                              updateNodeData(id, {
-                                provider: p.id,
-                                model: p.models[0]?.id || 'builtin',
-                              });
+                            if (!p.connected) {
                               setDockPanel(null);
+                              setSettingsOpen(true);
                             } else {
                               setDockPanel({ type: 'model', cliId: p.id });
                             }
@@ -995,17 +992,19 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                             <span
                               className="nc-dot"
                               style={{
-                                background: p.available ? 'var(--nc-ok)' : 'var(--nc-danger)',
+                                background: p.connected
+                                  ? 'var(--nc-ok)'
+                                  : p.installed
+                                    ? 'var(--nc-text-faint)'
+                                    : 'var(--nc-danger)',
                               }}
                             />
                             <span>{p.name}</span>
-                            <span className="nc-muted">({p.models.length})</span>
+                            <span className="nc-muted">
+                              {p.connected ? `(${p.models.length})` : p.installed ? '去接入' : '未安装'}
+                            </span>
                           </span>
-                          {p.mode === 'chat' ? (
-                            isCurrentCli ? <Check size={12} /> : null
-                          ) : (
-                            <ChevronRight size={13} style={{ opacity: 0.7 }} />
-                          )}
+                          <ChevronRight size={13} style={{ opacity: 0.7 }} />
                         </button>
                       );
                     })}

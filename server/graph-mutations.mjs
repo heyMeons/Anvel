@@ -84,7 +84,7 @@ export function summarizeCanvasGraph(canvas, storage, formatAssetUrl) {
       const activeAsset = activeVer?.assetId ? storage.getAsset(activeVer.assetId) : null;
       return {
         ...base,
-        provider: node.data?.provider || 'antigravity-cli',
+        provider: node.data?.provider || '',
         model: node.data?.model || '',
         aspectRatio: node.data?.aspectRatio || 'auto',
         extraPrompt: node.data?.extraPrompt || '',
@@ -152,8 +152,8 @@ export function applyCanvasMutations(canvas, operations, storage, formatAssetUrl
       }
       if (nodeType === 'generate') {
         nextData = {
-          title: '生图节点',
-          provider: 'antigravity-cli',
+          title: '空白图片节点',
+          provider: '',
           model: '',
           aspectRatio: 'auto',
           extraPrompt: '',
@@ -253,9 +253,9 @@ export function attachImageToNode(
     nodeId = null,
     imagePath,
     summary = '',
-    modelLabel = 'Antigravity Agent',
+    modelLabel = 'Meon Agent',
     promptSnapshot = '',
-    provider = 'antigravity-cli',
+    provider = '',
     title = 'Agent 生成图',
   },
   storage,

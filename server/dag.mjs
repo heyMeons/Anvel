@@ -1,6 +1,6 @@
 /**
  * Pure DAG validation, topological batching, input resolution, and layered auto-layout
- * for NodeCanvas workflows.
+ * for Meon Canvas workflows.
  */
 
 export const PROMPT_ROLES = new Set(['main', 'style', 'composition', 'detail', 'negative']);
@@ -405,7 +405,7 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
     missingImageNodes,
     aspectRatio: genNode.data?.aspectRatio || 'auto',
     count: Math.min(4, Math.max(1, Math.round(Number(genNode.data?.count) || 1))),
-    provider: genNode.data?.provider || 'antigravity-chat',
+    provider: genNode.data?.provider || '',
     model: genNode.data?.model || '',
   };
 }

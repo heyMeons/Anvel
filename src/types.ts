@@ -2,9 +2,10 @@ import type { Edge, Node, Viewport } from '@xyflow/react';
 
 export type PromptRole = 'main' | 'style' | 'composition' | 'detail' | 'negative';
 export type ImageRole = 'reference' | 'subject' | 'style' | 'composition' | 'base';
-export type ProviderId = 'antigravity-chat' | 'antigravity-cli' | 'codex-cli';
+export type ProviderId = 'antigravity-cli' | 'codex-cli' | 'claude-cli' | 'gemini-cli';
 export type AspectRatio = 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 export type ImageCount = 1 | 2 | 3 | 4;
+export type DesktopView = 'launcher' | 'projects' | 'canvas';
 
 export interface GeneratedVersion {
   id: string;
@@ -48,7 +49,7 @@ export interface InlineRefImage {
 export interface GenerateNodeData extends Record<string, unknown> {
   title: string;
   role?: ImageRole;
-  provider: ProviderId;
+  provider: ProviderId | '';
   model: string;
   aspectRatio: AspectRatio;
   count?: ImageCount;
@@ -57,7 +58,6 @@ export interface GenerateNodeData extends Record<string, unknown> {
   versions: GeneratedVersion[];
   activeVersionId: string | null;
   analysis?: ImageAnalysis;
-  /** Latest failed job whose error notice the user closed. */
   dismissedErrorJobId?: string | null;
 }
 
@@ -67,7 +67,6 @@ export interface AnalysisDimension {
   prompt: string;
 }
 
-/** Transferable reference attributes extracted from this node's image (stored on the image node). */
 export interface ImageAnalysis {
   status: 'idle' | 'analyzing' | 'done' | 'error';
   error?: string | null;
@@ -75,7 +74,6 @@ export interface ImageAnalysis {
   assetId?: string | null;
   analyzedAt?: string;
   expanded?: boolean;
-  /** Migrated from the v2.6 standalone analysis node (old, subject-leaking extraction). */
   legacy?: boolean;
 }
 
@@ -110,23 +108,106 @@ export interface ProviderModelOption {
   label: string;
 }
 
+export interface ProviderCapabilities {
+  imageGen: boolean;
+  analysis: boolean;
+  chat: boolean;
+}
+
 export interface ProviderInfo {
   id: ProviderId;
   name: string;
+  shortName: string;
+  command: string;
   description: string;
+  installed: boolean;
+  connected: boolean;
   available: boolean;
   binaryPath?: string | null;
+  customPath?: string | null;
+  connectedAt?: string | null;
   version?: string | null;
   sourceHint?: string;
-  mode: 'chat' | 'cli';
+  capabilities: ProviderCapabilities;
   models: ProviderModelOption[];
   modelCount?: number;
 }
 
+export interface ProviderTestResult {
+  ok: boolean;
+  providerId: ProviderId;
+  binaryPath: string | null;
+  version: string | null;
+  latencyMs: number;
+  message: string;
+}
+
+export interface CliIntegrationConfig {
+  enabled: boolean;
+  customPath: string | null;
+  connectedAt: string | null;
+}
+
+export interface AppConfig {
+  version: number;
+  workspaceDir: string;
+  theme: 'dark' | 'light';
+  defaultProvider: ProviderId | null;
+  defaultModel: string | null;
+  chatProvider: ProviderId | null;
+  chatModel: string | null;
+  devSourceDir: string | null;
+  cliIntegrations: Record<ProviderId, CliIntegrationConfig>;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  folderName: string;
+  dirPath: string;
+  canvasCount: number;
+  nodeCount: number;
+  imageCount: number;
+  coverAssetId: string | null;
+  coverUrl: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RuntimeInfo {
-  dataDir: string;
-  mcpServerName: string;
+  workspaceDir: string;
   httpOrigin: string;
+  appVersion?: string;
+  projectId?: string | null;
+  projectName?: string | null;
+  projectDir?: string | null;
+}
+
+export interface DevRuntimeInfo {
+  frontendMode: 'vite' | 'local-dist' | 'bundled';
+  frontendTarget: string;
+  devSourceDir: string | null;
+  serverMode: 'local-source' | 'bundled';
+  appRoot?: string;
+  isPackaged?: boolean;
+  serverSource?: 'local-source' | 'bundled';
+}
+
+export interface ServiceStatus {
+  running: boolean;
+  httpOrigin: string | null;
+  token: string | null;
+  port: number | null;
+  workspaceDir: string | null;
+  serverSource?: 'local-source' | 'bundled';
+}
+
+export interface ProjectsPayload {
+  workspaceDir: string;
+  projects: ProjectSummary[];
+  config: AppConfig;
+  providers: ProviderInfo[];
+  runtimeInfo: RuntimeInfo;
 }
 
 export interface GenerationJob {
@@ -189,9 +270,10 @@ export interface ChatMessage {
 
 export interface ChatSession {
   canvasId: string;
-  engine: string;
+  engine: ProviderId | null;
   model: string;
   agyConversationId?: string | null;
+  cliSessionIds?: Record<string, string>;
   messages: ChatMessage[];
   updatedAt?: string;
 }
@@ -199,11 +281,14 @@ export interface ChatSession {
 export interface BootstrapPayload {
   httpOrigin: string;
   token: string;
+  project: ProjectSummary;
+  projects: ProjectSummary[];
   canvases: CanvasSummary[];
   activeCanvasId: string;
   canvas: CanvasDocument;
   jobs: GenerationJob[];
   providers: ProviderInfo[];
+  config: AppConfig;
   chatSession?: ChatSession | null;
   runtimeInfo?: RuntimeInfo;
 }

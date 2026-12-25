@@ -1,35 +1,145 @@
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isValidImageFile } from '../storage.mjs';
 
+const IS_WIN = process.platform === 'win32';
+
 export function buildAugmentedPath() {
   const home = os.homedir();
-  const extra = [
-    path.join(home, '.local', 'bin'),
-    path.join(home, '.npm-global', 'bin'),
-    '/usr/local/bin',
-    '/opt/homebrew/bin',
-    '/usr/bin',
-    '/bin',
-  ];
+  const extra = IS_WIN
+    ? [
+        process.env.APPDATA ? path.join(process.env.APPDATA, 'npm') : '',
+        process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs') : '',
+        process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps') : '',
+        process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'pnpm') : '',
+        path.join(home, '.local', 'bin'),
+        path.join(home, '.bun', 'bin'),
+        path.join(home, '.cargo', 'bin'),
+        process.env.ProgramFiles ? path.join(process.env.ProgramFiles, 'nodejs') : '',
+        'C:\\Program Files\\nodejs',
+      ].filter(Boolean)
+    : [
+        path.join(home, '.local', 'bin'),
+        path.join(home, '.npm-global', 'bin'),
+        path.join(home, '.bun', 'bin'),
+        path.join(home, '.nvm', 'current', 'bin'),
+        '/opt/homebrew/bin',
+        '/usr/local/bin',
+        '/usr/bin',
+        '/bin',
+      ];
   const existing = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
   return Array.from(new Set([...extra, ...existing])).join(path.delimiter);
 }
 
-export function resolveBinary(candidates) {
-  for (const candidate of candidates) {
-    if (!candidate) continue;
-    try {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        return candidate;
+function isFileSafe(candidate) {
+  if (!candidate) return false;
+  try {
+    return fs.existsSync(candidate) && fs.statSync(candidate).isFile();
+  } catch {
+    return false;
+  }
+}
+
+export function findExecutableInPath(names = []) {
+  const pathDirs = buildAugmentedPath().split(path.delimiter).filter(Boolean);
+  const exts = IS_WIN ? ['.exe', '.cmd', '.bat', ''] : [''];
+
+  for (const name of names) {
+    if (!name) continue;
+    const hasExt = path.extname(name) !== '';
+    for (const dir of pathDirs) {
+      if (hasExt) {
+        const direct = path.join(dir, name);
+        if (isFileSafe(direct)) return direct;
+        continue;
       }
-    } catch {
-      // ignore
+      for (const ext of exts) {
+        const candidate = path.join(dir, `${name}${ext}`);
+        if (isFileSafe(candidate)) return candidate;
+      }
     }
   }
   return null;
+}
+
+export function resolveBinary(candidates = [], pathNames = []) {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (isFileSafe(candidate)) {
+      return candidate;
+    }
+  }
+  if (Array.isArray(pathNames) && pathNames.length > 0) {
+    return findExecutableInPath(pathNames);
+  }
+  return null;
+}
+
+/**
+ * Resolve Windows npm .cmd/.bat shim to its underlying node script so prompts with
+ * newlines / quotes / unicode aren't mangled by cmd.exe parsing.
+ */
+function resolveWindowsShimInvocation(bin, args) {
+  if (!IS_WIN || !/\.(cmd|bat)$/i.test(bin)) {
+    return { command: bin, args, shell: false };
+  }
+  try {
+    const content = fs.readFileSync(bin, 'utf8');
+    const dir = path.dirname(bin);
+    // Standard npm .cmd shim: "%dp0%\node_modules\pkg\bin.js" %* or "%~dp0\..."
+    const match = content.match(/"%(?:~?dp0)%?\\?([^"]+\.(?:m?js|cjs))"\s+%\*/i);
+    if (match?.[1]) {
+      const targetScript = path.resolve(dir, match[1]);
+      if (isFileSafe(targetScript)) {
+        return {
+          command: process.execPath,
+          args: [targetScript, ...args],
+          shell: false,
+          electronRunAsNode: Boolean(process.versions?.electron),
+        };
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  return { command: bin, args, shell: true };
+}
+
+export function stripAnsiControl(str) {
+  return String(str || '').replace(
+    // eslint-disable-next-line no-control-regex
+    /\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])/g,
+    ''
+  );
+}
+
+export function probeCliVersion(bin, args = ['--version'], timeoutMs = 3_500) {
+  if (!bin) return Promise.resolve(null);
+  const inv = resolveWindowsShimInvocation(bin, args);
+  return new Promise((resolve) => {
+    execFile(
+      inv.command,
+      inv.args,
+      {
+        timeout: timeoutMs,
+        windowsHide: true,
+        shell: inv.shell,
+        env: {
+          ...process.env,
+          PATH: buildAugmentedPath(),
+          ...(inv.electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
+        },
+      },
+      (_err, stdout, stderr) => {
+        const text = stripAnsiControl(`${stdout || ''}\n${stderr || ''}`);
+        const match = text.match(/\b(\d+\.\d+\.\d+(?:-[a-z0-9.]+)?)\b/i);
+        resolve(match ? match[1] : null);
+      }
+    );
+  });
 }
 
 export function findNewestImageInDir(dirPath, { afterMs = 0, recursive = false } = {}) {
@@ -72,7 +182,8 @@ export function findNewestImageInDir(dirPath, { afterMs = 0, recursive = false }
 export function extractImagePathsFromText(text, { afterMs = 0 } = {}) {
   if (!text) return [];
   const matches = new Set();
-  const regex = /(\/[^\s"'`<>()\[\]]+\.(?:png|jpe?g|webp|gif))/gi;
+  // Match POSIX (/abs/path.png) and Windows (C:\abs\path.png or C:/abs/path.png)
+  const regex = /((?:[A-Za-z]:[\\/]|\/)[^\s"'`<>()\[\]]+\.(?:png|jpe?g|webp|gif))/gi;
   let m;
   while ((m = regex.exec(text)) !== null) {
     matches.add(m[1]);
@@ -92,13 +203,37 @@ export function extractImagePathsFromText(text, { afterMs = 0 } = {}) {
   return valid.map((v) => v.path);
 }
 
-export function spawnCliProcess(bin, args, { cwd, env, timeoutMs = 240_000, signal, onLine, onStderrLine }) {
+function killProcessTree(child) {
+  if (!child) return;
+  try {
+    if (IS_WIN && child.pid) {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } else {
+      child.kill('SIGTERM');
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export function spawnCliProcess(
+  bin,
+  args,
+  { cwd, env, timeoutMs = 240_000, signal, onLine, onStderrLine } = {}
+) {
+  const inv = resolveWindowsShimInvocation(bin, args);
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, {
+    const child = spawn(inv.command, inv.args, {
       cwd,
+      shell: inv.shell,
+      windowsHide: true,
       env: {
         ...process.env,
         PATH: buildAugmentedPath(),
+        ...(inv.electronRunAsNode ? { ELECTRON_RUN_AS_NODE: '1' } : {}),
         ...env,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -113,11 +248,7 @@ export function spawnCliProcess(bin, args, { cwd, env, timeoutMs = 240_000, sign
 
     function terminateChild(reason) {
       if (settled) return;
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        // ignore
-      }
+      killProcessTree(child);
       killTimer = setTimeout(() => {
         try {
           child.kill('SIGKILL');

@@ -203,40 +203,15 @@ export function createStarterCanvas(id = 'canvas-default', name = '创意生图�
   };
 }
 
-export function createBlankCanvas(id, name = '未命名画布') {
+export function createBlankCanvas(id, name = '主画布') {
   const now = new Date().toISOString();
   return {
     id,
     name,
     createdAt: now,
     updatedAt: now,
-    viewport: { x: 60, y: 60, zoom: 1 },
-    nodes: [
-      {
-        id: `prompt-${crypto.randomUUID().slice(0, 8)}`,
-        type: 'prompt',
-        position: { x: 100, y: 120 },
-        data: {
-          title: '主提示词',
-          role: 'main',
-          text: '',
-        },
-      },
-      {
-        id: `gen-${crypto.randomUUID().slice(0, 8)}`,
-        type: 'generate',
-        position: { x: 540, y: 120 },
-        data: {
-          title: '生图节点',
-          provider: 'antigravity-cli',
-          model: 'gemini-4-carbon-medium',
-          aspectRatio: 'auto',
-          extraPrompt: '',
-          versions: [],
-          activeVersionId: null,
-        },
-      },
-    ],
+    viewport: { x: 0, y: 0, zoom: 1 },
+    nodes: [],
     edges: [],
   };
 }
@@ -263,15 +238,15 @@ export class CanvasStorage {
     this.jobsMap = readJsonSafe(this.jobsIndexPath, {});
     this.meta = readJsonSafe(this.metaPath, { activeCanvasId: null });
 
-    this.#ensureStarterCanvas();
+    this.#ensureDefaultCanvas();
   }
 
-  #ensureStarterCanvas() {
+  #ensureDefaultCanvas() {
     const existing = this.listCanvases();
     if (existing.length === 0) {
-      const starter = createStarterCanvas();
-      this.saveCanvas(starter);
-      this.setActiveCanvasId(starter.id);
+      const blank = createBlankCanvas('canvas-main', '主画布');
+      this.saveCanvas(blank);
+      this.setActiveCanvasId(blank.id);
     } else if (!this.meta.activeCanvasId || !this.canvasExists(this.meta.activeCanvasId)) {
       this.setActiveCanvasId(existing[0].id);
     }
@@ -346,7 +321,7 @@ export class CanvasStorage {
     return normalized;
   }
 
-  createCanvas(name = '新创意画布', fromTemplate = 'blank') {
+  createCanvas(name = '新画布', fromTemplate = 'blank') {
     const id = `canvas-${crypto.randomUUID().slice(0, 8)}`;
     const canvas =
       fromTemplate === 'starter' ? createStarterCanvas(id, name) : createBlankCanvas(id, name);
@@ -365,8 +340,23 @@ export class CanvasStorage {
   deleteCanvas(canvasId) {
     const fp = this.canvasFilePath(canvasId);
     if (fs.existsSync(fp)) fs.unlinkSync(fp);
-    this.#ensureStarterCanvas();
+    this.#ensureDefaultCanvas();
     return this.getActiveCanvasId();
+  }
+
+  getLatestImageAssetId() {
+    let latestId = null;
+    let latestTime = '';
+    for (const rec of Object.values(this.assetsIndex)) {
+      if (!rec || !rec.storedName || !rec.assetId) continue;
+      if (!fs.existsSync(path.join(this.assetsDir, rec.storedName))) continue;
+      const t = String(rec.createdAt || '');
+      if (t >= latestTime) {
+        latestTime = t;
+        latestId = rec.assetId;
+      }
+    }
+    return latestId;
   }
 
   saveAssetFromBuffer(buffer, { filename = 'image.png', mimeType = null, source = 'upload' } = {}) {
@@ -470,9 +460,10 @@ export class CanvasStorage {
   loadChatSession(canvasId) {
     const fallback = {
       canvasId,
-      engine: 'antigravity-cli',
-      model: 'gemini-4-carbon-medium',
+      engine: null,
+      model: '',
       agyConversationId: null,
+      cliSessionIds: {},
       messages: [],
       updatedAt: new Date().toISOString(),
     };
@@ -481,6 +472,7 @@ export class CanvasStorage {
     return {
       ...fallback,
       ...data,
+      cliSessionIds: data.cliSessionIds && typeof data.cliSessionIds === 'object' ? data.cliSessionIds : {},
       messages: Array.isArray(data.messages) ? data.messages : [],
     };
   }
@@ -488,9 +480,13 @@ export class CanvasStorage {
   saveChatSession(canvasId, session) {
     const normalized = {
       canvasId,
-      engine: session.engine || 'antigravity-cli',
-      model: session.model || 'gemini-4-carbon-medium',
+      engine: session.engine || null,
+      model: session.model || '',
       agyConversationId: session.agyConversationId || null,
+      cliSessionIds:
+        session.cliSessionIds && typeof session.cliSessionIds === 'object'
+          ? session.cliSessionIds
+          : {},
       messages: Array.isArray(session.messages) ? session.messages : [],
       updatedAt: new Date().toISOString(),
     };

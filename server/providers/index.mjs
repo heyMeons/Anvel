@@ -6,95 +6,237 @@ import {
   probeAgyVersion,
 } from './antigravity-cli.mjs';
 import {
+  CLAUDE_CLI_MODELS,
+  discoverClaudeModels,
+  findClaudeBinary,
+  probeClaudeVersion,
+} from './claude-cli.mjs';
+import {
   CODEX_CLI_MODELS,
   discoverCodexModels,
   findCodexBinary,
   generateWithCodexCli,
   probeCodexVersion,
 } from './codex-cli.mjs';
+import {
+  GEMINI_CLI_MODELS,
+  discoverGeminiModels,
+  findGeminiBinary,
+  probeGeminiVersion,
+} from './gemini-cli.mjs';
 
-const CATALOG_TTL_MS = 5 * 60 * 1000;
-let cachedCatalog = null;
+const CATALOG_TTL_MS = 3 * 60 * 1000;
+let cachedScan = null;
 let cachedExpiresAt = 0;
-let inflightDiscovery = null;
+let inflightScan = null;
 
-function buildCatalog(agyModels, codexModels, versions = {}) {
-  const agyBin = findAgyBinary();
-  const codexBin = findCodexBinary();
+export const PROVIDER_SPECS = [
+  {
+    id: 'antigravity-cli',
+    name: 'Antigravity CLI',
+    shortName: 'AGY',
+    command: 'agy',
+    description: '调用本机 agy CLI 执行生图、画面分析与画布对话协作。',
+    sourceHint: 'agy models',
+    capabilities: { imageGen: true, analysis: true, chat: true },
+    findBinary: findAgyBinary,
+    probeVersion: probeAgyVersion,
+    defaultModels: () => ANTIGRAVITY_CLI_MODELS,
+  },
+  {
+    id: 'codex-cli',
+    name: 'Codex CLI',
+    shortName: 'Codex',
+    command: 'codex',
+    description: '调用本机 Codex CLI 执行图像生成、画面分析与画布协作。',
+    sourceHint: '~/.codex/models_cache.json',
+    capabilities: { imageGen: true, analysis: true, chat: true },
+    findBinary: findCodexBinary,
+    probeVersion: probeCodexVersion,
+    defaultModels: () => discoverCodexModels(),
+  },
+  {
+    id: 'claude-cli',
+    name: 'Claude Code',
+    shortName: 'Claude',
+    command: 'claude',
+    description: '接入本机 Claude Code CLI 用于画布智能编排、提示词优化与多模态分析。',
+    sourceHint: 'claude settings',
+    capabilities: { imageGen: false, analysis: true, chat: true },
+    findBinary: findClaudeBinary,
+    probeVersion: probeClaudeVersion,
+    defaultModels: () => discoverClaudeModels(),
+  },
+  {
+    id: 'gemini-cli',
+    name: 'Gemini CLI',
+    shortName: 'Gemini',
+    command: 'gemini',
+    description: '接入本机 Gemini CLI 用于提示词润色、画布对话协作与辅助分析。',
+    sourceHint: 'gemini settings',
+    capabilities: { imageGen: false, analysis: true, chat: true },
+    findBinary: findGeminiBinary,
+    probeVersion: probeGeminiVersion,
+    defaultModels: () => discoverGeminiModels(),
+  },
+];
 
-  return [
-    {
-      id: 'antigravity-chat',
-      name: 'Antigravity 对话生图',
-      description: '侧边栏模式推荐：直接委派给当前对话 Agent 的内置生图能力，零额外进程，可边聊边改。',
-      available: true,
-      version: 'MCP',
-      sourceHint: 'Host MCP Bridge',
-      mode: 'chat',
-      models: [{ id: 'builtin', label: '内置 Image Generator' }],
-      modelCount: 1,
-    },
-    {
-      id: 'antigravity-cli',
-      name: 'Antigravity 后台 CLI',
-      description: '通过本地 agy CLI 后台异步调用内置生图（全屏与侧边栏均可批量并发）。',
-      available: Boolean(agyBin),
-      binaryPath: agyBin,
-      version: versions.agy || null,
-      sourceHint: 'agy models',
-      mode: 'cli',
-      models: agyModels,
-      modelCount: agyModels.length,
-    },
-    {
-      id: 'codex-cli',
-      name: 'Codex CLI 生图',
-      description: '调用本地 Codex CLI 的 image_generation 工具生图与改图。',
-      available: Boolean(codexBin),
-      binaryPath: codexBin,
-      version: versions.codex || null,
-      sourceHint: '~/.codex/models_cache.json',
-      mode: 'cli',
-      models: codexModels,
-      modelCount: codexModels.length,
-    },
-  ];
+function readIntegrations(configStore) {
+  if (!configStore) return {};
+  try {
+    return configStore.getConfig().cliIntegrations || {};
+  } catch {
+    return {};
+  }
 }
 
-export async function discoverProviderCatalog({ forceRefresh = false } = {}) {
+function customPathSignature(integrations) {
+  return PROVIDER_SPECS.map((s) => `${s.id}:${integrations[s.id]?.customPath || ''}`).join('|');
+}
+
+function mergeCatalogWithIntegrations(scan, configStore) {
+  const integrations = readIntegrations(configStore);
+  return PROVIDER_SPECS.map((spec) => {
+    const entry = integrations[spec.id] || { enabled: false, customPath: null, connectedAt: null };
+    const scanned = scan?.[spec.id] || {};
+    const binaryPath = scanned.binaryPath ?? spec.findBinary(entry.customPath);
+    const installed = Boolean(binaryPath);
+    const connected = Boolean(entry.enabled && installed);
+    const models = Array.isArray(scanned.models) && scanned.models.length > 0
+      ? scanned.models
+      : spec.defaultModels();
+
+    return {
+      id: spec.id,
+      name: spec.name,
+      shortName: spec.shortName,
+      command: spec.command,
+      description: spec.description,
+      sourceHint: spec.sourceHint,
+      capabilities: { ...spec.capabilities },
+      installed,
+      connected,
+      available: connected,
+      binaryPath: binaryPath || null,
+      customPath: entry.customPath || null,
+      connectedAt: entry.connectedAt || null,
+      version: scanned.version || null,
+      models,
+      modelCount: models.length,
+    };
+  });
+}
+
+export async function discoverProviderCatalog({ forceRefresh = false, configStore = null } = {}) {
+  const integrations = readIntegrations(configStore);
+  const sig = customPathSignature(integrations);
   const now = Date.now();
-  if (!forceRefresh && cachedCatalog && now < cachedExpiresAt) {
-    return cachedCatalog;
+
+  if (!forceRefresh && cachedScan && cachedScan.__sig === sig && now < cachedExpiresAt) {
+    return mergeCatalogWithIntegrations(cachedScan, configStore);
   }
-  if (!forceRefresh && inflightDiscovery) {
-    return inflightDiscovery;
+  if (!forceRefresh && inflightScan) {
+    const scan = await inflightScan;
+    return mergeCatalogWithIntegrations(scan, configStore);
   }
 
-  inflightDiscovery = (async () => {
-    const [agyModels, codexModels, agyVersion, codexVersion] = await Promise.all([
-      discoverAgyModels({ timeoutMs: 10_000 }),
-      Promise.resolve(discoverCodexModels()),
-      probeAgyVersion(),
-      probeCodexVersion(),
+  inflightScan = (async () => {
+    const agyCustom = integrations['antigravity-cli']?.customPath || null;
+    const codexCustom = integrations['codex-cli']?.customPath || null;
+    const claudeCustom = integrations['claude-cli']?.customPath || null;
+    const geminiCustom = integrations['gemini-cli']?.customPath || null;
+
+    const agyBin = findAgyBinary(agyCustom);
+    const codexBin = findCodexBinary(codexCustom);
+    const claudeBin = findClaudeBinary(claudeCustom);
+    const geminiBin = findGeminiBinary(geminiCustom);
+
+    const [agyModels, agyVer, codexVer, claudeVer, geminiVer] = await Promise.all([
+      agyBin ? discoverAgyModels({ timeoutMs: 10_000, binaryPath: agyBin }) : Promise.resolve(ANTIGRAVITY_CLI_MODELS),
+      agyBin ? probeAgyVersion(agyBin) : Promise.resolve(null),
+      codexBin ? probeCodexVersion(codexBin) : Promise.resolve(null),
+      claudeBin ? probeClaudeVersion(claudeBin) : Promise.resolve(null),
+      geminiBin ? probeGeminiVersion(geminiBin) : Promise.resolve(null),
     ]);
-    cachedCatalog = buildCatalog(agyModels, codexModels, {
-      agy: agyVersion,
-      codex: codexVersion,
-    });
+
+    const scan = {
+      __sig: sig,
+      'antigravity-cli': { binaryPath: agyBin, version: agyVer, models: agyModels },
+      'codex-cli': { binaryPath: codexBin, version: codexVer, models: discoverCodexModels() },
+      'claude-cli': { binaryPath: claudeBin, version: claudeVer, models: discoverClaudeModels() },
+      'gemini-cli': { binaryPath: geminiBin, version: geminiVer, models: discoverGeminiModels() },
+    };
+
+    cachedScan = scan;
     cachedExpiresAt = Date.now() + CATALOG_TTL_MS;
-    return cachedCatalog;
+    return scan;
   })();
 
   try {
-    return await inflightDiscovery;
+    const scan = await inflightScan;
+    return mergeCatalogWithIntegrations(scan, configStore);
   } finally {
-    inflightDiscovery = null;
+    inflightScan = null;
   }
 }
 
-export function getProviderCatalog() {
-  if (cachedCatalog) return cachedCatalog;
-  return buildCatalog(ANTIGRAVITY_CLI_MODELS, CODEX_CLI_MODELS);
+export function getProviderCatalog(configStore = null) {
+  return mergeCatalogWithIntegrations(cachedScan, configStore);
+}
+
+export async function testProviderConnection(providerId, { customPath = undefined, configStore = null } = {}) {
+  const spec = PROVIDER_SPECS.find((s) => s.id === providerId);
+  if (!spec) throw new Error(`未知 CLI 提供方: ${providerId}`);
+
+  const integration = configStore?.getCliIntegration(providerId);
+  const effectiveCustomPath = customPath !== undefined ? customPath : integration?.customPath || null;
+  const startedAt = Date.now();
+  const binaryPath = spec.findBinary(effectiveCustomPath);
+  if (!binaryPath) {
+    return {
+      ok: false,
+      providerId,
+      binaryPath: null,
+      version: null,
+      latencyMs: Date.now() - startedAt,
+      message: `未检测到 ${spec.command} 可执行文件，请先安装或手动指定路径`,
+    };
+  }
+
+  const version = await spec.probeVersion(binaryPath);
+  const latencyMs = Date.now() - startedAt;
+
+  // Update cached scan entry for instant UI feedback
+  if (cachedScan) {
+    cachedScan[providerId] = {
+      ...(cachedScan[providerId] || {}),
+      binaryPath,
+      version,
+    };
+  }
+
+  return {
+    ok: true,
+    providerId,
+    binaryPath,
+    version,
+    latencyMs,
+    message: version ? `连接正常 · v${version}（${latencyMs} ms）` : `可执行文件可用（${latencyMs} ms）`,
+  };
+}
+
+/**
+ * Pick the best connected provider for a capability (`imageGen` | `analysis` | `chat`).
+ */
+export function pickConnectedProvider(catalog, capability, preferredId = null) {
+  const list = Array.isArray(catalog) ? catalog : [];
+  const matches = (p) => Boolean(p?.connected && p?.installed && p?.capabilities?.[capability]);
+
+  if (preferredId) {
+    const exact = list.find((p) => p.id === preferredId && matches(p));
+    if (exact) return exact;
+  }
+  return list.find(matches) || null;
 }
 
 export async function runCliProvider(providerId, params) {
@@ -104,5 +246,5 @@ export async function runCliProvider(providerId, params) {
   if (providerId === 'codex-cli') {
     return generateWithCodexCli(params);
   }
-  throw new Error(`Unsupported CLI provider: ${providerId}`);
+  throw new Error(`该 CLI 暂不支持图像生成: ${providerId}`);
 }

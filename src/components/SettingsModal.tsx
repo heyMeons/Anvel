@@ -1,5 +1,17 @@
 import { useEffect, useState } from 'react';
-import { RefreshCw, X } from 'lucide-react';
+import {
+  Check,
+  FolderOpen,
+  Link2,
+  Loader2,
+  Power,
+  RefreshCw,
+  RotateCw,
+  Terminal,
+  Unlink2,
+  X,
+} from 'lucide-react';
+import { desktopClient } from '../lib/desktop-client';
 import { useCanvasStore } from '../store/canvas-store';
 import type { ProviderId } from '../types';
 
@@ -9,75 +21,100 @@ export function SettingsModal() {
   const providers = useCanvasStore((s) => s.providers);
   const refreshingProviders = useCanvasStore((s) => s.refreshingProviders);
   const refreshProviders = useCanvasStore((s) => s.refreshProviders);
-  const capabilities = useCanvasStore((s) => s.capabilities);
+  const connectProvider = useCanvasStore((s) => s.connectProvider);
+  const disconnectProvider = useCanvasStore((s) => s.disconnectProvider);
+  const connectAllProviders = useCanvasStore((s) => s.connectAllProviders);
+  const testProvider = useCanvasStore((s) => s.testProvider);
+  const testingProviderId = useCanvasStore((s) => s.testingProviderId);
+  const lastTestResult = useCanvasStore((s) => s.lastTestResult);
+
+  const workspaceDir = useCanvasStore((s) => s.workspaceDir);
   const runtimeInfo = useCanvasStore((s) => s.runtimeInfo);
+  const changeWorkspaceDir = useCanvasStore((s) => s.changeWorkspaceDir);
+  const openInFileManager = useCanvasStore((s) => s.openInFileManager);
+  const stopService = useCanvasStore((s) => s.stopService);
+  const restartService = useCanvasStore((s) => s.restartService);
+  const devRuntime = useCanvasStore((s) => s.devRuntime);
+  const setDevSourceDir = useCanvasStore((s) => s.setDevSourceDir);
+  const reloadWindow = useCanvasStore((s) => s.reloadWindow);
+  const chatProvider = useCanvasStore((s) => s.chatProvider);
   const chatModel = useCanvasStore((s) => s.chatModel);
   const setChatModel = useCanvasStore((s) => s.setChatModel);
   const pushToast = useCanvasStore((s) => s.pushToast);
 
   const [selectedId, setSelectedId] = useState<ProviderId>('antigravity-cli');
+  const [pathDraft, setPathDraft] = useState('');
+  const [workspaceDraft, setWorkspaceDraft] = useState('');
 
   useEffect(() => {
     if (!settingsOpen) return;
+    setWorkspaceDraft(workspaceDir);
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setSettingsOpen(false);
-      }
+      if (e.key === 'Escape') setSettingsOpen(false);
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [settingsOpen, setSettingsOpen]);
+  }, [settingsOpen, setSettingsOpen, workspaceDir]);
+
+  const activeProvider = providers.find((p) => p.id === selectedId) || providers[0] || null;
+
+  useEffect(() => {
+    setPathDraft(activeProvider?.customPath || activeProvider?.binaryPath || '');
+  }, [activeProvider?.id, activeProvider?.customPath, activeProvider?.binaryPath]);
 
   if (!settingsOpen) return null;
 
-  const activeProvider =
-    providers.find((p) => p.id === selectedId) || providers[0] || null;
+  const hasUnconnectedInstalled = providers.some((p) => p.installed && !p.connected);
+  const isTestingActive = Boolean(activeProvider && testingProviderId === activeProvider.id);
+  const activeTest = activeProvider ? lastTestResult[activeProvider.id] : undefined;
 
-  const agyCli = providers.find((p) => p.id === 'antigravity-cli');
-  const codexCli = providers.find((p) => p.id === 'codex-cli');
-  const hostChat = providers.find((p) => p.id === 'antigravity-chat');
+  const handlePickBinary = async () => {
+    if (!activeProvider) return;
+    const picked = await desktopClient.pickFile({
+      title: `选择 ${activeProvider.name} 可执行文件`,
+    });
+    if (!picked) return;
+    setPathDraft(picked);
+    await testProvider(activeProvider.id, picked);
+  };
 
-  const runtimeCards: Array<{
-    id: ProviderId;
-    title: string;
-    subtitle: string;
-    connected: boolean;
-    badge: string;
-  }> = [
-    {
-      id: 'antigravity-cli',
-      title: 'Antigravity CLI',
-      subtitle: agyCli?.version ? `v${agyCli.version}` : agyCli?.available ? '已安装' : '未检测到',
-      connected: Boolean(agyCli?.available),
-      badge: agyCli?.available ? `${agyCli.models.length} 个模型` : '未就绪',
-    },
-    {
-      id: 'codex-cli',
-      title: 'Codex CLI',
-      subtitle: codexCli?.version ? `v${codexCli.version}` : codexCli?.available ? '已安装' : '未检测到',
-      connected: Boolean(codexCli?.available),
-      badge: codexCli?.available ? `${codexCli.models.length} 个模型` : '未就绪',
-    },
-    {
-      id: 'antigravity-chat',
-      title: '宿主对话桥接',
-      subtitle: capabilities.canSendMessage ? 'aux_pane 已挂载' : '当前视图独立运行',
-      connected: Boolean(capabilities.canSendMessage),
-      badge: hostChat?.models?.[0]?.label || '内置生图',
-    },
-  ];
+  const handlePickDevDir = async () => {
+    const picked = await desktopClient.pickDirectory({
+      title: '选择 Meon Canvas 本机源码目录',
+      defaultPath: devRuntime?.devSourceDir || undefined,
+    });
+    if (!picked) return;
+    await setDevSourceDir(picked);
+  };
+
+  const frontendModeLabel =
+    devRuntime?.frontendMode === 'vite'
+      ? 'Vite 热更新'
+      : devRuntime?.frontendMode === 'local-dist'
+        ? '本机 dist 自动刷新'
+        : '应用内置';
 
   return (
     <div className="nc-lightbox-backdrop" onClick={() => setSettingsOpen(false)}>
       <div
         className="nc-settings-modal nc-glass"
         role="dialog"
-        aria-label="NodeCanvas 设置"
+        aria-label="Meon Canvas 设置"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="nc-chat-header" style={{ padding: '14px 16px' }}>
-          <strong style={{ fontSize: 14 }}>设置与本机挂载</strong>
+          <strong style={{ fontSize: 14 }}>设置与本机 CLI 接入</strong>
           <div className="nc-row" style={{ gap: 6 }}>
+            {hasUnconnectedInstalled && (
+              <button
+                type="button"
+                className="nc-btn nc-btn-cta"
+                style={{ height: 26, fontSize: 11.5 }}
+                onClick={() => void connectAllProviders()}
+              >
+                <Link2 size={12} /> 一键接入全部
+              </button>
+            )}
             <button
               type="button"
               className="nc-btn"
@@ -86,12 +123,13 @@ export function SettingsModal() {
               disabled={refreshingProviders}
             >
               <RefreshCw size={12} className={refreshingProviders ? 'nc-spin' : undefined} />
-              重新检测
+              重新扫描
             </button>
             <button
               type="button"
               className="nc-tool-btn"
               onClick={() => setSettingsOpen(false)}
+              aria-label="关闭"
             >
               <X size={15} />
             </button>
@@ -99,150 +137,302 @@ export function SettingsModal() {
         </div>
 
         <div className="nc-settings-body">
-          {/* Section 1: Connected Local CLI Runtimes & Discovered Models */}
+          {/* Section 1: Auto-discovered Local Agent CLIs */}
           <div className="nc-settings-section">
-            <div className="nc-settings-label">本机运行时 (CLI / 宿主通道)</div>
+            <div className="nc-settings-label">本机 Agent CLI（纯本地调用，无需云端服务器）</div>
 
-            <div className="nc-runtime-grid">
-              {runtimeCards.map((card) => (
-                <button
-                  key={card.id}
-                  type="button"
-                  className={`nc-runtime-card ${selectedId === card.id ? 'is-selected' : ''}`}
-                  onClick={() => setSelectedId(card.id)}
-                >
-                  <div className="nc-row-between">
-                    <strong style={{ fontSize: 12.5 }}>{card.title}</strong>
-                    <span className="nc-muted">{card.subtitle}</span>
+            <div className="mc-cli-grid">
+              {providers.map((p) => {
+                const isSelected = p.id === activeProvider?.id;
+                const isBusy = testingProviderId === p.id;
+                return (
+                  <div
+                    key={p.id}
+                    role="button"
+                    tabIndex={0}
+                    className={`mc-cli-card ${isSelected ? 'is-selected' : ''}`}
+                    onClick={() => setSelectedId(p.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedId(p.id);
+                      }
+                    }}
+                  >
+                    <div className="nc-row-between">
+                      <span className="nc-row" style={{ gap: 6 }}>
+                        <Terminal size={13} style={{ color: 'var(--nc-text-muted)' }} />
+                        <strong style={{ fontSize: 12.5 }}>{p.name}</strong>
+                      </span>
+                      <span className="nc-muted" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        {p.version ? `v${p.version}` : p.installed ? '已安装' : '未检测到'}
+                      </span>
+                    </div>
+
+                    <div className="mc-cli-caps">
+                      {p.capabilities.imageGen && <span className="mc-cap-tag">生图</span>}
+                      {p.capabilities.analysis && <span className="mc-cap-tag">分析</span>}
+                      {p.capabilities.chat && <span className="mc-cap-tag">对话</span>}
+                    </div>
+
+                    <div className="nc-row-between" style={{ marginTop: 2 }}>
+                      <span className="nc-row" style={{ gap: 6, fontSize: 11.5, color: 'var(--nc-text-muted)' }}>
+                        <span
+                          className="nc-dot"
+                          style={{
+                            background: p.connected
+                              ? 'var(--nc-ok)'
+                              : p.installed
+                                ? 'var(--nc-text-faint)'
+                                : 'var(--nc-danger)',
+                          }}
+                        />
+                        {p.connected ? '已接入' : p.installed ? '未接入' : '未安装'}
+                      </span>
+
+                      {p.connected ? (
+                        <button
+                          type="button"
+                          className="nc-btn"
+                          style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void disconnectProvider(p.id);
+                          }}
+                        >
+                          <Unlink2 size={11} /> 断开
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className={`nc-btn ${p.installed ? 'nc-btn-cta' : ''}`}
+                          style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                          disabled={isBusy || (!p.installed && !p.customPath)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedId(p.id);
+                            void connectProvider(p.id);
+                          }}
+                        >
+                          {isBusy ? (
+                            <Loader2 size={11} className="nc-spin" />
+                          ) : (
+                            <Link2 size={11} />
+                          )}
+                          {p.installed || p.customPath ? '一键接入' : '未安装'}
+                        </button>
+                      )}
+                    </div>
                   </div>
-                  <div className="nc-row" style={{ gap: 6 }}>
-                    <span
-                      className="nc-dot"
-                      style={{ background: card.connected ? 'var(--nc-ok)' : 'var(--nc-danger)' }}
-                    />
-                    <span style={{ fontSize: 11.5, color: 'var(--nc-text-muted)' }}>
-                      {card.connected ? '已接入' : '未连接'} · {card.badge}
-                    </span>
-                  </div>
-                </button>
-              ))}
+                );
+              })}
             </div>
 
             {activeProvider && (
               <div className="nc-runtime-banner">
                 <div className="nc-row-between">
                   <span style={{ fontWeight: 600 }}>{activeProvider.name}</span>
-                  {activeProvider.sourceHint && (
-                    <span className="nc-muted">来源: {activeProvider.sourceHint}</span>
-                  )}
+                  <span className="nc-muted">命令：{activeProvider.command}</span>
                 </div>
                 <div className="nc-muted">{activeProvider.description}</div>
-                {activeProvider.binaryPath && (
-                  <div className="nc-mono-path" title={activeProvider.binaryPath}>
-                    路径: {activeProvider.binaryPath}
+
+                <div className="mc-path-editor">
+                  <input
+                    className="nc-input"
+                    style={{ height: 28, fontSize: 11.5, fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}
+                    value={pathDraft}
+                    onChange={(e) => setPathDraft(e.target.value)}
+                    placeholder="自动探测路径，或输入自定义可执行文件路径"
+                  />
+                  {desktopClient.isElectron && (
+                    <button
+                      type="button"
+                      className="nc-btn"
+                      style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                      onClick={() => void handlePickBinary()}
+                    >
+                      选择文件
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="nc-btn"
+                    style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                    disabled={isTestingActive}
+                    onClick={() =>
+                      void testProvider(
+                        activeProvider.id,
+                        pathDraft.trim() || null
+                      )
+                    }
+                  >
+                    {isTestingActive ? <Loader2 size={11} className="nc-spin" /> : <Check size={11} />}
+                    测试连接
+                  </button>
+                </div>
+
+                {activeTest && (
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: activeTest.ok ? 'var(--nc-ok)' : 'var(--nc-danger)',
+                    }}
+                  >
+                    {activeTest.message}
+                  </div>
+                )}
+
+                {activeProvider.models.length > 0 && (
+                  <div style={{ marginTop: 4 }}>
+                    <div className="nc-muted" style={{ marginBottom: 6 }}>
+                      可用模型（{activeProvider.models.length} 个 · 点击设为对话默认模型）
+                    </div>
+                    <div className="nc-model-chip-grid" style={{ maxHeight: 92, overflowY: 'auto' }}>
+                      {activeProvider.models.map((m) => {
+                        const isActiveChat =
+                          chatProvider === activeProvider.id && chatModel === m.id;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            className={`nc-model-chip ${isActiveChat ? 'is-active' : ''}`}
+                            onClick={() => {
+                              setChatModel(m.id, activeProvider.id);
+                              pushToast('success', `默认对话模型已切换为 ${m.label}`);
+                            }}
+                          >
+                            {m.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
               </div>
             )}
-
-            {activeProvider && activeProvider.models.length > 0 && (
-              <div>
-                <div className="nc-muted" style={{ marginBottom: 6 }}>
-                  可用模型（{activeProvider.models.length} 个
-                  {activeProvider.id === 'antigravity-cli' ? ' · 点击可设为 Agent 默认对话模型' : ''}）
-                </div>
-                <div className="nc-model-chip-grid">
-                  {activeProvider.models.map((m) => {
-                    const isActiveChat =
-                      activeProvider.id === 'antigravity-cli' && chatModel === m.id;
-                    return (
-                      <button
-                        key={m.id}
-                        type="button"
-                        className={`nc-model-chip ${isActiveChat ? 'is-active' : ''}`}
-                        onClick={() => {
-                          if (activeProvider.id === 'antigravity-cli') {
-                            setChatModel(m.id);
-                            pushToast('success', `Agent 默认模型已切换为 ${m.label}`);
-                          }
-                        }}
-                      >
-                        {m.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
           </div>
 
-          {/* Section 2: Mounted Services & Host Channels */}
+          {/* Section 2: Local Folder Storage & Service Control */}
           <div className="nc-settings-section">
-            <div className="nc-settings-label">已挂载服务与画布环境</div>
+            <div className="nc-settings-label">本地项目目录与服务</div>
             <div className="nc-mount-list">
-              <div className="nc-mount-row">
-                <span>MCP 服务实例</span>
-                <div className="nc-row" style={{ gap: 8 }}>
-                  <span className="nc-mono-path">
-                    {runtimeInfo?.mcpServerName || 'node-canvas_studio'}
-                  </span>
-                  <span className="nc-pill">
-                    <span className="nc-dot" style={{ background: 'var(--nc-ok)' }} />
-                    已连接
-                  </span>
+              <div className="nc-mount-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                <div className="nc-row-between">
+                  <span>工作空间目录</span>
+                  <span className="nc-muted">删掉本地文件夹或 config.json 重启即如新</span>
+                </div>
+                <div className="mc-path-editor">
+                  <input
+                    className="nc-input"
+                    style={{ height: 28, fontSize: 11.5, fontFamily: 'ui-monospace, SFMono-Regular, monospace' }}
+                    value={workspaceDraft}
+                    onChange={(e) => setWorkspaceDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && workspaceDraft.trim()) {
+                        void changeWorkspaceDir(workspaceDraft.trim());
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="nc-btn"
+                    style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                    onClick={() => void openInFileManager(workspaceDir)}
+                  >
+                    <FolderOpen size={12} /> 打开
+                  </button>
+                  <button
+                    type="button"
+                    className="nc-btn"
+                    style={{ height: 28, fontSize: 11.5, flexShrink: 0 }}
+                    onClick={() =>
+                      desktopClient.isElectron
+                        ? void changeWorkspaceDir()
+                        : void changeWorkspaceDir(workspaceDraft.trim())
+                    }
+                  >
+                    更换目录
+                  </button>
                 </div>
               </div>
 
               <div className="nc-mount-row">
-                <span>本地资产与 SSE 通道</span>
+                <span>本地服务通道</span>
                 <div className="nc-row" style={{ gap: 8 }}>
-                  <span className="nc-mono-path">{runtimeInfo?.httpOrigin || '未初始化'}</span>
-                  <span className="nc-pill">
-                    <span
-                      className="nc-dot"
-                      style={{ background: runtimeInfo?.httpOrigin ? 'var(--nc-ok)' : 'var(--nc-danger)' }}
-                    />
-                    {runtimeInfo?.httpOrigin ? '运行中' : '未就绪'}
-                  </span>
+                  <span className="nc-mono-path">{runtimeInfo?.httpOrigin || '未启动'}</span>
+                  <button
+                    type="button"
+                    className="nc-btn"
+                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    onClick={() => void restartService()}
+                  >
+                    <RotateCw size={11} /> 热重启
+                  </button>
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-danger"
+                    style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                    onClick={() => void stopService()}
+                  >
+                    <Power size={11} /> 停止服务
+                  </button>
                 </div>
               </div>
 
-              <div className="nc-mount-row">
-                <span>宿主对话协同 (aux_pane)</span>
-                <span className="nc-pill">
-                  <span
-                    className="nc-dot"
-                    style={{
-                      background: capabilities.canSendMessage
-                        ? 'var(--nc-ok)'
-                        : 'var(--nc-text-faint)',
-                    }}
-                  />
-                  {capabilities.canSendMessage ? '已挂载' : '当前为全屏或独立预览'}
-                </span>
-              </div>
-
-              <div className="nc-mount-row">
-                <span>上下文胶囊挂载</span>
-                <span className="nc-pill">
-                  <span
-                    className="nc-dot"
-                    style={{
-                      background: capabilities.canUpdateContext
-                        ? 'var(--nc-ok)'
-                        : 'var(--nc-text-faint)',
-                    }}
-                  />
-                  {capabilities.canUpdateContext ? '已挂载' : '当前视图不支持'}
-                </span>
-              </div>
-
-              <div className="nc-mount-row">
-                <span>本地数据目录</span>
-                <span className="nc-mono-path" title={runtimeInfo?.dataDir}>
-                  {runtimeInfo?.dataDir || '默认插件数据目录'}
-                </span>
-              </div>
+              {desktopClient.isElectron && (
+                <div className="nc-mount-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 8 }}>
+                  <div className="nc-row-between">
+                    <span>本机热更新（免重装调试）</span>
+                    <span className="nc-pill">
+                      <span
+                        className="nc-dot"
+                        style={{
+                          background:
+                            devRuntime?.frontendMode === 'bundled'
+                              ? 'var(--nc-text-faint)'
+                              : 'var(--nc-ok)',
+                        }}
+                      />
+                      {frontendModeLabel}
+                    </span>
+                  </div>
+                  <div className="nc-row-between" style={{ gap: 8 }}>
+                    <span className="nc-mono-path" title={devRuntime?.devSourceDir || ''}>
+                      {devRuntime?.devSourceDir || '未绑定（当前使用应用内置代码）'}
+                    </span>
+                    <div className="nc-row" style={{ gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="nc-btn"
+                        style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                        onClick={() => void handlePickDevDir()}
+                      >
+                        绑定源码目录
+                      </button>
+                      {devRuntime?.devSourceDir && (
+                        <>
+                          <button
+                            type="button"
+                            className="nc-btn"
+                            style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                            onClick={() => void reloadWindow()}
+                          >
+                            重载界面
+                          </button>
+                          <button
+                            type="button"
+                            className="nc-btn"
+                            style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                            onClick={() => void setDevSourceDir(null)}
+                          >
+                            解绑
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
