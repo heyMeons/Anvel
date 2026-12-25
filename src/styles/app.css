@@ -4124,70 +4124,75 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
   cursor: pointer;
 }
 
-/* View 1: Service Launcher */
+/* View 1: Service Launcher — MetalForge Oil Drop reveal + single CTA */
 .mc-launcher {
   position: relative;
   width: 100%;
   height: 100%;
-  display: flex;
+  overflow: hidden;
+  background-color: var(--nc-canvas-bg);
+}
+
+.mc-launcher-oil-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+}
+
+.mc-launcher-fallback-lockup {
+  position: absolute;
+  top: 44%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
   align-items: center;
-  justify-content: center;
-  background-color: var(--nc-canvas-bg);
-  background-image: radial-gradient(var(--nc-desk-dot) 1.1px, transparent 1.4px);
-  background-size: 22px 22px;
+  gap: 14px;
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--nc-text);
+  white-space: nowrap;
+  user-select: none;
 }
 
-html[data-theme='light'] .mc-launcher {
-  background-color: var(--nc-canvas-bg);
-  background-image: radial-gradient(var(--nc-desk-dot) 1.1px, transparent 1.4px);
-  background-size: 22px 22px;
-}
-
-.mc-launcher-center {
+.mc-launcher-actions {
+  position: absolute;
+  top: calc(44% + clamp(72px, 11vh, 108px));
+  left: 50%;
+  transform: translate(-50%, 8px);
+  z-index: 4;
   display: flex;
   flex-direction: column;
   align-items: center;
-  text-align: center;
   gap: 12px;
-  padding: 24px;
-  animation: mc-fade-up 340ms cubic-bezier(0.22, 1, 0.36, 1);
+  opacity: 0;
+  transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 420ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.mc-launcher-mark {
-  width: 68px;
-  height: 68px;
-  border-radius: 18px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: var(--nc-text);
-  margin-bottom: 4px;
-}
-
-.mc-launcher-title {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  color: var(--nc-text);
-}
-
-.mc-launcher-desc {
-  margin: 0 0 12px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--nc-text-muted);
+.mc-launcher-actions.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
 }
 
 .mc-launcher-cta {
   min-width: 168px;
   height: 42px;
-  border-radius: 11px;
+  border-radius: 999px;
   font-size: 13.5px;
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mc-launcher-cta:active {
+  transform: scale(0.97);
 }
 
 .mc-launcher-error {
-  margin-top: 8px;
+  margin-top: 4px;
   max-width: 380px;
   padding: 8px 12px;
   border-radius: 9px;
@@ -4195,6 +4200,17 @@ html[data-theme='light'] .mc-launcher {
   color: var(--nc-danger);
   font-size: 12px;
   line-height: 1.5;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-launcher-actions {
+    transform: translate(-50%, 0);
+    transition: opacity 140ms ease;
+  }
+  .mc-launcher-cta:active {
+    transform: none;
+  }
 }
 
 html[data-theme='light'] .mc-launcher-error,

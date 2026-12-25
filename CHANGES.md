@@ -1,5 +1,16 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 18:25 — Meon Canvas 1.12：启动页升级为 MetalForge Oil Drop 液态光学入场动效（定格完成态 + 单启动按钮）
+- **改动步骤**：
+  1. **新增 WebGL2 液态油膜入场组件**：新建 `src/components/OilIntroCanvas.tsx`，1:1 移植 `metalforge.xyz/oil` 的 WebGL2 GLSL ES 3.00 光学折射、色散、双键影棚反射、漩涡涟漪与微浮雕（`puff=0.55`）Shader 及 10 阶段 Oil Drop 时间轴；使用 Canvas2D 高清绘制纯净 Meon M-node 矢量图标（`destination-out` 镂空节点内环）与 `[MeonMark] Meon Canvas` 锁排作为 mipmapped 纹理输入；播放至完整呈现定格帧（`~3.59s`）后自动停止 `requestAnimationFrame` 零占用常驻定格（不循环），深浅主题切换时实时重绘不重播，含 `prefers-reduced-motion` 直达定格帧、WebGL2 降级锁排与卸载显存释放。
+  2. **极简化启动页**：改造 `src/components/ServiceLauncher.tsx` 与 `src/styles/app.css`，移除原副标题介绍文字与静态居中块，全屏铺设 `OilIntroCanvas` 与启动页背景纯中性色（`#0a0a0a` / `#fafafa`）无缝融底，下方仅保留单一居中「启动服务」胶囊按钮（在透镜展开落定时平滑浮现，保留启动中/失败重试与右上角主题、全屏控制）。
+- **涉及范围**：`src/components/OilIntroCanvas.tsx`（新增）、`src/components/ServiceLauncher.tsx`、`src/styles/app.css`、`CHANGES.md`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `d493ab0`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 与 `npm test` **31/31** 通过。
+  - 隔离临时目录浏览器多关键帧实拍验收（`1280×800`，0 控制台报错）：`0.58s` 圆角油膜折射 Meon 图标、`2.37s` 圆形透镜色散展开 `[MeonMark] Meon Canvas`、`4.50s` 与 `>6.2s` 持续定格完成态不循环、页面 `innerText` 仅含「启动服务」零介绍文案、切换浅色主题即时重绘不重播、点击「启动服务」正常进入「全部项目」。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`（102M）、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`（112M）。
+
 ## 2026-12-25 18:10 — Meon Canvas 1.11：方案 A 榨干双 CLI 生图速度（禁深度思考/禁读图/Codex 提前抢图）与纯中性不透明报错底色统一
 - **改动步骤**：
   1. **AGY 极速直通模式（砍掉子代理 `read_file` 与 13s 改写思考）**：重写 `server/providers/antigravity-cli.mjs` 的 `buildAgyInstruction`，将参考图绝对路径直接组装为 `generate_image` 的 `ImagePaths` 参数，并明确禁止 `image-generator` 先调 `read_file`、禁止扩写/改写用户提示词、禁止深度思考，首步唯一动作即直调 `generate_image`；配合既有 Early Capture 在出图瞬间拷贝并中止收尾，真实带参考图端到端耗时由旧版 80–100s 降至 **27.70s**。实测确认 `agy --model gemini-4-hydrogen-low` 与 `--effort none` 互斥、`agy --server` 仅支持交互会话，故未盲目引入冲突参数。

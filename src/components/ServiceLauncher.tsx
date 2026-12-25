@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Loader2, Maximize2, Minimize2, Moon, Play, RotateCw, Sun } from 'lucide-react';
 import { useCanvasStore } from '../store/canvas-store';
-import { MeonMark } from './MeonMark';
+import { OilIntroCanvas } from './OilIntroCanvas';
 
 function cleanServiceError(raw: string): string {
   return raw
@@ -19,9 +20,25 @@ export function ServiceLauncher() {
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
 
   const isStarting = serviceState === 'starting';
+  const [ctaReady, setCtaReady] = useState(false);
+
+  // Reveal the launch button smoothly as the lens settles onto the brand lockup
+  useEffect(() => {
+    const reduced =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      setCtaReady(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setCtaReady(true), 2100);
+    return () => window.clearTimeout(timer);
+  }, []);
 
   return (
     <div className="mc-launcher">
+      <OilIntroCanvas theme={theme} onSettled={() => setCtaReady(true)} />
+
       <div className="mc-shell-top-right nc-glass">
         <button
           type="button"
@@ -43,13 +60,7 @@ export function ServiceLauncher() {
         </button>
       </div>
 
-      <main className="mc-launcher-center">
-        <div className="mc-launcher-mark">
-          <MeonMark size={44} />
-        </div>
-        <h1 className="mc-launcher-title">Meon Canvas</h1>
-        <p className="mc-launcher-desc">本地无限画布与多项目管理工作台</p>
-
+      <main className={`mc-launcher-actions ${ctaReady || isStarting || serviceState === 'error' ? 'is-visible' : ''}`}>
         <button
           type="button"
           className="mc-primary-btn mc-launcher-cta"
