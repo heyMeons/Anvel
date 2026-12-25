@@ -13,7 +13,6 @@ import {
   ScanSearch,
   SlidersHorizontal,
   Sparkles,
-  Terminal,
   Unlink2,
   X,
 } from 'lucide-react';
@@ -29,6 +28,8 @@ import {
   useCanvasStore,
 } from '../store/canvas-store';
 import type { ModelRole, ProviderId } from '../types';
+import { BrandSelect } from './BrandSelect';
+import { ModelBrandIcon } from './ModelBrandIcon';
 
 const ROLE_META: Array<{
   role: ModelRole;
@@ -340,33 +341,48 @@ export function SettingsModal() {
                         ) : (
                           <>
                             <div className="mc-role-controls">
-                              <select
-                                className="mc-model-select"
-                                aria-label={`${item.title} CLI 引擎`}
+                              <BrandSelect
+                                ariaLabel={`${item.title} CLI 引擎`}
                                 value={selectedProvider?.id || ''}
-                                onChange={(e) => {
-                                  const nextPid = e.target.value as ProviderId;
+                                triggerProvider={selectedProvider?.id}
+                                triggerPreferProvider
+                                options={candidates.map((p) => ({
+                                  value: p.id,
+                                  label: `${p.name}（${groupProviderModels(p.models).length}）`,
+                                  provider: p.id,
+                                  preferProvider: true,
+                                }))}
+                                onChange={(nextVal) => {
+                                  const nextPid = nextVal as ProviderId;
                                   const nextP = candidates.find((p) => p.id === nextPid);
                                   const nextModel = nextP
                                     ? pickRecommendedModelClient(nextP, item.role) || null
                                     : null;
                                   void setRoleModel(item.role, nextPid, nextModel);
                                 }}
-                              >
-                                {candidates.map((p) => (
-                                  <option key={p.id} value={p.id}>
-                                    {p.name}（{groupProviderModels(p.models).length}）
-                                  </option>
-                                ))}
-                              </select>
+                              />
 
-                              <select
-                                className="mc-model-select"
-                                aria-label={`${item.title} 模型`}
+                              <BrandSelect
+                                ariaLabel={`${item.title} 模型`}
                                 value={isExplicit && activeGroup ? activeGroup.key : ''}
-                                onChange={(e) => {
+                                triggerModel={activeTier?.id || activeGroup?.label || recModelId}
+                                triggerProvider={selectedProvider?.id}
+                                options={[
+                                  {
+                                    value: '',
+                                    label: recLabel ? `自动推荐（${recLabel}）` : '自动推荐',
+                                    model: recModelId,
+                                    provider: selectedProvider?.id,
+                                  },
+                                  ...groups.map((g) => ({
+                                    value: g.key,
+                                    label: g.label,
+                                    model: g.tiers[0]?.id || g.label,
+                                    provider: selectedProvider?.id,
+                                  })),
+                                ]}
+                                onChange={(key) => {
                                   if (!selectedProvider) return;
-                                  const key = e.target.value;
                                   if (!key) {
                                     void setRoleModel(item.role, selectedProvider.id, null);
                                     return;
@@ -380,16 +396,7 @@ export function SettingsModal() {
                                   );
                                   void setRoleModel(item.role, selectedProvider.id, chosenTier.id);
                                 }}
-                              >
-                                <option value="">
-                                  {recLabel ? `自动推荐（${recLabel}）` : '自动推荐'}
-                                </option>
-                                {groups.map((g) => (
-                                  <option key={g.key} value={g.key}>
-                                    {g.label}
-                                  </option>
-                                ))}
-                              </select>
+                              />
                             </div>
 
                             {selectedProvider && activeGroup?.hasEfforts && (
@@ -499,7 +506,12 @@ export function SettingsModal() {
                                   : 'var(--nc-danger)',
                             }}
                           />
-                          <Terminal size={13} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
+                          <ModelBrandIcon
+                            provider={p.id}
+                            preferProvider
+                            size={14}
+                            style={{ color: 'var(--nc-text-muted)' }}
+                          />
                           <strong className="mc-cli-row-name">{p.name}</strong>
                           {p.version && (
                             <span className="nc-muted" style={{ fontSize: 11, fontVariantNumeric: 'tabular-nums' }}>
@@ -648,10 +660,9 @@ export function SettingsModal() {
                                         <div key={item.role} style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
                                           <div className="mc-inline-role-row">
                                             <span className="mc-inline-role-label">{item.title}</span>
-                                            <select
-                                              className="mc-model-select"
-                                              style={{ height: 28, fontSize: 11.5 }}
-                                              aria-label={`${p.name} ${item.title}`}
+                                            <BrandSelect
+                                              compact
+                                              ariaLabel={`${p.name} ${item.title}`}
                                               value={
                                                 !isBoundHere
                                                   ? '__unset__'
@@ -659,8 +670,34 @@ export function SettingsModal() {
                                                     ? activeSel.group.key
                                                     : '__auto__'
                                               }
-                                              onChange={(e) => {
-                                                const val = e.target.value;
+                                              triggerModel={isBoundHere ? activeSel?.tier.id || recId : undefined}
+                                              triggerProvider={p.id}
+                                              triggerPreferProvider={!isBoundHere}
+                                              options={[
+                                                ...(!isBoundHere
+                                                  ? [
+                                                      {
+                                                        value: '__unset__',
+                                                        label: '未指定此 CLI',
+                                                        provider: p.id,
+                                                        preferProvider: true,
+                                                      },
+                                                    ]
+                                                  : []),
+                                                {
+                                                  value: '__auto__',
+                                                  label: recLabel ? `自动推荐（${recLabel}）` : '自动推荐',
+                                                  model: recId,
+                                                  provider: p.id,
+                                                },
+                                                ...cliGroups.map((g) => ({
+                                                  value: g.key,
+                                                  label: g.label,
+                                                  model: g.tiers[0]?.id || g.label,
+                                                  provider: p.id,
+                                                })),
+                                              ]}
+                                              onChange={(val) => {
                                                 if (val === '__unset__') return;
                                                 if (val === '__auto__') {
                                                   void setRoleModel(item.role, p.id, null);
@@ -675,19 +712,7 @@ export function SettingsModal() {
                                                 );
                                                 void setRoleModel(item.role, p.id, tier.id);
                                               }}
-                                            >
-                                              {!isBoundHere && (
-                                                <option value="__unset__">未指定此 CLI</option>
-                                              )}
-                                              <option value="__auto__">
-                                                {recLabel ? `自动推荐（${recLabel}）` : '自动推荐'}
-                                              </option>
-                                              {cliGroups.map((g) => (
-                                                <option key={g.key} value={g.key}>
-                                                  {g.label}
-                                                </option>
-                                              ))}
-                                            </select>
+                                            />
                                           </div>
                                           {isBoundHere && activeSel?.group.hasEfforts && (
                                             <div className="mc-inline-role-row">
@@ -756,9 +781,10 @@ export function SettingsModal() {
                                               : g.description || g.label
                                           }
                                         >
-                                          {g.label}
+                                          <ModelBrandIcon model={g.label} provider={p.id} size={11} />
+                                          <span>{g.label}</span>
                                           {g.hasEfforts && (
-                                            <span style={{ opacity: 0.65, marginLeft: 4 }}>
+                                            <span style={{ opacity: 0.65 }}>
                                               ({g.tiers.map((t) => t.effortLabel[0]).join('/')})
                                             </span>
                                           )}

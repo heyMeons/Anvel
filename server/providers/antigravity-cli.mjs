@@ -226,7 +226,8 @@ function buildAgyInstruction({ prompt, negativePrompt, aspectRatio, referenceIma
   lines.push(
     '',
     `After image-generator returns the generated image path, copy that file to: ${outputPath} (keeping its image content intact).`,
-    `Finally, respond with ONLY a single JSON line: {"path": "${outputPath}"}`
+    'If image-generator fails (such as HTTP 503 capacity unavailable, quota exhausted, or safety block), do NOT schedule timers or wait in the background — immediately reply with the exact error text in one concise line and stop.',
+    `Finally, when the image is ready, respond with ONLY a single JSON line: {"path": "${outputPath}"}`
   );
   return lines.join('\n');
 }
@@ -320,7 +321,13 @@ export async function generateWithAntigravityCli({
   }
 
   if (!foundPath) {
-    const errPreview = (stderr || stdout || '').trim().slice(-400);
+    const modelText = textFragments.join('\n').trim();
+    const cleanedStderr = (stderr || '')
+      .split(/\r?\n/)
+      .filter((line) => !/root agent idle;\s*waiting for \d+ background task/i.test(line))
+      .join('\n')
+      .trim();
+    const errPreview = (modelText || cleanedStderr || stderr || stdout || '').trim().slice(-400);
     throw new Error(
       `Antigravity CLI 未产出有效图片 (exit=${code})${errPreview ? `: ${errPreview}` : ''}`
     );

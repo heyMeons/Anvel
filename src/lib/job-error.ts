@@ -45,6 +45,13 @@ export function describeJobError(input?: string | null, failedAt?: string | null
       raw,
     };
   }
+  if (test(/\b503\b|No capacity available|UNAVAILABLE|overloaded|容量不足/i)) {
+    return {
+      title: '生图服务端临时拥挤（503）',
+      hint: '上游生图服务当前算力紧张，请稍后重试或切换其他已接入 CLI',
+      raw,
+    };
+  }
   if (test(/No prompt provided via stdin/i)) {
     return { title: 'CLI 未收到提示词', hint: '请直接重试或切换其他已接入 CLI', raw };
   }

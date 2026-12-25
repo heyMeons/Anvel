@@ -7,7 +7,6 @@ import {
   ChevronDown,
   ChevronRight,
   CircleAlert,
-  Cpu,
   Image as ImageIcon,
   ImagePlus,
   Images,
@@ -43,6 +42,7 @@ import {
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { AspectRatio, GenerateNodeData, ImageCount, ProviderId } from '../../types';
+import { ModelBrandIcon } from '../ModelBrandIcon';
 import { ImageAnalysisPanel, isAnalysisPanelVisible } from './ImageAnalysisPanel';
 
 const PRESET_CATEGORIES = [
@@ -854,7 +854,11 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     )
                   }
                 >
-                  <Cpu size={13} style={{ flexShrink: 0 }} />
+                  <ModelBrandIcon
+                    model={data.model || activeModelLabel}
+                    provider={currentProviderId}
+                    size={13}
+                  />
                   <span className="nc-dock-model-label">{activeModelLabel}</span>
                 </button>
 
@@ -994,6 +998,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                                     : 'var(--nc-danger)',
                               }}
                             />
+                            <ModelBrandIcon provider={p.id} preferProvider size={13} />
                             <span>{p.name}</span>
                             <span className="nc-muted">
                               {p.connected
@@ -1058,13 +1063,27 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                             }}
                           >
                             <span
+                              className="nc-row"
                               style={{
+                                gap: 7,
+                                minWidth: 0,
                                 overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
                               }}
                             >
-                              {g.label}
+                              <ModelBrandIcon
+                                model={g.label}
+                                provider={modelPopoverProvider.id}
+                                size={13}
+                              />
+                              <span
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {g.label}
+                              </span>
                             </span>
                             <span className="nc-row" style={{ gap: 6, flexShrink: 0 }}>
                               {isCurrentGroup && g.hasEfforts && selectedInProvider?.tier.effortLabel && (

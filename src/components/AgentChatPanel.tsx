@@ -23,6 +23,7 @@ import {
 } from '../lib/model-groups';
 import { useCanvasStore } from '../store/canvas-store';
 import type { CanvasNode, ProviderId } from '../types';
+import { ModelBrandIcon } from './ModelBrandIcon';
 
 export function AgentChatPanel() {
   const chatOpen = useCanvasStore((s) => s.chatOpen);
@@ -468,16 +469,30 @@ export function AgentChatPanel() {
                             }}
                           >
                             <span
+                              className="nc-row"
                               style={{
+                                gap: 6,
+                                minWidth: 0,
                                 overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
                               }}
                             >
-                              <span className="nc-muted" style={{ marginRight: 5 }}>
-                                {entry.providerShort}
+                              <ModelBrandIcon
+                                model={entry.group.label}
+                                provider={entry.providerId}
+                                size={13}
+                              />
+                              <span
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                <span className="nc-muted" style={{ marginRight: 5 }}>
+                                  {entry.providerShort}
+                                </span>
+                                {entry.group.label}
                               </span>
-                              {entry.group.label}
                             </span>
                             <span className="nc-row" style={{ gap: 5, flexShrink: 0 }}>
                               {isCurrent && entry.group.hasEfforts && activeGroupChoice?.tier.effortLabel && (
@@ -577,6 +592,11 @@ export function AgentChatPanel() {
                       setModelMenuOpen((v) => !v);
                     }}
                   >
+                    <ModelBrandIcon
+                      model={activeGroupChoice?.tier.id}
+                      provider={activeGroupChoice?.providerId}
+                      size={12}
+                    />
                     <span className="nc-chat-model-btn-label">
                       {activeGroupChoice
                         ? `${activeGroupChoice.providerShort} · ${activeGroupChoice.tier.label}`

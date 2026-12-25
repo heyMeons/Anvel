@@ -1,5 +1,17 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-25 14:19 — Meon Canvas 1.6：模型品牌矢量图标、全局输入/选择框垂直居中规范与 503 生图报错直显修复
+- **改动步骤**：
+  1. **全站模型与平台矢量图标**：新增 `src/components/ModelBrandIcon.tsx`（Gemini 四芒星、Antigravity 悬浮 A 尖剪影、Claude 放射星芒、OpenAI/Codex 六边结），全量接入 `SettingsModal`（引擎与模型选择器、CLI 手风琴行及可选模型标签）、`GenerateNode`（节点底栏模型胶囊与 CLI/模型弹窗）和 `AgentChatPanel`（底栏模型触发器与下拉列表）。
+  2. **全局输入框与选择框垂直居中规范**：新建自定义 `<BrandSelect />`（纯 Flex 布局，彻底绕开 Chromium 135+ 原生 `<select>` 偏顶与 `::picker-icon` 溢出换行怪癖，且下拉展开后每一项均带品牌矢量图标），并统一规范 `.nc-input`、`.nc-select` 与 `.nc-mini-select` 的垂直居中与 `::picker-icon` 隐藏。
+  3. **定位并修复 Antigravity 生图报错遮蔽与空等**：查明实机生图无返回系上游 `gemini-nano-banana-3` 临时 `HTTP 503 (UNAVAILABLE): No capacity available`，且原 `antigravity-cli.mjs` 优先截取了 `stderr` 里的无关状态行 `root agent idle` 导致前端未展示真实原因；现已在指令中禁止遇到 503/限额时后台定时空等、优先透传模型真实报错文本，并在 `src/lib/job-error.ts` 新增清晰的 503 中文提示与切换 CLI 引导。
+- **涉及范围**：`src/components/ModelBrandIcon.tsx`（新增）、`src/components/BrandSelect.tsx`（新增）、`src/components/SettingsModal.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/components/AgentChatPanel.tsx`、`src/lib/job-error.ts`、`src/styles/app.css`、`server/providers/antigravity-cli.mjs`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `eb09ea4`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `746.06 kB` / gzip `211.59 kB`）；`npm test` **27/27** 通过。
+  - 浏览器实拍复核（`1280×800`，0 控制台报错）：设置页全部 `<BrandSelect />` 触发器与展开选项、路径 `<input>` 均视觉精确垂直居中，单右箭头无原生 `▼` 残留，Gemini 四芒星 / Antigravity / Claude / OpenAI 图标在设置页与节点底栏均清晰呈现。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`；已重启运行最新版 `Meon Canvas.app`。
+
 ## 2026-12-25 14:00 — Meon Canvas 1.5：修复设置弹窗横向滚动条与全站「先选模型、再拨推理档位」
 - **改动步骤**：
   1. **根治设置弹窗底部横向滚动条**：定位到 `.mc-role-head` 右侧复位按钮误用向右展开的 `.nc-tip-left` 伪元素 Tooltip 叠加 `.nc-settings-body` 未设 `overflow-x: hidden` 导致横向溢出；改为 `.nc-tip-right` 并为 `.nc-settings-body` 增补 `overflow-x: hidden` 及弹性子项 `min-width: 0`。
