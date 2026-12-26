@@ -1,5 +1,17 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 02:55 — 零依赖纯 JS 内置像素去噪/校色引擎 + 设置弹窗版本号与手动检查更新
+- **改动步骤**：
+  1. **内置零依赖纯 JS 像素修复引擎（彻底移除 Python / `redskill` / Agent CLI 依赖）**：新增 `server/pixel-codec.mjs`（基于 `node:zlib` 的纯 JS PNG 编解码器，支持 1/2/4/8/16-bit 及 Adam7 交错与 Sub 滤镜压缩 + 零依赖打包版 `server/jpeg-codec.mjs`）与 `server/pixel-repair.mjs`（2×2 奇偶网格消除 + 32×32 重叠窗 Radix-2 2D FFT 亮度频谱迷宫纹去噪 + 孤立亮斑清理，以及纯 JS CIE LAB 三亮度分区 Banana 偏粉校色）；重构 `server/skills.mjs`、`server/job-runner.mjs`、`SkillStoreModal.tsx` 与 `SkillNode.tsx`，使「GPT 迷宫纹去噪」「Banana 偏粉校色」「GPT 去噪洗图」在任意空白 Mac/Windows 机器上全部标记 `installed: true`、开箱即用。
+  2. **设置弹窗显著版本号与手动拉取更新（`SettingsModal.tsx`、`Toolbar.tsx`、`ProjectHub.tsx`、`server/desktop-server.mjs`）**：在设置弹窗顶栏新增全 Tab 可见的当前版本胶囊（`v1.15.0` + 有新版/最新/检查中实时状态，点击直达更新区）；将「目录与服务」升级为「目录与更新」并将「当前版本与软件更新」卡片置顶展示（当前版本号、是否最新状态胶囊、手动「检查更新」按钮、有新版时一键「立即更新 / 立即重启」、下载进度条、上次检查时间、`Releases` 直链及可折叠更新源），并修正服务端默认版本号回退与设置齿轮图标的新版提示点。
+  3. **重打并重启本机 Mac 应用**：定位此前本机右键未见 Skill 是由于旧版进程（PID `56027`）常驻内存持有旧 `app.asar`；重打 `v1.15.0` 热更新包与 macOS 签名包后平滑重启本机 `Meon Canvas.app`。
+- **涉及范围**：`server/jpeg-codec.mjs`（新增）、`server/pixel-codec.mjs`（新增）、`server/pixel-repair.mjs`（新增）、`server/skills.mjs`、`server/job-runner.mjs`、`server/desktop-server.mjs`、`src/components/SettingsModal.tsx`、`src/components/SkillStoreModal.tsx`、`src/components/nodes/SkillNode.tsx`、`src/components/Toolbar.tsx`、`src/components/ProjectHub.tsx`、`src/styles/app.css`、`tests/skills.test.mjs`、`package.json`、`package-lock.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `6c36ceb`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：
+  - `npm run build` 通过；`npm test` **44/44** 全部通过（含 PNG/JPEG 编解码、各向同性 GPT 迷宫纹真去噪与 0 色彩偏移、Banana 偏粉 LAB 校色、零 CLI/零 Python 环境下 `JobRunner` 端到端双 Skill 执行），并校验 `server/` 零 `node_modules` 运行时依赖。
+  - 隔离浏览器端到端视觉验收（0 报错）：确认设置顶栏 `v1.15.0` 胶囊跳转、「目录与更新」置顶版本与手动更新卡片、Skill 商店「开箱即用 · 零依赖」标记，以及纯 JS 去噪将迷宫纹凸起由 `1495.19 → 170.02` 的全屏中轴对比实拍效果。
+  - 热更新包（`release/updates/meon-canvas-bundle-1.15.0.tar.gz`）与 macOS 签名包（`codesign --verify --deep --strict`）重建并重启生效。
+
 ## 2026-12-27 02:35 — Meon Canvas 1.15.0：新增单向 Skill 节点、右键 Skill 商店、GPT 迷宫纹去噪就地生成与全屏中轴线前后对比
 - **改动步骤**：
   1. **后端技能商店与双模式执行引擎（`server/skills.mjs` + `GET /api/skills`）**：新增内置技能目录（像素级 `GPT 迷宫纹去噪`、`Banana 偏粉校色` 与零依赖 MIT 指令洗图 `GPT 去噪洗图`）及本机多路径 `SKILL.md` 自动扫描；已通过 `redskill install ebzzhu6666` 安装并预热本地 Python 像素修复工具包（纯 CPU `numpy/Pillow/OpenCV`，零外部 CLI 依赖即可运行）；支持通过 `bash run.sh`（macOS/Linux）与 `powershell -File run.ps1`（Windows）跨平台调用，并自动返回去噪指标摘要。

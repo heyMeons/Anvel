@@ -116,6 +116,7 @@ export function ProjectHub() {
   const folderCoverBoardPath = useCanvasStore((s) => s.folderCoverBoardPath);
   const projectsLoading = useCanvasStore((s) => s.projectsLoading);
   const providers = useCanvasStore((s) => s.providers);
+  const updateState = useCanvasStore((s) => s.updateState);
   const isFullscreen = useCanvasStore((s) => s.isFullscreen);
   const theme = useCanvasStore((s) => s.theme);
 
@@ -648,11 +649,19 @@ export function ProjectHub() {
             <button
               type="button"
               className="nc-tool-btn nc-tip nc-tip-bottom-right"
-              data-tip={`设置 · 模型与 CLI (${settingsShortcut})`}
+              data-tip={
+                updateState?.status === 'available' && updateState.latestVersion
+                  ? `设置 · 发现新版本 v${updateState.latestVersion}`
+                  : updateState?.status === 'ready-to-restart'
+                    ? '设置 · 新版本已就绪，重启生效'
+                    : `设置 · 模型、CLI 与版本 (${settingsShortcut})`
+              }
               onClick={toggleSettings}
               aria-label="设置"
             >
               <Settings size={15} />
+              {(updateState?.status === 'available' ||
+                updateState?.status === 'ready-to-restart') && <span className="nc-tool-badge" />}
             </button>
             <button
               type="button"

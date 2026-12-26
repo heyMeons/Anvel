@@ -1,8 +1,9 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
+import { demazeRgbaImage, fixBananaColorDriftRgba } from './pixel-repair.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
@@ -33,7 +34,7 @@ function isFileSafe(filePath) {
 }
 
 /**
- * Candidate directories where local Agent Skills (SKILL.md) may be installed.
+ * Candidate directories where optional user-installed Agent Skills (SKILL.md) may live.
  */
 export function resolveSkillSearchDirs(workspaceDir = '') {
   const candidates = [];
@@ -46,7 +47,6 @@ export function resolveSkillSearchDirs(workspaceDir = '') {
   if (workspaceDir) {
     candidates.push(path.join(path.resolve(workspaceDir), 'skills'));
   }
-  // Sibling skills/ folder (e.g. redskill default workspace root)
   candidates.push(path.resolve(PROJECT_ROOT, '..', 'skills'));
   candidates.push(path.join(PROJECT_ROOT, 'skills'));
   const home = os.homedir();
@@ -94,46 +94,23 @@ export function parseSkillFrontmatter(markdown) {
 }
 
 /**
- * Locate the installed `repair-ai-image-quality` / `ebzzhu6666` pixel-repair toolkit on disk.
+ * Built-in zero-dependency Skills: always ready out-of-the-box on any blank macOS/Windows machine.
  */
-export function findRepairToolkitDir(searchDirs) {
-  for (const root of searchDirs) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(root, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const skillDir = path.join(root, entry.name);
-      const demazePy = path.join(skillDir, 'scripts', 'gpt_demaze.py');
-      const colorPy = path.join(skillDir, 'scripts', 'color_match.py');
-      const runner = path.join(skillDir, 'scripts', IS_WIN ? 'run.ps1' : 'run.sh');
-      if (isFileSafe(demazePy) && isFileSafe(colorPy) && isFileSafe(runner)) {
-        return skillDir;
-      }
-    }
-  }
-  return null;
-}
-
-function buildBuiltinCatalog(repairToolkitDir) {
-  const repairInstalled = Boolean(repairToolkitDir);
+function buildBuiltinCatalog() {
   return [
     {
       id: 'gpt-demaze-local',
       name: 'GPT 迷宫纹去噪',
       shortName: 'GPT 去噪',
       description:
-        '像素级去除 ChatGPT / GPT Image 特有的 4–10px 迷宫纹、蚯蚓纹噪点与 2×2 网格，仅作用于亮度通道，完整保留五官、文字、轮廓与原色。',
+        '内置零依赖像素引擎：去除 ChatGPT / GPT Image 特有的 4–10px 迷宫纹、蚯蚓纹噪点、2×2 网格与亮斑颗粒；仅作用于亮度通道，0 色彩偏移，完整保留五官、文字与轮廓。',
       category: 'repair',
       mode: 'local-script',
       source: 'builtin',
-      installed: repairInstalled,
-      installHint: 'redskill install ebzzhu6666',
-      skillDir: repairToolkitDir,
-      tags: ['GPT 噪点', '像素级零漂移', '支持前后对比'],
+      installed: true,
+      installHint: null,
+      skillDir: null,
+      tags: ['零依赖内置', 'GPT 噪点', '支持前后对比'],
       paramsSchema: [
         {
           key: 'strength',
@@ -157,14 +134,14 @@ function buildBuiltinCatalog(repairToolkitDir) {
       name: 'GPT 去噪洗图',
       shortName: '指令洗图',
       description:
-        '零本地环境依赖的指令级洗图 Skill：按 3 档细节保留策略清理 GPT 闪光噪点、微碎颗粒与过锐化边缘，默认优先跨模型清洗避免同款噪点复发。',
+        '内置指令级洗图 Skill：按 3 档细节保留策略清理 GPT 闪光噪点、微碎颗粒与过锐化边缘，默认优先跨模型清洗避免同款噪点复发。',
       category: 'enhance',
       mode: 'prompt',
       source: 'builtin',
       installed: true,
       installHint: null,
       skillDir: null,
-      tags: ['零依赖内置', '跨模型洗图', '支持前后对比'],
+      tags: ['内置指令', '跨模型洗图', '支持前后对比'],
       paramsSchema: [
         {
           key: 'detailLevel',
@@ -190,14 +167,14 @@ function buildBuiltinCatalog(repairToolkitDir) {
       name: 'Banana 偏粉校色',
       shortName: '偏粉校色',
       description:
-        '像素级修复 Nano Banana / Gemini 多轮改图累积的偏粉、偏洋红与色温漂移：自动对齐底图未改区域并还原自然中性色调，保留有意改色。',
+        '内置零依赖 CIE LAB 校色引擎：修复 Nano Banana / Gemini 多轮改图累积的偏粉、偏洋红与色温漂移；自动对齐底图未改区域并还原中性色调，保留有意改色。',
       category: 'repair',
       mode: 'local-script',
       source: 'builtin',
-      installed: repairInstalled,
-      installHint: 'redskill install ebzzhu6666',
-      skillDir: repairToolkitDir,
-      tags: ['Banana 偏色', '需底图对照', '支持前后对比'],
+      installed: true,
+      installHint: null,
+      skillDir: null,
+      tags: ['零依赖内置', '需底图对照', '支持前后对比'],
       paramsSchema: [
         {
           key: 'colorStrength',
@@ -219,14 +196,9 @@ function buildBuiltinCatalog(repairToolkitDir) {
   ];
 }
 
-function scanLocalMarkdownSkills(searchDirs, repairToolkitDir) {
+function scanLocalMarkdownSkills(searchDirs) {
   const items = [];
   const seenIds = new Set(BUILTIN_SKILL_IDS);
-  const repairNorm = repairToolkitDir
-    ? IS_WIN
-      ? repairToolkitDir.toLowerCase()
-      : repairToolkitDir
-    : '';
 
   for (const root of searchDirs) {
     let entries = [];
@@ -238,8 +210,8 @@ function scanLocalMarkdownSkills(searchDirs, repairToolkitDir) {
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
       const skillDir = path.join(root, entry.name);
-      const normDir = IS_WIN ? skillDir.toLowerCase() : skillDir;
-      if (repairNorm && normDir === repairNorm) continue;
+      // Skip external Python toolkit duplicates since GPT demaze & Banana color-fix are built-in zero-dep
+      if (isFileSafe(path.join(skillDir, 'scripts', 'gpt_demaze.py'))) continue;
 
       const skillMd = path.join(skillDir, 'SKILL.md');
       if (!isFileSafe(skillMd)) continue;
@@ -251,6 +223,7 @@ function scanLocalMarkdownSkills(searchDirs, repairToolkitDir) {
           .trim()
           .replace(/[^A-Za-z0-9_-]+/g, '-')
           .toLowerCase();
+        if (slug === 'repair-ai-image-quality') continue;
         const id = `local:${slug || entry.name}`;
         if (seenIds.has(id)) continue;
         seenIds.add(id);
@@ -280,17 +253,15 @@ function scanLocalMarkdownSkills(searchDirs, repairToolkitDir) {
 }
 
 /**
- * Return the merged Skill Store catalog (built-in + locally discovered SKILL.md skills).
+ * Return the merged Skill Store catalog (built-in zero-dep + locally discovered SKILL.md skills).
  */
 export function discoverSkillCatalog({ workspaceDir = '' } = {}) {
   const searchDirs = resolveSkillSearchDirs(workspaceDir);
-  const repairToolkitDir = findRepairToolkitDir(searchDirs);
-  const builtins = buildBuiltinCatalog(repairToolkitDir);
-  const locals = scanLocalMarkdownSkills(searchDirs, repairToolkitDir);
+  const builtins = buildBuiltinCatalog();
+  const locals = scanLocalMarkdownSkills(searchDirs);
   return {
     skills: [...builtins, ...locals],
     scannedDirs: searchDirs,
-    repairToolkitDir,
   };
 }
 
@@ -347,158 +318,67 @@ export function buildPromptSkillDirectives(skillItem, params = {}, userPrompt = 
   return { prompt: userPrompt, negativePrompt: '', preferCrossModel: false };
 }
 
-function spawnScript(command, args, { cwd, env, signal, timeoutMs = 180_000, onProgress } = {}) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, {
-      cwd,
-      env: { ...process.env, ...env },
-      windowsHide: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-
-    let stdout = '';
-    let stderr = '';
-    let settled = false;
-
-    const finish = (fn, val) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (signal) signal.removeEventListener('abort', onAbort);
-      fn(val);
-    };
-
-    const killChild = () => {
-      try {
-        if (IS_WIN && child.pid) {
-          spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
-            stdio: 'ignore',
-            windowsHide: true,
-          });
-        } else {
-          child.kill('SIGTERM');
-        }
-      } catch {
-        // ignore
-      }
-    };
-
-    const onAbort = () => {
-      killChild();
-      finish(reject, new Error('Skill 任务已取消'));
-    };
-    if (signal) {
-      if (signal.aborted) {
-        onAbort();
-        return;
-      }
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    const timer = setTimeout(() => {
-      killChild();
-      finish(reject, new Error('本地 Skill 执行超时'));
-    }, timeoutMs);
-    timer.unref?.();
-
-    child.stdout?.on('data', (chunk) => {
-      stdout += chunk.toString('utf8');
-    });
-    child.stderr?.on('data', (chunk) => {
-      const text = chunk.toString('utf8');
-      stderr += text;
-      const line = text.trim().split(/\r?\n/).pop();
-      if (line && typeof onProgress === 'function') {
-        onProgress(line.slice(0, 80));
-      }
-    });
-    child.on('error', (err) => finish(reject, err));
-    child.on('close', (code) => {
-      if (code === 0) {
-        finish(resolve, { stdout, stderr });
-      } else {
-        const tail = (stderr || stdout).trim().slice(-400);
-        finish(
-          reject,
-          new Error(`本地 Skill 执行失败 (exit ${code})${tail ? `: ${tail}` : ''}`)
-        );
-      }
-    });
-  });
+function yieldTick() {
+  return new Promise((resolve) => setImmediate(resolve));
 }
 
-function parseLastJsonObject(text) {
-  const raw = String(text || '').trim();
-  if (!raw) return null;
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  if (start === -1 || end === -1 || end <= start) return null;
-  try {
-    return JSON.parse(raw.slice(start, end + 1));
-  } catch {
-    return null;
+function checkAbort(signal) {
+  if (signal?.aborted) {
+    throw new Error('Skill 任务已取消');
   }
 }
 
 /**
- * Execute a local pixel-repair Skill (`gpt-demaze-local` or `banana-color-fix`) deterministically.
+ * Execute a built-in zero-dependency pixel-repair Skill (`gpt-demaze-local` or `banana-color-fix`).
+ * Runs 100% natively in pure Node.js with zero Python, zero CLI, and zero native addons.
  */
 export async function runLocalPixelSkill(
   skillSpec,
-  { inputPath, basePath = null, jobDir, workspaceDir = '', signal, onProgress }
+  { inputPath, basePath = null, jobDir, signal, onProgress }
 ) {
-  const catalogItem = findSkillInCatalog(skillSpec.skillId, { workspaceDir });
-  const toolkitDir = skillSpec.skillDir || catalogItem?.skillDir || null;
-  if (!toolkitDir || !isDirectorySafe(toolkitDir)) {
-    throw new Error(
-      `尚未安装本地像素修复工具包（请运行 redskill install ebzzhu6666，或改用内置的「GPT 去噪洗图」Skill）`
-    );
-  }
+  checkAbort(signal);
   if (!inputPath || !isFileSafe(inputPath)) {
     throw new Error('缺少待处理的原图文件，请先上传或生成一张图片');
   }
 
   fs.mkdirSync(jobDir, { recursive: true });
-  const ext = path.extname(inputPath).toLowerCase();
-  const safeExt = ['.png', '.jpg', '.jpeg', '.webp'].includes(ext) ? ext : '.png';
-  const outPath = path.join(jobDir, `skill-output${safeExt}`);
   const params = skillSpec.params || {};
 
-  const scriptsDir = path.join(toolkitDir, 'scripts');
-  const runnerCmd = IS_WIN ? 'powershell.exe' : 'bash';
-  const runnerPrefix = IS_WIN
-    ? ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(scriptsDir, 'run.ps1')]
-    : [path.join(scriptsDir, 'run.sh')];
+  // Flush SSE running state before decoding & processing
+  await yieldTick();
+  checkAbort(signal);
 
   if (skillSpec.skillId === 'gpt-demaze-local') {
     const strength = Math.min(100, Math.max(0, Number(params.strength ?? 60)));
     const force = params.force !== false;
-    const args = [
-      ...runnerPrefix,
-      'demaze',
-      inputPath,
-      outPath,
-      '--strength',
-      String(strength),
-      '--model',
-      'gpt',
-    ];
-    if (force) args.push('--force');
 
-    onProgress?.('正在本地检测并消除 GPT 迷宫纹噪点…');
-    const { stdout } = await spawnScript(runnerCmd, args, {
-      cwd: toolkitDir,
-      signal,
-      onProgress,
+    onProgress?.('正在用内置零依赖引擎消除 GPT 迷宫纹噪点…');
+    await yieldTick();
+    checkAbort(signal);
+
+    const img = decodeImageFile(inputPath);
+    checkAbort(signal);
+
+    const outExt = img.format === 'jpeg' ? '.jpg' : '.png';
+    const outPath = path.join(jobDir, `skill-output${outExt}`);
+
+    const res = demazeRgbaImage(img.data, img.width, img.height, { strength, force });
+    checkAbort(signal);
+
+    encodeImageFile(outPath, {
+      data: res.data,
+      width: res.width,
+      height: res.height,
+      format: img.format,
     });
 
-    if (!isFileSafe(outPath)) {
-      throw new Error('GPT 迷宫纹去噪脚本未产出结果图');
-    }
-    const metrics = parseLastJsonObject(stdout) || {};
+    const metrics = res.metrics || {};
     const summaryParts = [];
     if (metrics.action) summaryParts.push(`动作: ${metrics.action}`);
-    if (typeof metrics.maze_bump_before === 'number' && typeof metrics.maze_bump_after === 'number') {
+    if (
+      typeof metrics.maze_bump_before === 'number' &&
+      typeof metrics.maze_bump_after === 'number'
+    ) {
       summaryParts.push(`迷宫纹凸起 ${metrics.maze_bump_before}→${metrics.maze_bump_after}`);
     }
     if (typeof metrics.edge_preservation === 'number') {
@@ -525,33 +405,46 @@ export async function runLocalPixelSkill(
     }
     const colorStrength = Math.min(100, Math.max(0, Number(params.colorStrength ?? 100)));
     const forceColor = Boolean(params.forceColor);
-    const args = [
-      ...runnerPrefix,
-      'color',
-      refBase,
-      inputPath,
-      outPath,
-      '--color-strength',
-      String(colorStrength),
-    ];
-    if (forceColor) args.push('--force-color');
 
-    onProgress?.('正在对齐底图并校正 Banana 偏粉偏色…');
-    const { stdout } = await spawnScript(runnerCmd, args, {
-      cwd: toolkitDir,
-      signal,
-      onProgress,
+    onProgress?.('正在用内置 LAB 引擎对齐底图并校正偏粉偏色…');
+    await yieldTick();
+    checkAbort(signal);
+
+    const baseImg = decodeImageFile(refBase);
+    const editImg = decodeImageFile(inputPath);
+    checkAbort(signal);
+
+    const outExt = editImg.format === 'jpeg' ? '.jpg' : '.png';
+    const outPath = path.join(jobDir, `skill-output${outExt}`);
+
+    const res = fixBananaColorDriftRgba(baseImg, editImg, { colorStrength, forceColor });
+    checkAbort(signal);
+
+    encodeImageFile(outPath, {
+      data: res.data,
+      width: res.width,
+      height: res.height,
+      format: editImg.format,
     });
 
-    if (!isFileSafe(outPath)) {
-      throw new Error('Banana 偏粉校色脚本未产出结果图');
-    }
-    const metrics = parseLastJsonObject(stdout) || {};
+    const metrics = res.metrics || {};
     const summaryParts = [];
     if (metrics.action) summaryParts.push(`动作: ${metrics.action}`);
-    if (typeof metrics.deltaE00_before === 'number' && typeof metrics.deltaE00_after === 'number') {
-      summaryParts.push(`色差 ΔE00 ${metrics.deltaE00_before.toFixed(2)}→${metrics.deltaE00_after.toFixed(2)}`);
+    if (
+      typeof metrics.deltaE00_before === 'number' &&
+      typeof metrics.deltaE00_after === 'number'
+    ) {
+      summaryParts.push(
+        `色差 ΔE00 ${metrics.deltaE00_before.toFixed(2)}→${metrics.deltaE00_after.toFixed(2)}`
+      );
     }
+    if (typeof metrics.da_shift === 'number') {
+      summaryParts.push(`a* 偏移 ${metrics.da_shift > 0 ? '+' : ''}${metrics.da_shift}`);
+    }
+    if (typeof metrics.seconds === 'number') {
+      summaryParts.push(`耗时 ${metrics.seconds}s`);
+    }
+
     return {
       filePath: outPath,
       modelLabel: `Banana 偏粉校色 · 力度 ${colorStrength}`,
@@ -560,5 +453,5 @@ export async function runLocalPixelSkill(
     };
   }
 
-  throw new Error(`不支持的本地脚本 Skill: ${skillSpec.skillId}`);
+  throw new Error(`不支持的内置像素 Skill: ${skillSpec.skillId}`);
 }

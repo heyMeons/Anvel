@@ -35,6 +35,14 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, '..');
+const PKG_VERSION = (() => {
+  try {
+    const raw = fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8');
+    return JSON.parse(raw).version || '1.15.0';
+  } catch {
+    return '1.15.0';
+  }
+})();
 
 function isAllowedCorsOrigin(reqOrigin) {
   if (!reqOrigin || typeof reqOrigin !== 'string') return false;
@@ -157,7 +165,7 @@ export async function startDesktopServer({
   token = crypto.randomBytes(24).toString('hex'),
   htmlPath = path.join(PROJECT_ROOT, 'dist', 'app.html'),
   persistPointer = !process.env.MEON_CANVAS_HOME,
-  appVersion = '1.0.0',
+  appVersion = PKG_VERSION,
 } = {}) {
   const configStore = new ConfigStore(workspaceDir, { persistPointer });
   const workspaceFs = new WorkspaceFs(configStore);
@@ -980,7 +988,7 @@ if (isDirectMain) {
       parseArgValue(argv, 'html') ||
       process.env.MEON_CANVAS_HTML ||
       path.join(PROJECT_ROOT, 'dist', 'app.html');
-    const appVersion = parseArgValue(argv, 'version') || '1.0.0';
+    const appVersion = parseArgValue(argv, 'version') || PKG_VERSION;
 
     const instance = await startDesktopServer({
       workspaceDir,

@@ -229,7 +229,7 @@ export class JobRunner {
             }
             if (!catalogSkill?.installed && !primarySkill.skillDir) {
               throw new Error(
-                `尚未安装本地像素修复工具包：请先运行 ${catalogSkill?.installHint || 'redskill install ebzzhu6666'}，或切换使用内置的「GPT 去噪洗图」Skill`
+                `Skill「${primarySkill.skillName}」当前不可用，请刷新 Skill 商店后重试`
               );
             }
             if (primarySkill.skillId === 'banana-color-fix') {

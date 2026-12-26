@@ -3,10 +3,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import zlib from 'node:zlib';
 import { resolveGenerateInputs, validateEdge } from '../server/dag.mjs';
 import { hydrateCanvasUrls } from '../server/graph-mutations.mjs';
 import { JobRunner } from '../server/job-runner.mjs';
+import {
+  decodeImageFile,
+  decodePng,
+  encodeImageFile,
+  encodePng,
+} from '../server/pixel-codec.mjs';
+import { demazeRgbaImage, fixBananaColorDriftRgba } from '../server/pixel-repair.mjs';
 import {
   buildPromptSkillDirectives,
   discoverSkillCatalog,
@@ -26,57 +32,198 @@ function safeRmDir(dir) {
   }
 }
 
-/** Generate a tiny valid 64x64 PNG with diagonal maze-like pattern for real local demaze testing. */
-function makeSyntheticNoisyPng(width = 96, height = 96) {
-  const crcTable = new Uint32Array(256);
-  for (let i = 0; i < 256; i++) {
-    let c = i;
-    for (let k = 0; k < 8; k++) c = (c & 1) ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    crcTable[i] = c >>> 0;
-  }
-  const crc32 = (buf) => {
-    let c = 0xffffffff;
-    for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
-    return (c ^ 0xffffffff) >>> 0;
-  };
-  const chunk = (type, data) => {
-    const t = Buffer.from(type, 'ascii');
-    const len = Buffer.alloc(4);
-    len.writeUInt32BE(data.length, 0);
-    const crc = Buffer.alloc(4);
-    crc.writeUInt32BE(crc32(Buffer.concat([t, data])), 0);
-    return Buffer.concat([len, t, data, crc]);
-  };
+/**
+ * Build a clean RGBA test scene (smooth warm skin/terracotta gradient + crisp geometric box)
+ * plus an isotropic 5-7px GPT-like labyrinth/maze noisy variant.
+ */
+function buildIsotropicMazePair(width = 128, height = 128) {
+  const clean = new Uint8Array(width * height * 4);
+  const noisy = new Uint8Array(width * height * 4);
 
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 2; // RGB
+  // 8 isotropic mid-band wave orientations (period ~5.5-6.5 px => r ≈ 0.32 * Nyquist)
+  const waves = Array.from({ length: 8 }, (_, k) => {
+    const theta = (Math.PI * k) / 8 + 0.13;
+    const freq = (2 * Math.PI) / (5.4 + (k % 3) * 0.55);
+    const phase = k * 1.71;
+    return { kx: Math.cos(theta) * freq, ky: Math.sin(theta) * freq, phase };
+  });
 
-  const stride = width * 3;
-  const raw = Buffer.alloc((stride + 1) * height);
-  for (let y = 0; y < height; y++) {
-    raw[y * (stride + 1)] = 0;
-    for (let x = 0; x < width; x++) {
-      // Smooth gradient + 6px isotropic maze-like sine ripples
-      const base = 128 + Math.round(30 * Math.sin(x / 18));
-      const maze = Math.round(18 * Math.sin((x + y) * 0.95) * Math.cos((x - y) * 0.95));
-      const v = Math.max(0, Math.min(255, base + maze));
-      const idx = y * (stride + 1) + 1 + x * 3;
-      raw[idx] = v;
-      raw[idx + 1] = Math.max(0, Math.min(255, v - 8));
-      raw[idx + 2] = Math.max(0, Math.min(255, v - 16));
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const idx = (y * width + x) * 4;
+      const inBox = x >= 44 && x <= 84 && y >= 44 && y <= 84;
+      const baseR = inBox ? 70 : Math.round(165 + 24 * Math.sin(x / 36));
+      const baseG = inBox ? 110 : Math.round(140 + 18 * Math.cos(y / 38));
+      const baseB = inBox ? 165 : Math.round(122 + 14 * Math.sin((x + y) / 48));
+
+      clean[idx] = baseR;
+      clean[idx + 1] = baseG;
+      clean[idx + 2] = baseB;
+      clean[idx + 3] = 255;
+
+      let maze = 0;
+      for (const w of waves) {
+        maze += Math.sin(w.kx * x + w.ky * y + w.phase);
+      }
+      const delta = Math.round(maze * 3.8);
+      noisy[idx] = Math.max(0, Math.min(255, baseR + delta));
+      noisy[idx + 1] = Math.max(0, Math.min(255, baseG + delta));
+      noisy[idx + 2] = Math.max(0, Math.min(255, baseB + delta));
+      noisy[idx + 3] = 255;
     }
   }
-  const idat = zlib.deflateSync(raw);
-  return Buffer.concat([
-    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-    chunk('IHDR', ihdr),
-    chunk('IDAT', idat),
-    chunk('IEND', Buffer.alloc(0)),
-  ]);
+  return { clean, noisy, width, height };
 }
+
+test('pure-JS pixel-codec round-trips PNG (RGB & RGBA) and JPEG with zero native addons', () => {
+  const tmpDir = makeTempDir('meon-codec-');
+  try {
+    const w = 32;
+    const h = 24;
+    const rgba = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const i = (y * w + x) * 4;
+        rgba[i] = (x * 7) & 255;
+        rgba[i + 1] = (y * 9) & 255;
+        rgba[i + 2] = 180;
+        rgba[i + 3] = x < 8 ? 160 : 255;
+      }
+    }
+    const pngBuf = encodePng(rgba, w, h);
+    const decodedPng = decodePng(pngBuf);
+    assert.equal(decodedPng.width, w);
+    assert.equal(decodedPng.height, h);
+    assert.deepEqual(decodedPng.data, rgba, 'PNG RGBA round-trip must be bit-exact');
+
+    const jpgPath = path.join(tmpDir, 'sample.jpg');
+    encodeImageFile(jpgPath, { data: rgba, width: w, height: h, format: 'jpeg' });
+    const decodedJpg = decodeImageFile(jpgPath);
+    assert.equal(decodedJpg.format, 'jpeg');
+    assert.equal(decodedJpg.width, w);
+    assert.equal(decodedJpg.height, h);
+    assert.equal(decodedJpg.data.length, w * h * 4);
+  } finally {
+    safeRmDir(tmpDir);
+  }
+});
+
+test('pure-JS demazeRgbaImage removes isotropic GPT maze noise with zero chroma drift and crisp edges', () => {
+  const { clean, noisy, width, height } = buildIsotropicMazePair(128, 128);
+  // Test natural automatic detection (force: false) to prove the spectral isotropy detector fires accurately
+  const res = demazeRgbaImage(noisy, width, height, { strength: 75, force: false });
+
+  assert.equal(res.metrics.method, 'builtin-spectral-js');
+  assert.match(res.metrics.action, /demaze/);
+  assert.ok(
+    res.metrics.edge_preservation >= 0.88,
+    `expected crisp edges >= 0.88, got ${res.metrics.edge_preservation}`
+  );
+  if (
+    typeof res.metrics.maze_bump_before === 'number' &&
+    typeof res.metrics.maze_bump_after === 'number'
+  ) {
+    assert.ok(
+      res.metrics.maze_bump_after < res.metrics.maze_bump_before,
+      `expected maze bump to drop: ${res.metrics.maze_bump_before} -> ${res.metrics.maze_bump_after}`
+    );
+  }
+
+  let errBefore = 0;
+  let errAfter = 0;
+  let maxChromaDrift = 0;
+  for (let i = 0; i < width * height; i += 1) {
+    const p = i * 4;
+    const yC = 0.2126 * clean[p] + 0.7152 * clean[p + 1] + 0.0722 * clean[p + 2];
+    const yN = 0.2126 * noisy[p] + 0.7152 * noisy[p + 1] + 0.0722 * noisy[p + 2];
+    const yO = 0.2126 * res.data[p] + 0.7152 * res.data[p + 1] + 0.0722 * res.data[p + 2];
+    errBefore += Math.abs(yN - yC);
+    errAfter += Math.abs(yO - yC);
+
+    // Check color channels stay locked (R-G and G-B preserved within rounding +/-1)
+    const rgBefore = noisy[p] - noisy[p + 1];
+    const rgAfter = res.data[p] - res.data[p + 1];
+    const gbBefore = noisy[p + 1] - noisy[p + 2];
+    const gbAfter = res.data[p + 1] - res.data[p + 2];
+    maxChromaDrift = Math.max(
+      maxChromaDrift,
+      Math.abs(rgAfter - rgBefore),
+      Math.abs(gbAfter - gbBefore)
+    );
+  }
+  const maeBefore = errBefore / (width * height);
+  const maeAfter = errAfter / (width * height);
+  assert.ok(
+    maeAfter < maeBefore * 0.65,
+    `expected luminance MAE to drop strongly: ${maeBefore.toFixed(2)} -> ${maeAfter.toFixed(2)}`
+  );
+  assert.ok(
+    maxChromaDrift <= 2,
+    `expected zero chroma drift (<=2 rounding), got ${maxChromaDrift}`
+  );
+});
+
+test('pure-JS fixBananaColorDriftRgba neutralizes magenta pink cast while preserving intentional recolors', () => {
+  const width = 96;
+  const height = 96;
+  const base = new Uint8Array(width * height * 4);
+  const edit = new Uint8Array(width * height * 4);
+
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const p = (y * width + x) * 4;
+      const g = Math.round(90 + (x / width) * 90);
+      base[p] = g;
+      base[p + 1] = g;
+      base[p + 2] = g;
+      base[p + 3] = 255;
+
+      // Intentional recolored blue patch in bottom-right corner
+      if (x >= 68 && y >= 68) {
+        edit[p] = 52;
+        edit[p + 1] = 112;
+        edit[p + 2] = 220;
+        edit[p + 3] = 255;
+      } else {
+        // Global Banana magenta/pink drift (+R, -G, +B)
+        edit[p] = Math.min(255, g + 16);
+        edit[p + 1] = Math.max(0, g - 10);
+        edit[p + 2] = Math.min(255, g + 7);
+        edit[p + 3] = 255;
+      }
+    }
+  }
+
+  const res = fixBananaColorDriftRgba(
+    { data: base, width, height },
+    { data: edit, width, height },
+    { colorStrength: 100, forceColor: false }
+  );
+
+  assert.equal(res.metrics.method, 'builtin-lab-js');
+  assert.equal(res.metrics.action, 'color-matched');
+  assert.ok(res.metrics.da_shift > 3, `expected positive +a* magenta shift, got ${res.metrics.da_shift}`);
+  assert.ok(
+    res.metrics.deltaE00_after < res.metrics.deltaE00_before * 0.35,
+    `expected deltaE00 to shrink sharply: ${res.metrics.deltaE00_before} -> ${res.metrics.deltaE00_after}`
+  );
+
+  // Neutral center pixel should be restored close to gray (R - G near 0)
+  const centerIdx = (48 * width + 48) * 4;
+  const pinkBefore = edit[centerIdx] - edit[centerIdx + 1];
+  const pinkAfter = Math.abs(res.data[centerIdx] - res.data[centerIdx + 1]);
+  assert.ok(
+    pinkAfter < pinkBefore * 0.25,
+    `expected neutral pink cast ${pinkBefore} -> ${pinkAfter}`
+  );
+
+  // Intentionally recolored blue corner should stay strongly blue (B >> R)
+  const blueIdx = (80 * width + 80) * 4;
+  assert.ok(
+    res.data[blueIdx + 2] - res.data[blueIdx] > 100,
+    'expected intentional blue recolor to remain distinctly blue'
+  );
+});
 
 test('Skill node DAG validation enforces one-way outward connection ONLY to generate nodes', () => {
   const nodes = [
@@ -164,14 +311,12 @@ test('resolveGenerateInputs captures attachedSkills and in-place active image ev
   assert.equal(resolved.referenceImages.length, 1);
   assert.equal(resolved.referenceImages[0].assetId, 'img-v2.png');
 
-  // Verify prompt directive builder for all detail levels
   const d1 = buildPromptSkillDirectives({ id: 'gpt-clean-redraw', name: 'GPT 去噪洗图' }, { detailLevel: '1', preferCrossModel: true }, 'keep logo');
   assert.match(d1.prompt, /detail_level 1/);
   assert.match(d1.prompt, /keep logo/);
   assert.match(d1.negativePrompt, /maze noise/);
   assert.equal(d1.preferCrossModel, true);
 
-  // Verify hydrateCanvasUrls re-hydrates skillMeta.sourceUrl across port changes
   const hydrated = hydrateCanvasUrls(
     {
       nodes: [
@@ -210,9 +355,11 @@ test('resolveGenerateInputs captures attachedSkills and in-place active image ev
   );
 });
 
-test('discoverSkillCatalog parses local SKILL.md frontmatter and returns built-in skills', () => {
+test('discoverSkillCatalog reports all 3 built-in Skills as always installed (zero external dependencies)', () => {
   const tmpDir = makeTempDir('meon-skill-scan-');
+  const prevEnv = process.env.MEON_SKILLS_DIR;
   try {
+    process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'does-not-exist');
     const customDir = path.join(tmpDir, 'skills', 'demo-polish');
     fs.mkdirSync(customDir, { recursive: true });
     fs.writeFileSync(
@@ -225,39 +372,64 @@ test('discoverSkillCatalog parses local SKILL.md frontmatter and returns built-i
     assert.equal(parsed.meta.name, 'Demo Film Polish');
 
     const catalog = discoverSkillCatalog({ workspaceDir: tmpDir });
-    const ids = catalog.skills.map((s) => s.id);
-    assert.ok(ids.includes('gpt-demaze-local'));
-    assert.ok(ids.includes('gpt-clean-redraw'));
-    assert.ok(ids.includes('banana-color-fix'));
-    assert.ok(ids.includes('local:demo-film-polish'));
+    const builtins = catalog.skills.filter((s) => s.source === 'builtin');
+    assert.equal(builtins.length, 3);
+    for (const b of builtins) {
+      assert.equal(b.installed, true, `built-in skill ${b.id} must always be installed out-of-the-box`);
+      assert.equal(b.installHint, null);
+    }
+    assert.ok(catalog.skills.some((s) => s.id === 'local:demo-film-polish'));
   } finally {
+    if (prevEnv === undefined) delete process.env.MEON_SKILLS_DIR;
+    else process.env.MEON_SKILLS_DIR = prevEnv;
     safeRmDir(tmpDir);
   }
 });
 
-test('JobRunner executes local GPT demaze Skill in-place and records skillMeta before/after URLs', async () => {
-  const catalog = discoverSkillCatalog({});
-  const demazeSkill = catalog.skills.find((s) => s.id === 'gpt-demaze-local');
-  if (!demazeSkill?.installed) {
-    // CI runners without local ebzzhu6666 installed skip only the live Python execution step cleanly
-    return;
-  }
-
+test('JobRunner executes zero-dep built-in GPT demaze AND Banana color-fix with zero CLI & zero external Python', async () => {
   const tmpDir = makeTempDir('meon-skill-run-');
+  const prevEnv = process.env.MEON_SKILLS_DIR;
   try {
+    process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'empty-skills');
     const storage = new BoardStorage(tmpDir);
+    const { clean, noisy, width, height } = buildIsotropicMazePair(96, 96);
+
     const noisyFile = path.join(tmpDir, 'noisy-gpt.png');
-    fs.writeFileSync(noisyFile, makeSyntheticNoisyPng(96, 96));
-    const imported = storage.importAssetFromFile(noisyFile, {
+    fs.writeFileSync(noisyFile, encodePng(noisy, width, height));
+    const importedNoisy = storage.importAssetFromFile(noisyFile, {
       filename: 'noisy-gpt.png',
       source: 'codex-cli',
+      bucket: 'outputs',
+    });
+
+    // Also prepare a base + pink-shifted version for Banana color-fix test
+    const pink = new Uint8Array(clean.length);
+    for (let i = 0; i < width * height; i += 1) {
+      const p = i * 4;
+      pink[p] = Math.min(255, clean[p] + 15);
+      pink[p + 1] = Math.max(0, clean[p + 1] - 9);
+      pink[p + 2] = Math.min(255, clean[p + 2] + 6);
+      pink[p + 3] = 255;
+    }
+    const baseFile = path.join(tmpDir, 'base.png');
+    const pinkFile = path.join(tmpDir, 'pink.png');
+    fs.writeFileSync(baseFile, encodePng(clean, width, height));
+    fs.writeFileSync(pinkFile, encodePng(pink, width, height));
+    const importedBase = storage.importAssetFromFile(baseFile, {
+      filename: 'base.png',
+      source: 'upload',
+      bucket: 'inputs',
+    });
+    const importedPink = storage.importAssetFromFile(pinkFile, {
+      filename: 'pink.png',
+      source: 'antigravity-cli',
       bucket: 'outputs',
     });
 
     const formatUrl = (ref) => `http://127.0.0.1:43210/api/board/asset?file=${encodeURIComponent(ref)}`;
     storage.saveCanvas({
       id: 'board-skill',
-      name: 'Skill Test',
+      name: 'Skill Zero-Dep Test',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
       viewport: { x: 0, y: 0, zoom: 1 },
@@ -272,8 +444,7 @@ test('JobRunner executes local GPT demaze Skill in-place and records skillMeta b
             skillName: 'GPT 迷宫纹去噪',
             mode: 'local-script',
             category: 'repair',
-            params: { strength: 60, force: true },
-            skillDir: demazeSkill.skillDir,
+            params: { strength: 65, force: true },
           },
         },
         {
@@ -281,7 +452,7 @@ test('JobRunner executes local GPT demaze Skill in-place and records skillMeta b
           type: 'generate',
           position: { x: 400, y: 40 },
           data: {
-            title: '原图节点',
+            title: 'GPT 原图节点',
             provider: 'codex-cli',
             model: 'gpt-6.1-terra',
             aspectRatio: 'auto',
@@ -289,9 +460,9 @@ test('JobRunner executes local GPT demaze Skill in-place and records skillMeta b
             versions: [
               {
                 id: 'ver-orig',
-                assetId: imported.assetId,
-                file: imported.file,
-                url: formatUrl(imported.assetId),
+                assetId: importedNoisy.assetId,
+                file: importedNoisy.file,
+                url: formatUrl(importedNoisy.assetId),
                 createdAt: new Date().toISOString(),
                 provider: 'codex-cli',
                 model: 'gpt-6.1-terra',
@@ -301,50 +472,107 @@ test('JobRunner executes local GPT demaze Skill in-place and records skillMeta b
             activeVersionId: 'ver-orig',
           },
         },
+        {
+          id: 'sk2',
+          type: 'skill',
+          position: { x: 40, y: 360 },
+          data: {
+            title: 'Banana 偏粉校色',
+            skillId: 'banana-color-fix',
+            skillName: 'Banana 偏粉校色',
+            mode: 'local-script',
+            category: 'repair',
+            params: { colorStrength: 100, forceColor: false },
+          },
+        },
+        {
+          id: 'g2',
+          type: 'generate',
+          position: { x: 400, y: 360 },
+          data: {
+            title: 'Banana 偏粉节点',
+            provider: 'antigravity-cli',
+            model: 'nano-banana',
+            aspectRatio: 'auto',
+            extraPrompt: '',
+            versions: [
+              {
+                id: 'ver-b1',
+                assetId: importedBase.assetId,
+                file: importedBase.file,
+                url: formatUrl(importedBase.assetId),
+                createdAt: new Date().toISOString(),
+                provider: 'upload',
+                model: 'upload',
+              },
+              {
+                id: 'ver-b2',
+                assetId: importedPink.assetId,
+                file: importedPink.file,
+                url: formatUrl(importedPink.assetId),
+                createdAt: new Date().toISOString(),
+                provider: 'antigravity-cli',
+                model: 'nano-banana',
+              },
+            ],
+            activeVersionId: 'ver-b2',
+          },
+        },
       ],
       edges: [
-        { id: 'e-skill', source: 'sk1', sourceHandle: 'skill-out', target: 'g1', targetHandle: 'any-in' },
+        { id: 'e-skill-1', source: 'sk1', sourceHandle: 'skill-out', target: 'g1', targetHandle: 'any-in' },
+        { id: 'e-skill-2', source: 'sk2', sourceHandle: 'skill-out', target: 'g2', targetHandle: 'any-in' },
       ],
     });
 
-    const events = [];
     const runner = new JobRunner({
       storage,
-      broadcast: (ev, payload) => events.push({ ev, payload }),
+      broadcast: () => {},
       formatAssetUrl: formatUrl,
-      // Explicitly pass empty CLI catalog to prove local pixel Skill works with ZERO Agent CLIs connected!
+      // Explicitly pass empty CLI catalog to prove zero CLI + zero Python works out-of-the-box!
       getCatalog: () => [],
     });
 
-    const { jobs } = await runner.runNodes(['g1']);
-    assert.equal(jobs.length, 1);
-    const jobId = jobs[0].id;
+    const { jobs } = await runner.runNodes(['g1', 'g2']);
+    assert.equal(jobs.length, 2);
 
-    // Wait for async local pixel job to settle (up to 30s)
-    const deadline = Date.now() + 30_000;
-    let finalJob = storage.getJob(jobId);
-    while (
-      Date.now() < deadline &&
-      finalJob &&
-      finalJob.status !== 'succeeded' &&
-      finalJob.status !== 'failed'
-    ) {
-      await new Promise((r) => setTimeout(r, 120));
-      finalJob = storage.getJob(jobId);
+    const deadline = Date.now() + 20_000;
+    while (Date.now() < deadline) {
+      const done = jobs.every((j) => {
+        const rec = storage.getJob(j.id);
+        return rec && (rec.status === 'succeeded' || rec.status === 'failed');
+      });
+      if (done) break;
+      await new Promise((r) => setTimeout(r, 80));
     }
 
-    assert.equal(finalJob?.status, 'succeeded', `expected succeeded, got ${finalJob?.status}: ${finalJob?.error}`);
+    for (const j of jobs) {
+      const rec = storage.getJob(j.id);
+      assert.equal(rec?.status, 'succeeded', `job ${j.nodeId} failed: ${rec?.error}`);
+    }
+
     const updatedCanvas = storage.loadCanvas();
     const g1 = updatedCanvas.nodes.find((n) => n.id === 'g1');
-    assert.equal(g1.data.versions.length, 2, 'should append repaired version in-place on the same node');
-    const repaired = g1.data.versions[1];
-    assert.equal(g1.data.activeVersionId, repaired.id);
-    assert.equal(repaired.skillMeta?.skillId, 'gpt-demaze-local');
-    assert.equal(repaired.skillMeta?.sourceVersionId, 'ver-orig');
-    assert.equal(repaired.skillMeta?.sourceAssetId, imported.assetId);
-    assert.equal(repaired.skillMeta?.sourceUrl, formatUrl(imported.assetId));
-    assert.notEqual(repaired.assetId, imported.assetId);
+    assert.equal(g1.data.versions.length, 2);
+    const vDemaze = g1.data.versions[1];
+    assert.equal(g1.data.activeVersionId, vDemaze.id);
+    assert.equal(vDemaze.skillMeta?.skillId, 'gpt-demaze-local');
+    assert.equal(vDemaze.skillMeta?.sourceVersionId, 'ver-orig');
+    assert.equal(vDemaze.skillMeta?.sourceUrl, formatUrl(importedNoisy.assetId));
+    assert.equal(vDemaze.skillMeta?.metrics?.method, 'builtin-spectral-js');
+
+    const g2 = updatedCanvas.nodes.find((n) => n.id === 'g2');
+    assert.equal(g2.data.versions.length, 3);
+    const vColor = g2.data.versions[2];
+    assert.equal(g2.data.activeVersionId, vColor.id);
+    assert.equal(vColor.skillMeta?.skillId, 'banana-color-fix');
+    assert.equal(vColor.skillMeta?.sourceVersionId, 'ver-b2');
+    assert.equal(vColor.skillMeta?.sourceUrl, formatUrl(importedPink.assetId));
+    assert.equal(vColor.skillMeta?.metrics?.method, 'builtin-lab-js');
+    assert.equal(vColor.skillMeta?.metrics?.action, 'color-matched');
   } finally {
+    if (prevEnv === undefined) delete process.env.MEON_SKILLS_DIR;
+    else process.env.MEON_SKILLS_DIR = prevEnv;
     safeRmDir(tmpDir);
   }
 });

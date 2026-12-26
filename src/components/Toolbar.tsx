@@ -54,6 +54,7 @@ export function Toolbar() {
   const autoLayout = useCanvasStore((s) => s.autoLayout);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const toggleSettings = useCanvasStore((s) => s.toggleSettings);
+  const updateState = useCanvasStore((s) => s.updateState);
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
   const toggleFullscreen = useCanvasStore((s) => s.toggleFullscreen);
 
@@ -323,12 +324,22 @@ export function Toolbar() {
         <button
           type="button"
           className={`nc-tool-btn nc-tip nc-tip-bottom-right ${settingsOpen ? 'is-active' : ''}`}
-          data-tip={connectedCount === 0 ? '设置 · 接入 CLI 与模型 (未接入)' : `设置 · 模型与 CLI (${settingsShortcut})`}
+          data-tip={
+            updateState?.status === 'available' && updateState.latestVersion
+              ? `设置 · 发现新版本 v${updateState.latestVersion}`
+              : updateState?.status === 'ready-to-restart'
+                ? '设置 · 新版本已就绪，重启生效'
+                : connectedCount === 0
+                  ? '设置 · 接入 CLI 与模型 (未接入)'
+                  : `设置 · 模型、CLI 与版本 (${settingsShortcut})`
+          }
           onClick={toggleSettings}
           aria-label="设置"
         >
           <Settings size={15} />
-          {connectedCount === 0 && <span className="nc-tool-badge" />}
+          {(connectedCount === 0 ||
+            updateState?.status === 'available' ||
+            updateState?.status === 'ready-to-restart') && <span className="nc-tool-badge" />}
         </button>
 
         <button

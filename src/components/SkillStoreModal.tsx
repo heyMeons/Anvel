@@ -174,7 +174,7 @@ export function SkillStoreModal() {
             filtered.map((skill) => {
               const modeBadge =
                 skill.mode === 'local-script'
-                  ? '像素级修复'
+                  ? '内置像素引擎'
                   : skill.source === 'local'
                     ? '本地 SKILL.md'
                     : '指令洗图';
@@ -194,7 +194,11 @@ export function SkillStoreModal() {
                       <span
                         className={`mc-skill-ready-label ${skill.installed ? 'is-ready' : 'is-missing'}`}
                       >
-                        {skill.installed ? '已就绪' : '需先安装本地工具包'}
+                        {skill.installed
+                          ? skill.mode === 'local-script'
+                            ? '开箱即用 · 零依赖'
+                            : '已就绪'
+                          : '未安装'}
                       </span>
                     </div>
                   </div>

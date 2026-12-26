@@ -76,7 +76,7 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
 
   const modeLabel =
     data.mode === 'local-script'
-      ? '像素级'
+      ? '内置像素'
       : data.category === 'local'
         ? '本地 Skill'
         : '指令洗图';

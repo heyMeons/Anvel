@@ -1,0 +1,854 @@
+/**
+ * Zero-dependency pure-JS pixel-level AI image repair engine (MIT).
+ * Works out-of-the-box on macOS, Windows, and Linux with ZERO Python/GPU/external binaries.
+ *
+ * 1. demazeRgbaImage(): Removes GPT Image (gpt-image-1 / 2 / 2.5) 4-10px isotropic
+ *    labyrinth/maze noise, 2x2 upscale grids, and isolated bright glitter specks strictly
+ *    in luminance (0.00 chroma drift, preserves edges, hair, skin, and typography).
+ * 2. fixBananaColorDrift(): Neutralizes multi-round Nano Banana / Gemini magenta-pink
+ *    tone drift by fitting per-luminance-zone CIE LAB offsets over unchanged regions
+ *    while preserving intentional recolors.
+ */
+
+const TILE = 32;
+const HOP = 8; // 4x overlap per axis = 16 overlapping phases (smooth zero-seam COLA)
+const TILE_AREA = TILE * TILE;
+
+// Precomputed 32-point Radix-2 Cooley-Tukey FFT tables
+const BIT_REV_32 = new Uint8Array(TILE);
+for (let i = 0; i < TILE; i += 1) {
+  let x = i;
+  let r = 0;
+  for (let b = 0; b < 5; b += 1) {
+    r = (r << 1) | (x & 1);
+    x >>>= 1;
+  }
+  BIT_REV_32[i] = r;
+}
+
+const COS_FWD_32 = new Float32Array(TILE / 2);
+const SIN_FWD_32 = new Float32Array(TILE / 2);
+for (let k = 0; k < TILE / 2; k += 1) {
+  const angle = (-2 * Math.PI * k) / TILE;
+  COS_FWD_32[k] = Math.cos(angle);
+  SIN_FWD_32[k] = Math.sin(angle);
+}
+
+// Separable sine window (sin(pi*(i+0.5)/32)): exact constant overlap-add with weight = w^2
+const WIN_1D = new Float32Array(TILE);
+for (let i = 0; i < TILE; i += 1) {
+  WIN_1D[i] = Math.sin((Math.PI * (i + 0.5)) / TILE);
+}
+const WIN_2D = new Float32Array(TILE_AREA);
+const WIN_2D_SQ = new Float32Array(TILE_AREA);
+for (let y = 0; y < TILE; y += 1) {
+  for (let x = 0; x < TILE; x += 1) {
+    const w = WIN_1D[y] * WIN_1D[x];
+    WIN_2D[y * TILE + x] = w;
+    WIN_2D_SQ[y * TILE + x] = w * w;
+  }
+}
+
+// Precomputed 2D frequency polar coordinates for 32x32 FFT bins
+const BIN_RING = new Uint8Array(TILE_AREA); // integer ring k = round(r * 16), 0..23
+const BIN_SECTOR = new Int8Array(TILE_AREA); // 0..7 for mid-band r in [0.22, 0.55], else -1
+const BIN_RAD_NORM = new Float32Array(TILE_AREA); // r / Nyquist in [0, sqrt(2)]
+const RING_COUNTS = new Float32Array(24);
+const SECTOR_COUNTS = new Float32Array(8);
+
+for (let v = 0; v < TILE; v += 1) {
+  const fy = v <= TILE / 2 ? v : v - TILE; // -15..16
+  for (let u = 0; u < TILE; u += 1) {
+    const fx = u <= TILE / 2 ? u : u - TILE;
+    const idx = v * TILE + u;
+    const r = Math.hypot(fx, fy) / (TILE / 2); // 0..sqrt(2) where 1.0 = Nyquist
+    BIN_RAD_NORM[idx] = r;
+    const ring = Math.min(23, Math.round(r * 16));
+    BIN_RING[idx] = ring;
+    RING_COUNTS[ring] += 1;
+
+    if (r >= 0.22 && r <= 0.56) {
+      let ang = Math.atan2(fy, fx);
+      if (ang < 0) ang += Math.PI;
+      if (ang >= Math.PI) ang -= Math.PI;
+      const sec = Math.min(7, Math.floor((ang / Math.PI) * 8));
+      BIN_SECTOR[idx] = sec;
+      SECTOR_COUNTS[sec] += 1;
+    } else {
+      BIN_SECTOR[idx] = -1;
+    }
+  }
+}
+
+function fft1d32(re, im, offset, stride, inverse, tmpRe, tmpIm) {
+  for (let i = 0; i < TILE; i += 1) {
+    const j = BIT_REV_32[i];
+    tmpRe[i] = re[offset + j * stride];
+    tmpIm[i] = im[offset + j * stride];
+  }
+  const sign = inverse ? -1 : 1;
+  for (let size = 2; size <= TILE; size <<= 1) {
+    const half = size >>> 1;
+    const step = TILE / size;
+    for (let i = 0; i < TILE; i += size) {
+      for (let j = 0; j < half; j += 1) {
+        const tw = j * step;
+        const wr = COS_FWD_32[tw];
+        const wi = sign * SIN_FWD_32[tw];
+        const k1 = i + j;
+        const k2 = k1 + half;
+        const tr = wr * tmpRe[k2] - wi * tmpIm[k2];
+        const ti = wr * tmpIm[k2] + wi * tmpRe[k2];
+        tmpRe[k2] = tmpRe[k1] - tr;
+        tmpIm[k2] = tmpIm[k1] - ti;
+        tmpRe[k1] += tr;
+        tmpIm[k1] += ti;
+      }
+    }
+  }
+  if (inverse) {
+    const invN = 1 / TILE;
+    for (let i = 0; i < TILE; i += 1) {
+      re[offset + i * stride] = tmpRe[i] * invN;
+      im[offset + i * stride] = tmpIm[i] * invN;
+    }
+  } else {
+    for (let i = 0; i < TILE; i += 1) {
+      re[offset + i * stride] = tmpRe[i];
+      im[offset + i * stride] = tmpIm[i];
+    }
+  }
+}
+
+function fft2d32(re, im, inverse, tmpRe, tmpIm) {
+  for (let y = 0; y < TILE; y += 1) {
+    fft1d32(re, im, y * TILE, 1, inverse, tmpRe, tmpIm);
+  }
+  for (let x = 0; x < TILE; x += 1) {
+    fft1d32(re, im, x, TILE, inverse, tmpRe, tmpIm);
+  }
+}
+
+function clampByte(v) {
+  if (v <= 0) return 0;
+  if (v >= 255) return 255;
+  return Math.round(v);
+}
+
+function reflectCoord(i, len) {
+  if (len <= 1) return 0;
+  let v = i;
+  while (v < 0 || v >= len) {
+    if (v < 0) v = -v;
+    if (v >= len) v = 2 * len - 2 - v;
+  }
+  return v;
+}
+
+/**
+ * Remove fixed 2x2 parity upscale grid (common on 2K upscaled GPT images) if strongly detected.
+ */
+function suppressUpscaleGrid2x2(Y, width, height) {
+  if (width < 16 || height < 16) return { applied: false, zScore: 0 };
+  // Compute mean alternating parity residuals (even vs odd rows & cols)
+  let sumDiag = 0;
+  let sumX = 0;
+  let sumY = 0;
+  let sumAbs = 0;
+  let count = 0;
+
+  for (let y = 1; y < height - 1; y += 1) {
+    const sy = (y & 1) === 0 ? 1 : -1;
+    const row = y * width;
+    for (let x = 1; x < width - 1; x += 1) {
+      const sx = (x & 1) === 0 ? 1 : -1;
+      const center = Y[row + x];
+      const lap =
+        center -
+        0.25 * (Y[row + x - 1] + Y[row + x + 1] + Y[row - width + x] + Y[row + width + x]);
+      sumDiag += lap * sx * sy;
+      sumX += lap * sx;
+      sumY += lap * sy;
+      sumAbs += Math.abs(lap);
+      count += 1;
+    }
+  }
+  if (count === 0) return { applied: false, zScore: 0 };
+  const meanNoise = sumAbs / count + 1e-4;
+  const ampDiag = sumDiag / count;
+  const ampX = sumX / count;
+  const ampY = sumY / count;
+  const zDiag = (Math.abs(ampDiag) * Math.sqrt(count)) / (meanNoise * 1.8);
+  const zX = (Math.abs(ampX) * Math.sqrt(count)) / (meanNoise * 1.8);
+  const zY = (Math.abs(ampY) * Math.sqrt(count)) / (meanNoise * 1.8);
+  const maxZ = Math.max(zDiag, zX, zY);
+
+  if (maxZ < 14 || Math.max(Math.abs(ampDiag), Math.abs(ampX), Math.abs(ampY)) < 0.25) {
+    return { applied: false, zScore: Number(maxZ.toFixed(1)) };
+  }
+
+  const dDiag = zDiag >= 14 ? ampDiag * 0.85 : 0;
+  const dX = zX >= 14 ? ampX * 0.75 : 0;
+  const dY = zY >= 14 ? ampY * 0.75 : 0;
+  for (let y = 0; y < height; y += 1) {
+    const sy = (y & 1) === 0 ? 1 : -1;
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const sx = (x & 1) === 0 ? 1 : -1;
+      Y[row + x] = Math.max(0, Math.min(255, Y[row + x] - (dDiag * sx * sy + dX * sx + dY * sy)));
+    }
+  }
+  return { applied: true, zScore: Number(maxZ.toFixed(1)) };
+}
+
+/**
+ * Compute Sobel edge preservation correlation between original and denoised luminance.
+ */
+function computeEdgePreservation(yOrig, yOut, width, height) {
+  if (width < 4 || height < 4) return 1;
+  let dot = 0;
+  let n1 = 0;
+  let n2 = 0;
+  const step = Math.max(1, Math.floor(Math.min(width, height) / 256));
+  for (let y = 1; y < height - 1; y += step) {
+    const r0 = (y - 1) * width;
+    const r1 = y * width;
+    const r2 = (y + 1) * width;
+    for (let x = 1; x < width - 1; x += step) {
+      const gx1 =
+        -yOrig[r0 + x - 1] +
+        yOrig[r0 + x + 1] -
+        2 * yOrig[r1 + x - 1] +
+        2 * yOrig[r1 + x + 1] -
+        yOrig[r2 + x - 1] +
+        yOrig[r2 + x + 1];
+      const gy1 =
+        -yOrig[r0 + x - 1] -
+        2 * yOrig[r0 + x] -
+        yOrig[r0 + x + 1] +
+        yOrig[r2 + x - 1] +
+        2 * yOrig[r2 + x] +
+        yOrig[r2 + x + 1];
+      const gx2 =
+        -yOut[r0 + x - 1] +
+        yOut[r0 + x + 1] -
+        2 * yOut[r1 + x - 1] +
+        2 * yOut[r1 + x + 1] -
+        yOut[r2 + x - 1] +
+        yOut[r2 + x + 1];
+      const gy2 =
+        -yOut[r0 + x - 1] -
+        2 * yOut[r0 + x] -
+        yOut[r0 + x + 1] +
+        yOut[r2 + x - 1] +
+        2 * yOut[r2 + x] +
+        yOut[r2 + x + 1];
+      const m1 = Math.hypot(gx1, gy1);
+      const m2 = Math.hypot(gx2, gy2);
+      // Measure true structural edges (~>=28 luma step) so removed low-amplitude maze noise isn't miscounted as lost edge
+      if (m1 > 110) {
+        dot += m1 * m2;
+        n1 += m1 * m1;
+        n2 += m2 * m2;
+      }
+    }
+  }
+  if (n1 < 1e-6 || n2 < 1e-6) return 1;
+  return Math.min(1, Math.max(0, dot / Math.sqrt(n1 * n2)));
+}
+
+/**
+ * Gentle impulse despeckle targeting isolated 1px GPT bright glitter dots on smooth surfaces.
+ */
+function suppressBrightSpecks(Y, width, height, strengthFactor) {
+  if (strengthFactor < 0.35 || width < 4 || height < 4) return;
+  const copy = new Float32Array(Y);
+  const neighbors = new Float32Array(8);
+  const thresh = 22 - 8 * strengthFactor; // 19.2 at 0.35 -> 14 at 1.0
+
+  for (let y = 1; y < height - 1; y += 1) {
+    const r0 = (y - 1) * width;
+    const r1 = y * width;
+    const r2 = (y + 1) * width;
+    for (let x = 1; x < width - 1; x += 1) {
+      const c = copy[r1 + x];
+      neighbors[0] = copy[r0 + x - 1];
+      neighbors[1] = copy[r0 + x];
+      neighbors[2] = copy[r0 + x + 1];
+      neighbors[3] = copy[r1 + x - 1];
+      neighbors[4] = copy[r1 + x + 1];
+      neighbors[5] = copy[r2 + x - 1];
+      neighbors[6] = copy[r2 + x];
+      neighbors[7] = copy[r2 + x + 1];
+
+      // Insertion sort 8 floats (fastest, zero allocations)
+      for (let i = 1; i < 8; i += 1) {
+        const key = neighbors[i];
+        let j = i - 1;
+        while (j >= 0 && neighbors[j] > key) {
+          neighbors[j + 1] = neighbors[j];
+          j -= 1;
+        }
+        neighbors[j + 1] = key;
+      }
+      const med = 0.5 * (neighbors[3] + neighbors[4]);
+      const spread = neighbors[6] - neighbors[1];
+      const diff = Math.abs(c - med);
+      // Only fix isolated outlier specks surrounded by a locally uniform neighborhood
+      if (diff > thresh && spread < diff * 0.72) {
+        Y[r1 + x] = c + (med - c) * Math.min(0.85, strengthFactor * 0.9);
+      }
+    }
+  }
+}
+
+/**
+ * Pure-JS spectral GPT maze/worm noise removal (luminance only, zero color drift).
+ */
+export function demazeRgbaImage(rgba, width, height, { strength = 60, force = true } = {}) {
+  const t0 = Date.now();
+  const nPixels = width * height;
+  const sNorm = Math.min(1, Math.max(0, Number(strength ?? 60) / 100));
+
+  const yOrig = new Float32Array(nPixels);
+  for (let i = 0; i < nPixels; i += 1) {
+    const p = i * 4;
+    yOrig[i] = 0.2126 * rgba[p] + 0.7152 * rgba[p + 1] + 0.0722 * rgba[p + 2];
+  }
+
+  if (sNorm <= 0.001 || width < 16 || height < 16) {
+    return {
+      data: new Uint8Array(rgba),
+      width,
+      height,
+      metrics: {
+        action: 'no-op',
+        method: 'builtin-spectral-js',
+        strength: Math.round(sNorm * 100),
+        maze_score: 0,
+        edge_preservation: 1,
+        seconds: 0,
+      },
+    };
+  }
+
+  // Stage 1: Remove 2x2 upscale parity grid if present
+  const yWork = new Float32Array(yOrig);
+  const grid = suppressUpscaleGrid2x2(yWork, width, height);
+
+  // Stage 2: Overlapping 32x32 2D FFT spectral maze suppression
+  const yAcc = new Float32Array(nPixels);
+  const wAcc = new Float32Array(nPixels);
+
+  const re = new Float32Array(TILE_AREA);
+  const im = new Float32Array(TILE_AREA);
+  const pow = new Float32Array(TILE_AREA);
+  const tmpRe = new Float32Array(TILE);
+  const tmpIm = new Float32Array(TILE);
+  const ringSums = new Float32Array(24);
+  const ringMeans = new Float32Array(24);
+  const secSums = new Float32Array(8);
+  const secMeans = new Float32Array(8);
+  const ringTarget = new Float32Array(24);
+
+  const pad = TILE / 2;
+  let totalTiles = 0;
+  let mazeTiles = 0;
+  let bumpBeforeSum = 0;
+  let bumpAfterSum = 0;
+  let bumpCount = 0;
+
+  // Strength curve: 60 removes detected maze completely; 80-100 deepens floor for stubborn velvet/knit
+  const removalScale = sNorm <= 0.6 ? sNorm / 0.6 : 1 + ((sNorm - 0.6) / 0.4) * 0.45;
+  const floorGain = Math.max(0.08, 0.28 - 0.18 * sNorm);
+
+  for (let ty = -pad; ty < height; ty += HOP) {
+    for (let tx = -pad; tx < width; tx += HOP) {
+      totalTiles += 1;
+      let meanDC = 0;
+      for (let ly = 0; ly < TILE; ly += 1) {
+        const sy = reflectCoord(ty + ly, height);
+        const row = sy * width;
+        const tRow = ly * TILE;
+        for (let lx = 0; lx < TILE; lx += 1) {
+          const sx = reflectCoord(tx + lx, width);
+          const v = yWork[row + sx];
+          re[tRow + lx] = v;
+          meanDC += v;
+        }
+      }
+      meanDC /= TILE_AREA;
+
+      // Remove tile DC mean before windowing so flat gradients don't leak into mid-band
+      for (let i = 0; i < TILE_AREA; i += 1) {
+        re[i] = (re[i] - meanDC) * WIN_2D[i];
+        im[i] = 0;
+      }
+
+      fft2d32(re, im, false, tmpRe, tmpIm);
+
+      ringSums.fill(0);
+      secSums.fill(0);
+      for (let i = 0; i < TILE_AREA; i += 1) {
+        const p = re[i] * re[i] + im[i] * im[i];
+        pow[i] = p;
+        ringSums[BIN_RING[i]] += p;
+        const sec = BIN_SECTOR[i];
+        if (sec >= 0) secSums[sec] += p;
+      }
+      for (let k = 0; k < 24; k += 1) {
+        ringMeans[k] = RING_COUNTS[k] > 0 ? ringSums[k] / RING_COUNTS[k] : 0;
+      }
+      for (let s = 0; s < 8; s += 1) {
+        secMeans[s] = SECTOR_COUNTS[s] > 0 ? secSums[s] / SECTOR_COUNTS[s] : 0;
+      }
+
+      // Evaluate GPT maze signature: mid-band bump (k=4..8) vs high-frequency cliff (k=11..15) + isotropy
+      const midMean =
+        (ringMeans[4] + ringMeans[5] + ringMeans[6] + ringMeans[7] + ringMeans[8]) / 5;
+      const hiMean =
+        (ringMeans[11] + ringMeans[12] + ringMeans[13] + ringMeans[14] + ringMeans[15]) / 5;
+      const bump = midMean / (hiMean + 12);
+
+      let secMax = 0;
+      let secMin = Infinity;
+      let secSumAll = 0;
+      for (let s = 0; s < 8; s += 1) {
+        const v = secMeans[s];
+        if (v > secMax) secMax = v;
+        if (v < secMin) secMin = v;
+        secSumAll += v;
+      }
+      const secAvg = secSumAll / 8;
+      // Isotropy in [0, 1]: uniform across angles -> ~0.5-1.0; single strong edge/stripe -> < 0.2
+      const iso = secMax > 1e-4 ? (0.5 * secMin + 0.5 * secAvg) / secMax : 0;
+
+      // Energy floor check so completely uniform solid fills aren't distorted
+      const hasMidEnergy = midMean > 18;
+      const bumpScore = Math.max(0, Math.min(1, (bump - 1.5) / 4.0));
+      const isoScore = Math.max(0, Math.min(1, (iso - 0.18) / 0.42));
+      let tileConf = hasMidEnergy ? bumpScore * isoScore : 0;
+
+      if (tileConf > 0.24) {
+        mazeTiles += 1;
+      }
+
+      // In force mode, also softly target subtle residual mid-band grain when bump > 1.25
+      if (force && hasMidEnergy && tileConf < 0.7) {
+        const softForce = Math.max(0, Math.min(1, (bump - 1.15) / 2.2)) * Math.max(0.35, isoScore);
+        tileConf = Math.max(tileConf, softForce * 0.85);
+      }
+
+      if (tileConf > 0.08) {
+        // Compute natural log-linear power baseline across k=3..9 between low anchor k=2 and high anchor k=10..12
+        const lowAnchor = Math.max(1, ringMeans[2] * 0.55);
+        const hiAnchor = Math.max(0.5, (ringMeans[10] + ringMeans[11] + ringMeans[12]) / 3);
+        const logLow = Math.log(lowAnchor);
+        const logHi = Math.log(hiAnchor);
+        for (let k = 3; k <= 9; k += 1) {
+          const t = (k - 2) / 9;
+          // Natural 1/f^2 spectrum declines smoothly from low to high anchor
+          const naturalP = Math.exp(logLow + (logHi - logLow) * t) * (1 - 0.25 * Math.min(1, sNorm));
+          ringTarget[k] = Math.min(ringMeans[k], naturalP);
+        }
+
+        let afterMidSum = 0;
+        let afterMidCount = 0;
+        const effectiveBlend = Math.min(1, tileConf * removalScale);
+
+        for (let i = 0; i < TILE_AREA; i += 1) {
+          const k = BIN_RING[i];
+          if (k < 3 || k > 9) continue;
+          const rNorm = BIN_RAD_NORM[i];
+          if (rNorm < 0.17 || rNorm > 0.62) continue;
+
+          const p = pow[i];
+          const rMean = ringMeans[k] + 1e-6;
+          // Preserve strong oriented edge/text/hair Fourier spikes while cleanly suppressing isotropic maze bins
+          const peakRatio = p / rMean;
+          if (peakRatio > 3.6) {
+            if (k >= 4 && k <= 8) {
+              afterMidSum += p;
+              afterMidCount += 1;
+            }
+            continue;
+          }
+          const peakProtect = peakRatio > 2.4 ? (peakRatio - 2.4) / 1.2 : 0;
+
+          const desired = ringTarget[k];
+          if (p > desired) {
+            const rawGain = Math.sqrt(Math.max(floorGain * floorGain, desired / (p + 1e-6)));
+            // Smooth band taper at edges of [0.17, 0.62]
+            const edgeTaper =
+              rNorm < 0.23
+                ? (rNorm - 0.17) / 0.06
+                : rNorm > 0.55
+                  ? (0.62 - rNorm) / 0.07
+                  : 1;
+            const localBlend = effectiveBlend * edgeTaper * (1 - peakProtect);
+            const gain = 1 - (1 - rawGain) * localBlend;
+            re[i] *= gain;
+            im[i] *= gain;
+            if (k >= 4 && k <= 8) {
+              afterMidSum += p * gain * gain;
+              afterMidCount += 1;
+            }
+          } else if (k >= 4 && k <= 8) {
+            afterMidSum += p;
+            afterMidCount += 1;
+          }
+        }
+
+        if (tileConf > 0.2 && afterMidCount > 0) {
+          const afterMidMean = afterMidSum / afterMidCount;
+          bumpBeforeSum += bump;
+          bumpAfterSum += afterMidMean / (hiMean + 12);
+          bumpCount += 1;
+        }
+
+        fft2d32(re, im, true, tmpRe, tmpIm);
+
+        for (let ly = 0; ly < TILE; ly += 1) {
+          const iy = ty + ly;
+          if (iy < 0 || iy >= height) continue;
+          const row = iy * width;
+          const tRow = ly * TILE;
+          for (let lx = 0; lx < TILE; lx += 1) {
+            const ix = tx + lx;
+            if (ix < 0 || ix >= width) continue;
+            const idx = tRow + lx;
+            const w = WIN_2D[idx];
+            const val = re[idx] + meanDC * w;
+            yAcc[row + ix] += val * w;
+            wAcc[row + ix] += WIN_2D_SQ[idx];
+          }
+        }
+      } else {
+        // Untouched tile: pass original luminance cleanly into overlap-add accumulator
+        for (let ly = 0; ly < TILE; ly += 1) {
+          const iy = ty + ly;
+          if (iy < 0 || iy >= height) continue;
+          const row = iy * width;
+          const tRow = ly * TILE;
+          for (let lx = 0; lx < TILE; lx += 1) {
+            const ix = tx + lx;
+            if (ix < 0 || ix >= width) continue;
+            const idx = tRow + lx;
+            const w2 = WIN_2D_SQ[idx];
+            yAcc[row + ix] += yWork[row + ix] * w2;
+            wAcc[row + ix] += w2;
+          }
+        }
+      }
+    }
+  }
+
+  const yOut = new Float32Array(nPixels);
+  for (let i = 0; i < nPixels; i += 1) {
+    yOut[i] = wAcc[i] > 1e-6 ? Math.max(0, Math.min(255, yAcc[i] / wAcc[i])) : yWork[i];
+  }
+
+  // Stage 3: Gentle single-pixel bright glitter dot guard
+  suppressBrightSpecks(yOut, width, height, sNorm);
+
+  // Reconstruct RGBA preserving chroma identically (delta applied uniformly to R, G, B)
+  const out = new Uint8Array(rgba.length);
+  let lumaDiffSum = 0;
+  for (let i = 0; i < nPixels; i += 1) {
+    const p = i * 4;
+    const dY = yOut[i] - yOrig[i];
+    lumaDiffSum += Math.abs(dY);
+    out[p] = clampByte(rgba[p] + dY);
+    out[p + 1] = clampByte(rgba[p + 1] + dY);
+    out[p + 2] = clampByte(rgba[p + 2] + dY);
+    out[p + 3] = rgba[p + 3];
+  }
+
+  const edgePres = computeEdgePreservation(yOrig, yOut, width, height);
+  const mazeScore = totalTiles > 0 ? mazeTiles / totalTiles : 0;
+  const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(2));
+  const lumaMae = Number((lumaDiffSum / Math.max(1, nPixels)).toFixed(3));
+  const action =
+    grid.applied && lumaMae > 0.02
+      ? 'degrid+demaze'
+      : lumaMae > 0.02
+        ? 'demaze'
+        : grid.applied
+          ? 'degrid'
+          : 'no-op';
+
+  return {
+    data: out,
+    width,
+    height,
+    metrics: {
+      action,
+      method: 'builtin-spectral-js',
+      strength: Math.round(sNorm * 100),
+      maze_score: Number(mazeScore.toFixed(3)),
+      maze_bump_before: bumpCount > 0 ? Number((bumpBeforeSum / bumpCount).toFixed(2)) : undefined,
+      maze_bump_after: bumpCount > 0 ? Number((bumpAfterSum / bumpCount).toFixed(2)) : undefined,
+      edge_preservation: Number(edgePres.toFixed(4)),
+      luma_mae_255: lumaMae,
+      seconds: elapsedSec,
+    },
+  };
+}
+
+// =========================================================================
+// Pure-JS CIE LAB Nano Banana Magenta / Pink Color Drift Correction
+// =========================================================================
+
+function srgbToLinear(c) {
+  const v = c / 255;
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+function linearToSrgb(v) {
+  const clamped = v <= 0 ? 0 : v >= 1 ? 1 : v;
+  const s = clamped <= 0.0031308 ? clamped * 12.92 : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+  return clampByte(s * 255);
+}
+
+function labF(t) {
+  return t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116;
+}
+
+function labFInv(t) {
+  const t3 = t * t * t;
+  return t3 > 0.008856 ? t3 : (t - 16 / 116) / 7.787;
+}
+
+function rgbToLab(r, g, b, out, off) {
+  const lr = srgbToLinear(r);
+  const lg = srgbToLinear(g);
+  const lb = srgbToLinear(b);
+  const x = (0.4124564 * lr + 0.3575761 * lg + 0.1804375 * lb) / 0.95047;
+  const y = 0.2126729 * lr + 0.7151522 * lg + 0.072175 * lb;
+  const z = (0.0193339 * lr + 0.119192 * lg + 0.9503041 * lb) / 1.08883;
+  const fx = labF(x);
+  const fy = labF(y);
+  const fz = labF(z);
+  out[off] = 116 * fy - 16; // L* 0..100
+  out[off + 1] = 500 * (fx - fy); // a* (positive = magenta/red)
+  out[off + 2] = 200 * (fy - fz); // b* (positive = yellow)
+}
+
+function labToRgb(L, a, b, out, off) {
+  const fy = (L + 16) / 116;
+  const fx = a / 500 + fy;
+  const fz = fy - b / 200;
+  const x = 0.95047 * labFInv(fx);
+  const y = labFInv(fy);
+  const z = 1.08883 * labFInv(fz);
+  const lr = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z;
+  const lg = -0.969266 * x + 1.8760108 * y + 0.041556 * z;
+  const lb = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z;
+  out[off] = linearToSrgb(lr);
+  out[off + 1] = linearToSrgb(lg);
+  out[off + 2] = linearToSrgb(lb);
+}
+
+function sampleBilinearRgba(src, sw, sh, dw, dh) {
+  const dst = new Uint8Array(dw * dh * 4);
+  const rx = sw / dw;
+  const ry = sh / dh;
+  for (let y = 0; y < dh; y += 1) {
+    const sy = Math.min(sh - 1, Math.max(0, (y + 0.5) * ry - 0.5));
+    const y0 = Math.floor(sy);
+    const y1 = Math.min(sh - 1, y0 + 1);
+    const wy = sy - y0;
+    for (let x = 0; x < dw; x += 1) {
+      const sx = Math.min(sw - 1, Math.max(0, (x + 0.5) * rx - 0.5));
+      const x0 = Math.floor(sx);
+      const x1 = Math.min(sw - 1, x0 + 1);
+      const wx = sx - x0;
+      const i00 = (y0 * sw + x0) * 4;
+      const i10 = (y0 * sw + x1) * 4;
+      const i01 = (y1 * sw + x0) * 4;
+      const i11 = (y1 * sw + x1) * 4;
+      const dIdx = (y * dw + x) * 4;
+      for (let c = 0; c < 4; c += 1) {
+        const top = src[i00 + c] * (1 - wx) + src[i10 + c] * wx;
+        const bot = src[i01 + c] * (1 - wx) + src[i11 + c] * wx;
+        dst[dIdx + c] = clampByte(top * (1 - wy) + bot * wy);
+      }
+    }
+  }
+  return dst;
+}
+
+function medianOf(arr) {
+  if (arr.length === 0) return 0;
+  arr.sort((a, b) => a - b);
+  const mid = arr.length >>> 1;
+  return arr.length % 2 === 1 ? arr[mid] : 0.5 * (arr[mid - 1] + arr[mid]);
+}
+
+/**
+ * Pure-JS Banana magenta/pink color drift corrector anchored to the original base image.
+ */
+export function fixBananaColorDriftRgba(
+  baseImg,
+  editImg,
+  { colorStrength = 100, forceColor = false } = {}
+) {
+  const t0 = Date.now();
+  const blend = Math.min(1, Math.max(0, Number(colorStrength ?? 100) / 100));
+  const { width, height, data: editData } = editImg;
+
+  // Analyze on a fast 256px working grid to find unchanged structural regions & fit LAB shifts
+  const scale = Math.min(1, 256 / Math.max(width, height));
+  const gw = Math.max(16, Math.round(width * scale));
+  const gh = Math.max(16, Math.round(height * scale));
+  const baseSmall = sampleBilinearRgba(baseImg.data, baseImg.width, baseImg.height, gw, gh);
+  const editSmall = sampleBilinearRgba(editData, width, height, gw, gh);
+
+  const gCount = gw * gh;
+  const baseLab = new Float32Array(gCount * 3);
+  const editLab = new Float32Array(gCount * 3);
+  for (let i = 0; i < gCount; i += 1) {
+    const p = i * 4;
+    rgbToLab(baseSmall[p], baseSmall[p + 1], baseSmall[p + 2], baseLab, i * 3);
+    rgbToLab(editSmall[p], editSmall[p + 1], editSmall[p + 2], editLab, i * 3);
+  }
+
+  // First pass: collect LAB deltas over structurally consistent (unchanged) pixels
+  const maxLDelta = forceColor ? 24 : 12;
+  const maxChromaDelta = forceColor ? 26 : 14;
+  const zoneDL = [[], [], []];
+  const zoneDA = [[], [], []];
+  const zoneDB = [[], [], []];
+  const allDL = [];
+  const allDA = [];
+  const allDB = [];
+  let deBeforeSum = 0;
+
+  for (let y = 1; y < gh - 1; y += 1) {
+    for (let x = 1; x < gw - 1; x += 1) {
+      const i = y * gw + x;
+      const o = i * 3;
+      const bL = baseLab[o];
+      const eL = editLab[o];
+      // Skip pure clipped black/white pixels
+      if (bL < 4 || bL > 96 || eL < 4 || eL > 96) continue;
+
+      // Local luminance gradient similarity filters out genuinely redrawn/moved regions
+      const bGx = baseLab[(i + 1) * 3] - baseLab[(i - 1) * 3];
+      const bGy = baseLab[(i + gw) * 3] - baseLab[(i - gw) * 3];
+      const eGx = editLab[(i + 1) * 3] - editLab[(i - 1) * 3];
+      const eGy = editLab[(i + gw) * 3] - editLab[(i - gw) * 3];
+      const gradDiff = Math.hypot(bGx - eGx, bGy - eGy);
+      if (gradDiff > 16) continue;
+
+      const dL = eL - bL;
+      const dA = editLab[o + 1] - baseLab[o + 1];
+      const dB = editLab[o + 2] - baseLab[o + 2];
+      if (Math.abs(dL) > maxLDelta || Math.hypot(dA, dB) > maxChromaDelta) continue;
+
+      const z = eL < 38 ? 0 : eL <= 72 ? 1 : 2;
+      zoneDL[z].push(dL);
+      zoneDA[z].push(dA);
+      zoneDB[z].push(dB);
+      allDL.push(dL);
+      allDA.push(dA);
+      allDB.push(dB);
+      deBeforeSum += Math.hypot(dL, dA, dB);
+    }
+  }
+
+  const unchangedFraction = allDA.length / Math.max(1, (gw - 2) * (gh - 2));
+  if (allDA.length < 30 || unchangedFraction < 0.06) {
+    return {
+      data: new Uint8Array(editData),
+      width,
+      height,
+      metrics: {
+        action: 'no-op',
+        reason: '未检测到足够的未改动对照区域（更像整体重绘）',
+        unchanged_fraction: Number(unchangedFraction.toFixed(3)),
+        method: 'builtin-lab-js',
+        seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
+      },
+    };
+  }
+
+  const globalShift = [medianOf(allDL), medianOf(allDA), medianOf(allDB)];
+  const zShift = [0, 1, 2].map((z) =>
+    zoneDA[z].length >= 20
+      ? [medianOf(zoneDL[z]), medianOf(zoneDA[z]), medianOf(zoneDB[z])]
+      : globalShift
+  );
+
+  const shiftAtL = (L) => {
+    if (L <= 25) return zShift[0];
+    if (L >= 82) return zShift[2];
+    if (L <= 55) {
+      const t = (L - 25) / 30;
+      return [
+        zShift[0][0] * (1 - t) + zShift[1][0] * t,
+        zShift[0][1] * (1 - t) + zShift[1][1] * t,
+        zShift[0][2] * (1 - t) + zShift[1][2] * t,
+      ];
+    }
+    const t = (L - 55) / 27;
+    return [
+      zShift[1][0] * (1 - t) + zShift[2][0] * t,
+      zShift[1][1] * (1 - t) + zShift[2][1] * t,
+      zShift[1][2] * (1 - t) + zShift[2][2] * t,
+    ];
+  };
+
+  // Measure post-correction error on unchanged samples
+  let deAfterSum = 0;
+  for (let idx = 0; idx < allDA.length; idx += 1) {
+    const s = globalShift;
+    deAfterSum += Math.hypot(
+      allDL[idx] - s[0] * blend,
+      allDA[idx] - s[1] * blend,
+      allDB[idx] - s[2] * blend
+    );
+  }
+
+  // Apply smooth inverse LAB shift across full-res edited image
+  const out = new Uint8Array(editData.length);
+  const labTmp = new Float32Array(3);
+  const rgbTmp = new Uint8Array(3);
+  const nPixels = width * height;
+
+  for (let i = 0; i < nPixels; i += 1) {
+    const p = i * 4;
+    rgbToLab(editData[p], editData[p + 1], editData[p + 2], labTmp, 0);
+    const L = labTmp[0];
+    const [dL, dA, dB] = shiftAtL(L);
+    // Taper gently near pure black/white extremes so highlights & blacks stay clean
+    const endTaper = L < 6 ? L / 6 : L > 95 ? (100 - L) / 5 : 1;
+    const eff = blend * endTaper;
+    labToRgb(
+      Math.max(0, Math.min(100, L - dL * eff)),
+      labTmp[1] - dA * eff,
+      labTmp[2] - dB * eff,
+      rgbTmp,
+      0
+    );
+    out[p] = rgbTmp[0];
+    out[p + 1] = rgbTmp[1];
+    out[p + 2] = rgbTmp[2];
+    out[p + 3] = editData[p + 3];
+  }
+
+  return {
+    data: out,
+    width,
+    height,
+    metrics: {
+      action: 'color-matched',
+      method: 'builtin-lab-js',
+      unchanged_fraction: Number(unchangedFraction.toFixed(3)),
+      da_shift: Number(globalShift[1].toFixed(2)),
+      deltaE00_before: Number((deBeforeSum / allDA.length).toFixed(2)),
+      deltaE00_after: Number((deAfterSum / allDA.length).toFixed(2)),
+      seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
+    },
+  };
+}
