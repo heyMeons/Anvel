@@ -177,6 +177,14 @@ test('JobRunner validates all nodes before queuing and skips cancelled queued jo
   }
 });
 
+function safeRmTempDir(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 15, retryDelay: 120 });
+  } catch {
+    // Ignore transient Windows handle locks on temp dir teardown after async taskkill
+  }
+}
+
 function writeMockCliWrapper(dir, baseName, scriptPath) {
   if (process.platform === 'win32') {
     const wrapper = path.join(dir, `${baseName}.cmd`);
@@ -389,7 +397,7 @@ setTimeout(() => { console.log(JSON.stringify({ event: 'result', result: { respo
     assert.ok(res.filePath.endsWith('.png'));
     assert.ok(elapsed < 4000, `expected early capture to abort slow tail, got ${elapsed}ms`);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeRmTempDir(tmpDir);
   }
 });
 
@@ -464,6 +472,6 @@ setTimeout(() => { console.log(JSON.stringify({ type: 'item.completed', item: { 
     assert.ok(res.filePath.endsWith('.png'));
     assert.ok(elapsed < 4000, `expected codex early capture to abort slow tail, got ${elapsed}ms`);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    safeRmTempDir(tmpDir);
   }
 });
