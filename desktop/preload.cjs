@@ -56,4 +56,19 @@ contextBridge.exposeInMainWorld('meonDesktop', {
   pickFile: (options) => ipcRenderer.invoke('meon:dialog:pick-file', options || {}),
   openPathInOs: (targetPath) => ipcRenderer.invoke('meon:shell:open-path', targetPath),
   saveImage: (url, suggestedName) => ipcRenderer.invoke('meon:shell:save-image', url, suggestedName),
+
+  getUpdateState: () => ipcRenderer.invoke('meon:update:get-state'),
+  checkForUpdates: (options) => ipcRenderer.invoke('meon:update:check', options || {}),
+  downloadAndInstallUpdate: (options) =>
+    ipcRenderer.invoke('meon:update:download-install', options || {}),
+  cancelUpdateDownload: () => ipcRenderer.invoke('meon:update:cancel'),
+  restartToApplyUpdate: () => ipcRenderer.invoke('meon:update:restart-now'),
+  setUpdateSource: (source) => ipcRenderer.invoke('meon:update:set-source', source || null),
+  openUpdateReleaseUrl: (url) => ipcRenderer.invoke('meon:update:open-release', url),
+  onUpdateState: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, state) => callback(state);
+    ipcRenderer.on('meon:update-state', listener);
+    return () => ipcRenderer.removeListener('meon:update-state', listener);
+  },
 });

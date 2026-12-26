@@ -9,19 +9,33 @@ import {
   app,
   dialog,
   ipcMain,
+  net,
   shell,
   utilityProcess,
 } from 'electron';
+import { normalizeManifestUrl, validateSafeHttpUrl } from './update-archive.mjs';
+import { UpdateManager } from './updater.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const APP_ROOT = path.resolve(__dirname, '..');
-const PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
-const ICON_PNG = path.join(APP_ROOT, 'assets', 'icons', 'icon.png');
-const BUNDLED_HTML = path.join(APP_ROOT, 'dist', 'app.html');
-const BUNDLED_SERVER = path.join(APP_ROOT, 'server', 'desktop-server.mjs');
+const DEFAULT_APP_ROOT = path.resolve(__dirname, '..');
+const DEFAULT_PRELOAD_PATH = path.join(__dirname, 'preload.cjs');
 const DEFAULT_VITE_URL = 'http://127.0.0.1:5173/app.html';
 const MAX_STDERR_BYTES = 8 * 1024;
 const MAX_SAVE_IMAGE_BYTES = 26 * 1024 * 1024;
+const INITIAL_UPDATE_CHECK_DELAY_MS = 4_000;
+const PERIODIC_UPDATE_CHECK_MS = 6 * 60 * 60 * 1000;
+
+let APP_ROOT = DEFAULT_APP_ROOT;
+let BUNDLED_ROOT = DEFAULT_APP_ROOT;
+let PRELOAD_PATH = DEFAULT_PRELOAD_PATH;
+let ICON_PNG = path.join(DEFAULT_APP_ROOT, 'assets', 'icons', 'icon.png');
+let BUNDLED_HTML = path.join(DEFAULT_APP_ROOT, 'dist', 'app.html');
+let BUNDLED_SERVER = path.join(DEFAULT_APP_ROOT, 'server', 'desktop-server.mjs');
+let runtimeBootCtx = null;
+let updateManager = null;
+let initialUpdateTimer = null;
+let periodicUpdateTimer = null;
+let appStarted = false;
 
 const MIME_TO_EXT = {
   'image/png': 'png',
@@ -153,6 +167,93 @@ function resolveWorkspaceDir() {
 
 function getWorkspaceConfigPath() {
   return path.join(resolveWorkspaceDir(), 'config.json');
+}
+
+function resolveUpdateSourceInput() {
+  const envUrl = process.env.MEON_UPDATE_MANIFEST_URL?.trim();
+  if (envUrl) return envUrl;
+  const cfg = readJsonSafe(getWorkspaceConfigPath());
+  const cfgUrl = typeof cfg?.updateManifestUrl === 'string' ? cfg.updateManifestUrl.trim() : '';
+  if (cfgUrl) return cfgUrl;
+  if (runtimeBootCtx?.defaultGithubRepo) return runtimeBootCtx.defaultGithubRepo;
+  if (runtimeBootCtx?.defaultManifestUrl) return runtimeBootCtx.defaultManifestUrl;
+  return '';
+}
+
+function resolveEffectiveManifestUrl() {
+  return normalizeManifestUrl(resolveUpdateSourceInput());
+}
+
+function saveUpdateSourceToConfig(rawValue) {
+  const cfgPath = getWorkspaceConfigPath();
+  const existing = readJsonSafe(cfgPath) || { version: 1, workspaceDir: resolveWorkspaceDir() };
+  const cleaned = typeof rawValue === 'string' && rawValue.trim() ? rawValue.trim() : null;
+  atomicWriteJson(cfgPath, {
+    ...existing,
+    updateManifestUrl: cleaned,
+  });
+}
+
+function clearUpdateTimers() {
+  if (initialUpdateTimer) {
+    clearTimeout(initialUpdateTimer);
+    initialUpdateTimer = null;
+  }
+  if (periodicUpdateTimer) {
+    clearInterval(periodicUpdateTimer);
+    periodicUpdateTimer = null;
+  }
+}
+
+function ensureUpdateManager() {
+  if (updateManager) return updateManager;
+  const updatesDir = runtimeBootCtx?.updatesDir || path.join(app.getPath('userData'), 'updates');
+  const currentVersion = runtimeBootCtx?.activeVersion || app.getVersion() || '1.0.0';
+  const bundledVersion = runtimeBootCtx?.bundledVersion || app.getVersion() || '1.0.0';
+  const shellVersion = runtimeBootCtx?.shellVersion || '1.0.0';
+
+  const electronFetch = (url, init) => {
+    if (net && typeof net.fetch === 'function') {
+      return net.fetch(url, init);
+    }
+    return globalThis.fetch(url, init);
+  };
+
+  updateManager = new UpdateManager({
+    updatesDir,
+    currentVersion,
+    bundledVersion,
+    shellVersion,
+    isHotUpdated: Boolean(runtimeBootCtx?.isHotUpdated),
+    rolledBackFrom: runtimeBootCtx?.rolledBackFrom || null,
+    getSourceInput: resolveUpdateSourceInput,
+    getManifestUrl: resolveEffectiveManifestUrl,
+    saveSourceConfig: saveUpdateSourceToConfig,
+    fetchImpl: electronFetch,
+  });
+
+  updateManager.on('state-changed', (state) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('meon:update-state', state);
+    }
+  });
+  return updateManager;
+}
+
+function scheduleBackgroundUpdateChecks() {
+  clearUpdateTimers();
+  if (process.env.MEON_DISABLE_AUTO_UPDATE === '1') return;
+  const mgr = ensureUpdateManager();
+  initialUpdateTimer = setTimeout(() => {
+    initialUpdateTimer = null;
+    void mgr.checkForUpdates({ manual: false });
+  }, INITIAL_UPDATE_CHECK_DELAY_MS);
+  initialUpdateTimer.unref?.();
+
+  periodicUpdateTimer = setInterval(() => {
+    void mgr.checkForUpdates({ manual: false });
+  }, PERIODIC_UPDATE_CHECK_MS);
+  periodicUpdateTimer.unref?.();
 }
 
 function isValidDevSourceDir(dirPath) {
@@ -432,8 +533,16 @@ function startLocalService() {
       ? path.join(devDir, 'dist', 'app.html')
       : BUNDLED_HTML;
   const workspaceDir = resolveWorkspaceDir();
+  const activeVersion = runtimeBootCtx?.activeVersion || app.getVersion() || '1.0.0';
+  const isExternalHotBundle = Boolean(runtimeBootCtx?.isHotUpdated && isDirectorySafe(APP_ROOT));
   // Never pass app.asar (a file) as cwd to utilityProcess.fork
-  const serviceCwd = useLocalServer ? devDir : app.isPackaged ? process.resourcesPath : APP_ROOT;
+  const serviceCwd = useLocalServer
+    ? devDir
+    : isExternalHotBundle
+      ? APP_ROOT
+      : app.isPackaged
+        ? process.resourcesPath
+        : APP_ROOT;
 
   const childEnv = { ...process.env };
   delete childEnv.ELECTRON_RUN_AS_NODE;
@@ -448,7 +557,7 @@ function startLocalService() {
           '--port=0',
           `--workspace=${workspaceDir}`,
           `--html=${htmlForServer}`,
-          `--version=${app.getVersion() || '1.0.0'}`,
+          `--version=${activeVersion}`,
         ],
         {
           cwd: serviceCwd,
@@ -724,6 +833,16 @@ function createMainWindow() {
 
   win.once('ready-to-show', () => {
     win.show();
+    // Fallback healthy mark in case did-finish-load already fired or is delayed
+    const t = setTimeout(() => runtimeBootCtx?.markBootHealthy?.(), 3000);
+    t.unref?.();
+  });
+
+  win.webContents.once('did-finish-load', () => {
+    runtimeBootCtx?.markBootHealthy?.();
+    if (updateManager && !win.isDestroyed()) {
+      win.webContents.send('meon:update-state', updateManager.getState());
+    }
   });
 
   win.on('enter-full-screen', () => {
@@ -1011,11 +1130,55 @@ async function handleQuitRequest() {
 
     confirmedQuit = true;
     clearWatchers();
+    clearUpdateTimers();
     await stopLocalService();
     app.quit();
   } finally {
     quitCheckInProgress = false;
   }
+}
+
+async function performSafeUpdateRestart({ autoIfIdle = false } = {}) {
+  const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+  const status = await inspectShutdownWork(win);
+
+  if (autoIfIdle) {
+    if (status.totalActive > 0 || status.saveError) {
+      return {
+        restarted: false,
+        deferred: true,
+        reason: status.lines.join('；'),
+      };
+    }
+  } else if (status.totalActive > 0 || status.saveError) {
+    const detailParts = [
+      ...status.lines,
+      '',
+      '立即重启更新会中断上述未完成的任务；此前已保存的画板和图片均已落盘，不会丢失。',
+    ];
+    const res = await dialog.showMessageBox(win || undefined, {
+      type: 'warning',
+      title: '确认重启以应用更新',
+      message: '当前仍有任务正在运行，确定立即重启应用更新吗？',
+      detail: detailParts.join('\n'),
+      buttons: ['稍后重启', '立即重启更新'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+    if (res.response !== 1) {
+      return { restarted: false, canceled: true };
+    }
+  }
+
+  confirmedQuit = true;
+  clearWatchers();
+  clearUpdateTimers();
+  await stopLocalService();
+  // Release single-instance lock BEFORE relaunch so Windows/macOS child grabs it immediately
+  app.releaseSingleInstanceLock();
+  app.relaunch();
+  app.exit(0);
+  return { restarted: true };
 }
 
 function registerIpcHandlers() {
@@ -1161,13 +1324,116 @@ function registerIpcHandlers() {
       return { saved: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
+
+  // ---- Auto-Update IPC ----
+  ipcMain.handle('meon:update:get-state', () => ensureUpdateManager().getState());
+
+  ipcMain.handle('meon:update:check', async (_event, options = {}) => {
+    const mgr = ensureUpdateManager();
+    return mgr.checkForUpdates({ manual: Boolean(options?.manual) });
+  });
+
+  ipcMain.handle('meon:update:download-install', async (_event, options = {}) => {
+    const mgr = ensureUpdateManager();
+    const state = await mgr.downloadAndInstall();
+    const shouldAutoRestart = options?.autoRestart !== false;
+    if (state.status === 'ready-to-restart' && shouldAutoRestart) {
+      // Brief pause so user sees "更新包已安装，正在重启…" before relaunch
+      await new Promise((r) => setTimeout(r, 450));
+      const restartRes = await performSafeUpdateRestart({ autoIfIdle: true });
+      return { state: mgr.getState(), ...restartRes };
+    }
+    return { state, restarted: false, deferred: state.status === 'ready-to-restart' };
+  });
+
+  ipcMain.handle('meon:update:cancel', () => ensureUpdateManager().cancelDownload());
+
+  ipcMain.handle('meon:update:restart-now', async () => {
+    return performSafeUpdateRestart({ autoIfIdle: false });
+  });
+
+  ipcMain.handle('meon:update:set-source', async (_event, rawSource) => {
+    const mgr = ensureUpdateManager();
+    return mgr.setSource(rawSource);
+  });
+
+  ipcMain.handle('meon:update:open-release', async (_event, targetUrl) => {
+    const mgr = ensureUpdateManager();
+    const candidate = targetUrl || mgr.getState().releasePageUrl;
+    const safeUrl = validateSafeHttpUrl(candidate);
+    if (!safeUrl) {
+      throw new Error('无效的发布页链接');
+    }
+    await shell.openExternal(safeUrl);
+    return { opened: true, url: safeUrl };
+  });
 }
 
-// Single-instance lock so reopening the app wakes the running window & service
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-  app.quit();
-} else {
+function readLocalPackageDefaults() {
+  try {
+    const pkg = readJsonSafe(path.join(DEFAULT_APP_ROOT, 'package.json')) || {};
+    const updateCfg = pkg?.meonUpdate && typeof pkg.meonUpdate === 'object' ? pkg.meonUpdate : {};
+    const defaultGithubRepo =
+      typeof updateCfg.githubRepo === 'string' ? updateCfg.githubRepo.trim() : '';
+    const defaultManifestRaw =
+      (typeof updateCfg.manifestUrl === 'string' && updateCfg.manifestUrl.trim()) ||
+      defaultGithubRepo;
+    return {
+      activeVersion: String(pkg?.version || app.getVersion() || '1.0.0').trim(),
+      bundledVersion: String(pkg?.version || app.getVersion() || '1.0.0').trim(),
+      shellVersion: String(updateCfg.shellVersion || '1.0.0').trim(),
+      defaultGithubRepo,
+      defaultManifestUrl: normalizeManifestUrl(defaultManifestRaw),
+    };
+  } catch {
+    return {
+      activeVersion: app.getVersion() || '1.0.0',
+      bundledVersion: app.getVersion() || '1.0.0',
+      shellVersion: '1.0.0',
+      defaultGithubRepo: '',
+      defaultManifestUrl: null,
+    };
+  }
+}
+
+export async function startDesktopApp(bootCtx = null) {
+  if (appStarted) return;
+  appStarted = true;
+
+  const defaults = readLocalPackageDefaults();
+  runtimeBootCtx = bootCtx || {
+    lockAcquired: false,
+    bundledRoot: DEFAULT_APP_ROOT,
+    bundleRoot: DEFAULT_APP_ROOT,
+    preloadPath: DEFAULT_PRELOAD_PATH,
+    isHotUpdated: false,
+    rolledBackFrom: null,
+    updatesDir: path.join(app.getPath('userData'), 'updates'),
+    markBootHealthy: () => {},
+    ...defaults,
+  };
+
+  BUNDLED_ROOT = path.resolve(runtimeBootCtx.bundledRoot || DEFAULT_APP_ROOT);
+  APP_ROOT = path.resolve(runtimeBootCtx.bundleRoot || DEFAULT_APP_ROOT);
+  PRELOAD_PATH = runtimeBootCtx.preloadPath || DEFAULT_PRELOAD_PATH;
+  ICON_PNG = path.join(APP_ROOT, 'assets', 'icons', 'icon.png');
+  if (!fs.existsSync(ICON_PNG)) {
+    ICON_PNG = path.join(BUNDLED_ROOT, 'assets', 'icons', 'icon.png');
+  }
+  BUNDLED_HTML = path.join(APP_ROOT, 'dist', 'app.html');
+  BUNDLED_SERVER = path.join(APP_ROOT, 'server', 'desktop-server.mjs');
+  serviceState.serverEntry = BUNDLED_SERVER;
+  activeDevState.frontendTarget = BUNDLED_HTML;
+
+  // Acquire single-instance lock if not already acquired by desktop/boot.mjs
+  if (!runtimeBootCtx.lockAcquired) {
+    const gotLock = app.requestSingleInstanceLock();
+    if (!gotLock) {
+      app.quit();
+      return;
+    }
+  }
+
   app.on('second-instance', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
@@ -1178,9 +1444,11 @@ if (!gotLock) {
   });
 
   app.whenReady().then(() => {
+    ensureUpdateManager();
     setupMinimalMenu();
     registerIpcHandlers();
     createMainWindow();
+    scheduleBackgroundUpdateChecks();
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
@@ -1201,4 +1469,11 @@ if (!gotLock) {
     event.preventDefault();
     void handleQuitRequest();
   });
+}
+
+// Allow direct execution (`electron desktop/main.mjs`) as well as booting via `desktop/boot.mjs`
+const currentScriptPath = path.resolve(fileURLToPath(import.meta.url));
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : '';
+if (invokedPath === currentScriptPath) {
+  void startDesktopApp();
 }

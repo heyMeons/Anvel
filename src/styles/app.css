@@ -6266,3 +6266,264 @@ canvas.gf-sheet-art[data-ready] {
     transform: none;
   }
 }
+
+/* ============================================================
+   Bottom-Right Auto-Update Notification Card (Pure Monochrome)
+   ============================================================ */
+
+.mc-update-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 80;
+  width: min(318px, calc(100vw - 32px));
+  padding: 13px 14px 12px;
+  border-radius: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: var(--nc-text);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  animation: mc-update-toast-in 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  transition:
+    right 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    bottom 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* On Canvas view: sit cleanly above the 40px bottom-right Agent orb */
+.mc-update-toast.is-canvas {
+  right: 16px;
+  bottom: 68px;
+}
+
+/* When Agent chat floating card is open on Canvas: shift left and clear the bottom toolbar */
+.mc-update-toast.is-canvas-chat-open {
+  right: 404px;
+  bottom: 72px;
+}
+
+@media (max-width: 780px) {
+  .mc-update-toast.is-canvas-chat-open {
+    top: 64px;
+    right: 16px;
+    bottom: auto;
+  }
+}
+
+@keyframes mc-update-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.mc-update-toast-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.mc-update-toast-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+
+.mc-update-toast-icon {
+  flex-shrink: 0;
+  color: var(--nc-text);
+  opacity: 0.88;
+}
+
+.mc-update-toast-icon.is-ready {
+  color: #4ade80;
+  opacity: 1;
+}
+
+html[data-theme='light'] .mc-update-toast-icon.is-ready {
+  color: #16a34a;
+}
+
+.mc-update-toast-icon.is-error {
+  color: var(--nc-danger);
+  opacity: 1;
+}
+
+.mc-update-toast-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--nc-text);
+  white-space: nowrap;
+}
+
+.mc-update-version-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--nc-board-border);
+  background: var(--nc-board-bg-subtle);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--nc-text-muted);
+  white-space: nowrap;
+}
+
+.mc-update-close-btn {
+  width: 22px;
+  height: 22px;
+  flex-shrink: 0;
+}
+
+.mc-update-toast-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.mc-update-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--nc-text-dim);
+}
+
+.mc-update-meta-dot {
+  opacity: 0.55;
+}
+
+.mc-update-notes {
+  margin: 0;
+  padding: 0 0 0 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--nc-text-muted);
+}
+
+.mc-update-notes li {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+
+.mc-update-desc {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--nc-text-muted);
+}
+
+.mc-update-desc.is-error {
+  color: var(--nc-danger);
+}
+
+.mc-update-progress-track {
+  position: relative;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--nc-board-border);
+  overflow: hidden;
+}
+
+.mc-update-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--nc-cta-bg);
+  transition: width 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mc-update-progress-track.is-indeterminate .mc-update-progress-fill {
+  position: absolute;
+  width: 42%;
+  animation: mc-update-indeterminate 1.25s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+@keyframes mc-update-indeterminate {
+  0% {
+    left: -42%;
+  }
+  100% {
+    left: 100%;
+  }
+}
+
+.mc-update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--nc-text-muted);
+}
+
+.mc-update-toast-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  padding-top: 2px;
+}
+
+.mc-update-btn {
+  height: 27px;
+  padding: 0 11px;
+  font-size: 11.5px;
+  border-radius: 9px;
+}
+
+.mc-update-settings-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--nc-text-dim);
+  line-height: 1.4;
+}
+
+.mc-inline-link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 11px;
+  color: var(--nc-text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: color 140ms ease;
+}
+
+.mc-inline-link-btn:hover {
+  color: var(--nc-text);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mc-update-toast,
+  .mc-update-progress-track.is-indeterminate .mc-update-progress-fill {
+    animation: none !important;
+    transition: none !important;
+  }
+}

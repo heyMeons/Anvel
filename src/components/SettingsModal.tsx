@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDownToLine,
   Bot,
   Check,
   ChevronDown,
+  ExternalLink,
   FolderOpen,
   Link2,
   Loader2,
@@ -72,22 +74,32 @@ export function SettingsModal() {
   const setRoleModel = useCanvasStore((s) => s.setRoleModel);
   const applyDefaultImageModelToBoard = useCanvasStore((s) => s.applyDefaultImageModelToBoard);
   const pushToast = useCanvasStore((s) => s.pushToast);
+  const updateState = useCanvasStore((s) => s.updateState);
+  const checkForUpdates = useCanvasStore((s) => s.checkForUpdates);
+  const startAppUpdate = useCanvasStore((s) => s.startAppUpdate);
+  const restartToApplyUpdate = useCanvasStore((s) => s.restartToApplyUpdate);
+  const setUpdateSource = useCanvasStore((s) => s.setUpdateSource);
+  const openUpdateReleaseUrl = useCanvasStore((s) => s.openUpdateReleaseUrl);
 
   // All CLI drawers & model lists start collapsed by default
   const [expandedCliId, setExpandedCliId] = useState<ProviderId | null>(null);
   const [expandedModelsCliId, setExpandedModelsCliId] = useState<ProviderId | null>(null);
   const [expandedRoleCliId, setExpandedRoleCliId] = useState<ProviderId | null>(null);
   const [devExpanded, setDevExpanded] = useState(false);
+  const [updateSourceExpanded, setUpdateSourceExpanded] = useState(false);
+  const [updateSourceDraft, setUpdateSourceDraft] = useState('');
   const [pathDrafts, setPathDrafts] = useState<Partial<Record<ProviderId, string>>>({});
   const [workspaceDraft, setWorkspaceDraft] = useState('');
 
   useEffect(() => {
     if (!settingsOpen) return;
     setWorkspaceDraft(workspaceDir);
+    setUpdateSourceDraft(updateState?.sourceInput || '');
     setExpandedCliId(null);
     setExpandedModelsCliId(null);
     setExpandedRoleCliId(null);
     setDevExpanded(Boolean(devRuntime?.devSourceDir));
+    setUpdateSourceExpanded(false);
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -909,6 +921,146 @@ export function SettingsModal() {
                     )}
                   </div>
                 </div>
+
+                {desktopClient.isElectron && (
+                  <div className="nc-mount-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+                    <div className="nc-row-between" style={{ gap: 8, flexWrap: 'wrap' }}>
+                      <div className="nc-row" style={{ gap: 8 }}>
+                        <span>软件更新</span>
+                        <span className="mc-cap-tag" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                          v{updateState?.currentVersion || runtimeInfo?.appVersion || '1.14.0'}
+                        </span>
+                        {updateState?.isHotUpdated && (
+                          <span className="mc-cap-tag">热更新</span>
+                        )}
+                      </div>
+                      <div className="nc-row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                        {updateState?.status === 'available' && (
+                          <button
+                            type="button"
+                            className="nc-btn nc-btn-cta"
+                            style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                            onClick={() => void startAppUpdate()}
+                          >
+                            <ArrowDownToLine size={11} /> 更新至 v{updateState.latestVersion}
+                          </button>
+                        )}
+                        {updateState?.status === 'ready-to-restart' && (
+                          <button
+                            type="button"
+                            className="nc-btn nc-btn-cta"
+                            style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                            onClick={() => void restartToApplyUpdate()}
+                          >
+                            <RotateCw size={11} /> 重启应用更新
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="nc-btn"
+                          style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                          disabled={
+                            updateState?.status === 'checking' ||
+                            updateState?.status === 'downloading' ||
+                            updateState?.status === 'installing'
+                          }
+                          onClick={() => void checkForUpdates(true)}
+                        >
+                          {updateState?.status === 'checking' ? (
+                            <>
+                              <Loader2 size={11} className="nc-spin" /> 检查中…
+                            </>
+                          ) : (
+                            <>
+                              <RefreshCw size={11} /> 检查更新
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="nc-btn"
+                          style={{ height: 24, padding: '0 8px', fontSize: 11 }}
+                          aria-expanded={updateSourceExpanded}
+                          onClick={() => setUpdateSourceExpanded((v) => !v)}
+                        >
+                          更新源
+                          <ChevronDown
+                            size={11}
+                            className={`mc-chevron ${updateSourceExpanded ? 'is-open' : ''}`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    {updateState && (
+                      <div className="mc-update-settings-meta">
+                        <span>
+                          {updateState.status === 'up-to-date'
+                            ? '当前已是最新版本'
+                            : updateState.status === 'available'
+                              ? `发现新版本 v${updateState.latestVersion}`
+                              : updateState.status === 'downloading'
+                                ? `正在下载更新（${updateState.percent}%）`
+                                : updateState.status === 'installing'
+                                  ? '正在校验并安装更新…'
+                                  : updateState.status === 'ready-to-restart'
+                                    ? `v${updateState.stagedVersion} 已安装，重启后生效`
+                                    : updateState.status === 'shell-upgrade-required'
+                                      ? `v${updateState.latestVersion} 需下载新版安装包`
+                                      : updateState.status === 'error' && updateState.error
+                                        ? updateState.error
+                                        : updateState.configured
+                                          ? `GitHub 源：${updateState.sourceInput || updateState.manifestUrl}`
+                                          : '未配置 GitHub 仓库（展开「更新源」填写 owner/repo）'}
+                        </span>
+                        {updateState.releasePageUrl && (
+                          <button
+                            type="button"
+                            className="mc-inline-link-btn"
+                            onClick={() => void openUpdateReleaseUrl(updateState.releasePageUrl || undefined)}
+                          >
+                            Releases <ExternalLink size={10} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {updateSourceExpanded && (
+                      <div className="mc-path-editor" style={{ paddingTop: 2 }}>
+                        <input
+                          className="nc-input"
+                          style={{
+                            height: 28,
+                            fontSize: 11.5,
+                            fontFamily: 'ui-monospace, SFMono-Regular, monospace',
+                          }}
+                          placeholder="owner/meon-canvas 或 https://.../latest.json"
+                          value={updateSourceDraft}
+                          onChange={(e) => setUpdateSourceDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              void setUpdateSource(updateSourceDraft).then((ok) => {
+                                if (ok && updateSourceDraft.trim()) void checkForUpdates(true);
+                              });
+                            }
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="nc-btn nc-btn-cta"
+                          style={{ height: 28, fontSize: 11, flexShrink: 0 }}
+                          onClick={() =>
+                            void setUpdateSource(updateSourceDraft).then((ok) => {
+                              if (ok && updateSourceDraft.trim()) void checkForUpdates(true);
+                            })
+                          }
+                        >
+                          保存并检查
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {desktopClient.isElectron && (
                   <div className="nc-mount-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>

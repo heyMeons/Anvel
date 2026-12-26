@@ -208,6 +208,7 @@ export interface AppConfig {
   chatProvider: ProviderId | null;
   chatModel: string | null;
   devSourceDir: string | null;
+  updateManifestUrl?: string | null;
   cliIntegrations: Record<ProviderId, CliIntegrationConfig>;
 }
 
@@ -346,4 +347,39 @@ export interface LightboxState {
   versions: GeneratedVersion[];
   activeVersionId: string | null;
   singleUrl?: string | null;
+}
+
+export type UpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'installing'
+  | 'ready-to-restart'
+  | 'shell-upgrade-required'
+  | 'error';
+
+export interface UpdateState {
+  status: UpdateStatus;
+  currentVersion: string;
+  bundledVersion: string;
+  shellVersion: string;
+  isHotUpdated: boolean;
+  configured: boolean;
+  sourceInput: string;
+  manifestUrl: string | null;
+  latestVersion: string | null;
+  publishedAt: string | null;
+  notes: string[];
+  releasePageUrl: string | null;
+  bundleSize: number | null;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  error: string | null;
+  errorOrigin: 'silent' | 'manual' | 'download' | null;
+  lastCheckedAt: string | null;
+  stagedVersion: string | null;
+  rolledBackFrom: string | null;
 }

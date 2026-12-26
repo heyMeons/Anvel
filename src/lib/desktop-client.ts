@@ -1,4 +1,4 @@
-import type { DevRuntimeInfo, ServiceStatus } from '../types';
+import type { DevRuntimeInfo, ServiceStatus, UpdateState } from '../types';
 
 export interface PrepareCloseReport {
   ok: boolean;
@@ -33,6 +33,17 @@ export interface MeonDesktopBridge {
   pickDirectory: (options?: { title?: string; defaultPath?: string }) => Promise<string | null>;
   pickFile: (options?: { title?: string; defaultPath?: string }) => Promise<string | null>;
   openPathInOs: (targetPath: string) => Promise<string>;
+
+  getUpdateState?: () => Promise<UpdateState>;
+  checkForUpdates?: (options?: { manual?: boolean }) => Promise<UpdateState>;
+  downloadAndInstallUpdate?: (options?: {
+    autoRestart?: boolean;
+  }) => Promise<{ state: UpdateState; restarted?: boolean; deferred?: boolean; reason?: string }>;
+  cancelUpdateDownload?: () => Promise<UpdateState>;
+  restartToApplyUpdate?: () => Promise<{ restarted: boolean; canceled?: boolean }>;
+  setUpdateSource?: (source: string | null) => Promise<UpdateState>;
+  openUpdateReleaseUrl?: (url?: string) => Promise<{ opened: boolean; url?: string }>;
+  onUpdateState?: (callback: (state: UpdateState) => void) => () => void;
 }
 
 declare global {
@@ -292,6 +303,52 @@ class DesktopClient {
   async openPathInOs(targetPath: string): Promise<string> {
     if (!window.meonDesktop) return '';
     return window.meonDesktop.openPathInOs(targetPath);
+  }
+
+  async getUpdateState(): Promise<UpdateState | null> {
+    if (!window.meonDesktop?.getUpdateState) return null;
+    return window.meonDesktop.getUpdateState();
+  }
+
+  async checkForUpdates(options?: { manual?: boolean }): Promise<UpdateState | null> {
+    if (!window.meonDesktop?.checkForUpdates) return null;
+    return window.meonDesktop.checkForUpdates(options);
+  }
+
+  async downloadAndInstallUpdate(options?: {
+    autoRestart?: boolean;
+  }): Promise<{ state: UpdateState; restarted?: boolean; deferred?: boolean; reason?: string } | null> {
+    if (!window.meonDesktop?.downloadAndInstallUpdate) return null;
+    return window.meonDesktop.downloadAndInstallUpdate(options);
+  }
+
+  async cancelUpdateDownload(): Promise<UpdateState | null> {
+    if (!window.meonDesktop?.cancelUpdateDownload) return null;
+    return window.meonDesktop.cancelUpdateDownload();
+  }
+
+  async restartToApplyUpdate(): Promise<{ restarted: boolean; canceled?: boolean }> {
+    if (!window.meonDesktop?.restartToApplyUpdate) return { restarted: false };
+    return window.meonDesktop.restartToApplyUpdate();
+  }
+
+  async setUpdateSource(source: string | null): Promise<UpdateState | null> {
+    if (!window.meonDesktop?.setUpdateSource) return null;
+    return window.meonDesktop.setUpdateSource(source);
+  }
+
+  async openUpdateReleaseUrl(url?: string): Promise<void> {
+    if (window.meonDesktop?.openUpdateReleaseUrl) {
+      await window.meonDesktop.openUpdateReleaseUrl(url);
+      return;
+    }
+    if (url && /^https:\/\//i.test(url)) {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  }
+
+  onUpdateState(cb: (state: UpdateState) => void): () => void {
+    return window.meonDesktop?.onUpdateState?.(cb) || (() => {});
   }
 
   async request<T>(method: 'GET' | 'POST', pathname: string, body?: Record<string, unknown>): Promise<T> {

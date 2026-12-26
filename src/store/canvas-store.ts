@@ -40,6 +40,7 @@ import type {
   ProviderTestResult,
   RuntimeInfo,
   SettingsTab,
+  UpdateState,
 } from '../types';
 
 const CLIENT_ID = `client-${Math.random().toString(36).slice(2, 10)}`;
@@ -166,6 +167,9 @@ interface CanvasStoreState {
   theme: 'dark' | 'light';
   devRuntime: DevRuntimeInfo | null;
   serverChangedHint: string | null;
+  updateState: UpdateState | null;
+  dismissedUpdateVersion: string | null;
+  updateRestartDeferredReason: string | null;
 
   // Workspace & nested folder / board navigation
   workspaceDir: string;
@@ -230,6 +234,13 @@ interface CanvasStoreState {
   toggleTheme: () => void;
   setDevSourceDir: (dirPath: string | null) => Promise<void>;
   reloadWindow: () => Promise<void>;
+  checkForUpdates: (manual?: boolean) => Promise<void>;
+  startAppUpdate: () => Promise<void>;
+  cancelAppUpdate: () => Promise<void>;
+  restartToApplyUpdate: () => Promise<void>;
+  dismissUpdateCard: () => void;
+  setUpdateSource: (source: string) => Promise<boolean>;
+  openUpdateReleaseUrl: (url?: string) => Promise<void>;
 
   // Nested folder & board actions
   listDir: (dirPath?: string) => Promise<void>;
@@ -818,6 +829,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   theme: 'dark',
   devRuntime: null,
   serverChangedHint: null,
+  updateState: null,
+  dismissedUpdateVersion: null,
+  updateRestartDeferredReason: null,
 
   workspaceDir: '',
   currentDirPath: '',
@@ -919,6 +933,96 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     await desktopClient.reloadWindow();
   },
 
+  checkForUpdates: async (manual = true) => {
+    if (!desktopClient.isElectron) {
+      get().pushToast('info', '仅桌面端支持在线检查与自动更新');
+      return;
+    }
+    try {
+      const next = await desktopClient.checkForUpdates({ manual });
+      if (!next) return;
+      set((s) => ({
+        updateState: next,
+        dismissedUpdateVersion:
+          manual && (next.status === 'available' || next.status === 'shell-upgrade-required' || next.status === 'ready-to-restart')
+            ? null
+            : s.dismissedUpdateVersion,
+      }));
+      if (manual) {
+        if (next.status === 'up-to-date') {
+          get().pushToast('success', `当前已是最新版本 v${next.currentVersion}`);
+        } else if (next.status === 'error' && next.error) {
+          get().pushToast('error', next.error);
+        }
+      }
+    } catch (err) {
+      if (manual) {
+        get().pushToast('error', err instanceof Error ? err.message : String(err));
+      }
+    }
+  },
+
+  startAppUpdate: async () => {
+    if (!desktopClient.isElectron) return;
+    set({ dismissedUpdateVersion: null, updateRestartDeferredReason: null });
+    try {
+      await flushSaveNow(get()).catch(() => {});
+      const res = await desktopClient.downloadAndInstallUpdate({ autoRestart: true });
+      if (!res) return;
+      set({
+        updateState: res.state,
+        updateRestartDeferredReason: res.deferred && res.reason ? res.reason : null,
+      });
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  cancelAppUpdate: async () => {
+    const next = await desktopClient.cancelUpdateDownload();
+    if (next) set({ updateState: next });
+  },
+
+  restartToApplyUpdate: async () => {
+    try {
+      await flushSaveNow(get()).catch(() => {});
+      await desktopClient.restartToApplyUpdate();
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  dismissUpdateCard: () => {
+    const cur = get().updateState;
+    const key = cur?.latestVersion || cur?.stagedVersion || '__error__';
+    set({ dismissedUpdateVersion: key });
+  },
+
+  setUpdateSource: async (source: string) => {
+    try {
+      const next = await desktopClient.setUpdateSource(source.trim() || null);
+      if (next) {
+        set({ updateState: next, dismissedUpdateVersion: null });
+      }
+      get().pushToast(
+        'success',
+        source.trim() ? '已保存 GitHub 更新源' : '已恢复默认更新源'
+      );
+      return true;
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+      return false;
+    }
+  },
+
+  openUpdateReleaseUrl: async (url?: string) => {
+    try {
+      await desktopClient.openUpdateReleaseUrl(url);
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
   initialize: async () => {
     // Cleanup any previous listeners
     for (const u of unsubs) u();
@@ -961,12 +1065,35 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       desktopClient.onServerChanged((info) => {
         set({ serverChangedHint: info.file });
       }),
+      desktopClient.onUpdateState((nextState) => {
+        set((s) => {
+          const prevVer = s.updateState?.latestVersion;
+          const versionChanged = Boolean(nextState.latestVersion && nextState.latestVersion !== prevVer);
+          return {
+            updateState: nextState,
+            dismissedUpdateVersion: versionChanged ? null : s.dismissedUpdateVersion,
+          };
+        });
+      }),
       desktopClient.onPrepareClose(() => get().prepareForClose())
     );
 
-    const devInfo = await desktopClient.getDevRuntimeInfo();
-    const status = await desktopClient.getServiceStatus();
-    set({ devRuntime: devInfo, initialized: true });
+    const [devInfo, status, initialUpdateState] = await Promise.all([
+      desktopClient.getDevRuntimeInfo(),
+      desktopClient.getServiceStatus(),
+      desktopClient.getUpdateState(),
+    ]);
+    set({
+      devRuntime: devInfo,
+      updateState: initialUpdateState,
+      initialized: true,
+    });
+    if (initialUpdateState?.rolledBackFrom) {
+      get().pushToast(
+        'info',
+        `已自动回退至稳定版本 v${initialUpdateState.currentVersion}（v${initialUpdateState.rolledBackFrom} 启动异常）`
+      );
+    }
 
     // If Electron already has an awakened running service (e.g. reopened window on macOS), enter ProjectHub directly
     if (status.running && status.httpOrigin && status.token) {

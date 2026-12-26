@@ -1,5 +1,19 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 00:55 — Meon Canvas 1.14：跨平台 GitHub Releases 一键自动更新（防变砖热更新架构 + 右下角更新弹窗 + 开源发版流水线）
+- **改动步骤**：
+  1. **零依赖跨平台更新内核与防变砖启动器**：新增 `desktop/update-archive.mjs`（纯 Node POSIX ustar `.tar.gz` 打包/安全解压，支持 >100 字节长路径并严格拦截路径穿越/符号链接/gzip 炸弹、semver 比较与 HTTPS/回环 URL 校验）、`desktop/updater.mjs`（`UpdateManager`、SHA-256 严格校验、流式下载进度、外部更新目录原子写入、`minShellVersion` 底层壳版本检测、双阶段启动验证与崩溃自动回退/黑名单）及不可变薄入口 `desktop/boot.mjs`（`package.json` 入口切换为 `desktop/boot.mjs` 并升至 `v1.14.0`，热更新包写入 `userData/updates/`，彻底不改写 macOS `app.asar` 与 Windows 占用 `.exe`，不破坏应用签名）。
+  2. **主进程更新 IPC 与安全重启接入**：重构 `desktop/main.mjs` 导出 `startDesktopApp(bootCtx)`，使用 Electron `net.fetch`（自动继承系统代理）拉取 GitHub Releases 的 `latest.json` 与 302 重定向更新包；新增启动 4 秒静默检查与每 6 小时周期巡检；下载校验完成后自动调用 `inspectShutdownWork` 落盘未保存编辑并在无运行中任务时通过 `app.releaseSingleInstanceLock()` + `app.relaunch()` 平滑重启（有任务运行则优雅滞留至 `ready-to-restart` 由用户决定重启时机）；扩展 `desktop/preload.cjs` 与 `server/config-store.mjs` 持久化 `updateManifestUrl`。
+  3. **右下角更新弹窗与设置页管理入口**：新增 `src/components/UpdateToastCard.tsx` 并挂载至 `src/App.tsx` 全视图（启动页 / 项目库 / 画布），沿用纯中性黑白磨砂玻璃质感（深浅双色自适应，自动避让画布右下角 Agent 按钮、展开的 Agent 对话框与底部工具栏，`z-index: 80` 不遮挡设置/全屏模态框），完整呈现发现新版本、流式下载进度条、校验安装中、就绪重启、需升级整包与失败重试全状态；在 `src/components/SettingsModal.tsx`「目录与服务」新增「软件更新」与可折叠「更新源（`owner/repo` 或 `latest.json`）」配置。
+  4. **开源发版与自动化 CI 流水线**：新增 `scripts/build-update-bundle.mjs`（生成约 416 KB 的 `meon-canvas-bundle-<ver>.tar.gz` + `latest.json`）、`scripts/publish-github-release.mjs`（支持 `--dry-run` 与 `--with-installers`）、`LICENSE`（MIT）与 `README.md`，升级 `.github/workflows/build-release.yml` 在推送 `v*` 标签时自动发布热更新包与 Mac/Windows 安装包至 GitHub Releases。
+  - **自主假设**：按用户指示采用开源路线与 GitHub Releases 分发，默认 `LICENSE` 选用 MIT；由于当前 GitHub 插件待重新登录且尚未确定仓库名，`package.json` 的 `meonUpdate.githubRepo` 先留空，待确认仓库名后一键绑定并发布首个 Release。
+- **涉及范围**：`desktop/update-archive.mjs`、`desktop/updater.mjs`、`desktop/boot.mjs`、`desktop/main.mjs`、`desktop/preload.cjs`、`server/config-store.mjs`、`src/types.ts`、`src/lib/desktop-client.ts`、`src/store/canvas-store.ts`、`src/components/UpdateToastCard.tsx`、`src/components/SettingsModal.tsx`、`src/App.tsx`、`src/styles/app.css`、`scripts/build-update-bundle.mjs`、`scripts/publish-github-release.mjs`、`tests/updater.test.mjs`、`.github/workflows/build-release.yml`、`package.json`、`LICENSE`、`README.md`、`CHANGES.md`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `e054342`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过；`npm test` **37/37** 通过（含新增 tar.gz 安全边界、302 重定向流式下载、SHA-256 篡改拦截、双阶段启动防变砖自动回退与新版整包接管单测）。
+  - 隔离浏览器视觉与交互验收（`1360×860`）：启动页/画布暗亮双主题右下角弹窗、`立即更新` 进度条到就绪重启流转、设置页「软件更新」与展开「更新源」验证通过，并修复了对话框展开与模态框层级避让细节。
+  - 双端重打包、热更新包构建、macOS 签名校验与实包冷启动验收见本次输出。
+
 ## 2026-12-26 17:50 — Meon Canvas 1.13：修复竖图自动整理重叠、重构双击图片全屏沉浸预览（滚轮缩放 + 拖拽平移 + 卡片磨砂胶囊）
 - **改动步骤**：
   1. **修复高大于宽图片节点「自动整理」重叠**：重写 `src/lib/dag.ts`（`resolveNodeLayoutSize` / `autoLayoutNodesClient`）与 `server/dag.mjs`（`autoLayoutNodes`），告别写死的 `240/360` 估算高度；`src/store/canvas-store.ts` 的 `autoLayout` 直接采集实时 DOM `.nc-artboard-wrap` 不受画布缩放影响的 `offsetWidth`/`offsetHeight`（依次回退至 React Flow `node.measured` 及含 `inputSlot`/展开分析面板的类型兜底），纵向按每张卡真实高度 + `64px`（含上方浮动标题呼吸区）累加、横向按列内最大真实宽度 + `100px` 推进，并以父节点垂直中心排序。

@@ -69,6 +69,7 @@ export function createDefaultConfig(workspaceDir) {
     chatProvider: null,
     chatModel: null,
     devSourceDir: null,
+    updateManifestUrl: null,
     cliIntegrations,
   };
 }
@@ -125,6 +126,10 @@ function normalizeConfig(raw, workspaceDir) {
     devSourceDir:
       typeof raw.devSourceDir === 'string' && raw.devSourceDir.trim()
         ? raw.devSourceDir.trim()
+        : null,
+    updateManifestUrl:
+      typeof raw.updateManifestUrl === 'string' && raw.updateManifestUrl.trim()
+        ? raw.updateManifestUrl.trim()
         : null,
     cliIntegrations,
   };

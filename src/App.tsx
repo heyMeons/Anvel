@@ -8,6 +8,7 @@ import { ServiceLauncher } from './components/ServiceLauncher';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
 import { Toolbar } from './components/Toolbar';
+import { UpdateToastCard } from './components/UpdateToastCard';
 import { desktopClient } from './lib/desktop-client';
 import { useCanvasStore } from './store/canvas-store';
 
@@ -114,6 +115,8 @@ export function App() {
         )}
 
         {view !== 'launcher' && <SettingsModal />}
+
+        <UpdateToastCard />
 
         {showLiveBanner && (
           <div className="mc-live-banner nc-glass">
