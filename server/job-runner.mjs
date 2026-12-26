@@ -206,7 +206,6 @@ export class JobRunner {
 
     // Pass 1: validate every target node before creating any queued job records
     const planned = [];
-    const workspaceDir = this.configStore?.workspaceDir || '';
     for (const level of levels) {
       for (const nodeId of level) {
         const resolved = resolveGenerateInputs(canvas.nodes, canvas.edges, nodeId, (id) =>
@@ -217,19 +216,19 @@ export class JobRunner {
         let resolvedForJob = resolved;
 
         if (primarySkill) {
-          const catalogSkill = findSkillInCatalog(primarySkill.skillId, { workspaceDir });
-          const effectiveMode = catalogSkill?.mode || primarySkill.mode || 'prompt';
+          const catalogSkill = findSkillInCatalog(primarySkill.skillId);
+          if (!catalogSkill) {
+            throw new Error(
+              `Skill「${primarySkill.skillName}」不在内置已校验列表中，当前暂不支持本地或外部 Skill`
+            );
+          }
+          const effectiveMode = catalogSkill.mode;
           const sourceImg = resolved.inPlaceSource || resolved.referenceImages[0] || null;
 
           if (effectiveMode === 'local-script') {
             if (!sourceImg?.filePath) {
               throw new Error(
                 `节点「${resolved.title}」还没有可处理的图片，请先上传或生成图片后再应用 Skill「${primarySkill.skillName}」`
-              );
-            }
-            if (!catalogSkill?.installed && !primarySkill.skillDir) {
-              throw new Error(
-                `Skill「${primarySkill.skillName}」当前不可用，请刷新 Skill 商店后重试`
               );
             }
             if (primarySkill.skillId === 'banana-color-fix') {
@@ -428,7 +427,6 @@ export class JobRunner {
                 inputPath: sourceImgForSkill?.filePath || null,
                 basePath: baseAnchor?.filePath || null,
                 jobDir: baseJobDir,
-                workspaceDir: this.configStore?.workspaceDir || '',
                 signal: controller.signal,
                 onProgress: (msg) => {
                   if (!this.disposed && !controller.signal.aborted) {

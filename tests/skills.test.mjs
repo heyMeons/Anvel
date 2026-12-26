@@ -16,7 +16,6 @@ import { demazeRgbaImage, fixBananaColorDriftRgba } from '../server/pixel-repair
 import {
   buildPromptSkillDirectives,
   discoverSkillCatalog,
-  parseSkillFrontmatter,
 } from '../server/skills.mjs';
 import { BoardStorage } from '../server/storage.mjs';
 
@@ -355,30 +354,31 @@ test('resolveGenerateInputs captures attachedSkills and in-place active image ev
   );
 });
 
-test('discoverSkillCatalog reports all 3 built-in Skills as always installed (zero external dependencies)', () => {
+test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-scans local directories', () => {
   const tmpDir = makeTempDir('meon-skill-scan-');
   const prevEnv = process.env.MEON_SKILLS_DIR;
   try {
-    process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'does-not-exist');
     const customDir = path.join(tmpDir, 'skills', 'demo-polish');
     fs.mkdirSync(customDir, { recursive: true });
     fs.writeFileSync(
       path.join(customDir, 'SKILL.md'),
-      `---\nname: Demo Film Polish\ndescription: Cleans AI sheen and balances contrast\n---\n\n# Demo Film Polish\nApply subtle matte finish.\n`,
+      `---\nname: Demo Film Polish\ndescription: Should NOT be auto-imported\n---\n\n# Demo Film Polish\n`,
       'utf8'
     );
-
-    const parsed = parseSkillFrontmatter(fs.readFileSync(path.join(customDir, 'SKILL.md'), 'utf8'));
-    assert.equal(parsed.meta.name, 'Demo Film Polish');
+    process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'skills');
 
     const catalog = discoverSkillCatalog({ workspaceDir: tmpDir });
-    const builtins = catalog.skills.filter((s) => s.source === 'builtin');
-    assert.equal(builtins.length, 3);
-    for (const b of builtins) {
-      assert.equal(b.installed, true, `built-in skill ${b.id} must always be installed out-of-the-box`);
-      assert.equal(b.installHint, null);
+    assert.equal(catalog.skills.length, 3, 'must expose ONLY the 3 curated built-in skills');
+    for (const s of catalog.skills) {
+      assert.equal(s.source, 'builtin');
+      assert.equal(s.installed, true);
+      assert.equal(s.installHint, null);
     }
-    assert.ok(catalog.skills.some((s) => s.id === 'local:demo-film-polish'));
+    assert.equal(
+      catalog.skills.some((s) => s.id.startsWith('local:') || s.name === 'Demo Film Polish'),
+      false,
+      'must never auto-scan or inject local SKILL.md files'
+    );
   } finally {
     if (prevEnv === undefined) delete process.env.MEON_SKILLS_DIR;
     else process.env.MEON_SKILLS_DIR = prevEnv;

@@ -1,5 +1,14 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 03:06 — Skill 商店收口为纯官方内置校验白名单（移除本地目录自动检索）
+- **改动步骤**：
+  1. 移除 `server/skills.mjs` 中全部本地目录扫描（`resolveSkillSearchDirs`、`scanLocalMarkdownSkills`、`parseSkillFrontmatter` 及本地 `SKILL.md` 读取逻辑），`discoverSkillCatalog()` 与 `findSkillInCatalog()` 仅返回经过校验的 3 项内置 Skill（`GPT 迷宫纹去噪`、`GPT 去噪洗图`、`Banana 偏粉校色`），并在 `server/job-runner.mjs` 强制拒绝任何非白名单 Skill 执行。
+  2. 清理 `src/types.ts`、`src/components/SkillStoreModal.tsx` 与 `src/components/nodes/SkillNode.tsx` 中「本地已装」Tab、本地 SKILL.md 徽章及外部安装命令按钮，商店仅保留「全部 / 图像修复 / 质感洗图」与「官方内置」状态文案。
+  3. 更新 `tests/skills.test.mjs` 验证即便本地 `workspaceDir/skills` 与 `MEON_SKILLS_DIR` 存在 `SKILL.md`，目录也严格仅返回 3 项内置 Skill；重建热更新包与 Mac 签名包并平滑重启本机 `Meon Canvas.app`。
+- **涉及范围**：`server/skills.mjs`、`server/job-runner.mjs`、`server/desktop-server.mjs`、`src/types.ts`、`src/components/SkillStoreModal.tsx`、`src/components/nodes/SkillNode.tsx`、`tests/skills.test.mjs`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `3decc6d`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 通过；`npm test` 44/44 全通过；热更新包、Mac 签名包校验与重启验收通过。
+
 ## 2026-12-27 02:55 — 零依赖纯 JS 内置像素去噪/校色引擎 + 设置弹窗版本号与手动检查更新
 - **改动步骤**：
   1. **内置零依赖纯 JS 像素修复引擎（彻底移除 Python / `redskill` / Agent CLI 依赖）**：新增 `server/pixel-codec.mjs`（基于 `node:zlib` 的纯 JS PNG 编解码器，支持 1/2/4/8/16-bit 及 Adam7 交错与 Sub 滤镜压缩 + 零依赖打包版 `server/jpeg-codec.mjs`）与 `server/pixel-repair.mjs`（2×2 奇偶网格消除 + 32×32 重叠窗 Radix-2 2D FFT 亮度频谱迷宫纹去噪 + 孤立亮斑清理，以及纯 JS CIE LAB 三亮度分区 Banana 偏粉校色）；重构 `server/skills.mjs`、`server/job-runner.mjs`、`SkillStoreModal.tsx` 与 `SkillNode.tsx`，使「GPT 迷宫纹去噪」「Banana 偏粉校色」「GPT 去噪洗图」在任意空白 Mac/Windows 机器上全部标记 `installed: true`、开箱即用。

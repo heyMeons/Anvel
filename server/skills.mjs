@@ -1,28 +1,7 @@
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 import { demazeRgbaImage, fixBananaColorDriftRgba } from './pixel-repair.mjs';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PROJECT_ROOT = path.resolve(__dirname, '..');
-const IS_WIN = process.platform === 'win32';
-
-const BUILTIN_SKILL_IDS = new Set([
-  'gpt-demaze-local',
-  'banana-color-fix',
-  'gpt-clean-redraw',
-]);
-
-function isDirectorySafe(dirPath) {
-  if (!dirPath || typeof dirPath !== 'string') return false;
-  try {
-    return fs.existsSync(dirPath) && fs.statSync(dirPath).isDirectory();
-  } catch {
-    return false;
-  }
-}
 
 function isFileSafe(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
@@ -34,67 +13,8 @@ function isFileSafe(filePath) {
 }
 
 /**
- * Candidate directories where optional user-installed Agent Skills (SKILL.md) may live.
- */
-export function resolveSkillSearchDirs(workspaceDir = '') {
-  const candidates = [];
-  const envDir = process.env.MEON_SKILLS_DIR?.trim();
-  if (envDir) {
-    for (const part of envDir.split(path.delimiter)) {
-      if (part.trim()) candidates.push(path.resolve(part.trim()));
-    }
-  }
-  if (workspaceDir) {
-    candidates.push(path.join(path.resolve(workspaceDir), 'skills'));
-  }
-  candidates.push(path.resolve(PROJECT_ROOT, '..', 'skills'));
-  candidates.push(path.join(PROJECT_ROOT, 'skills'));
-  const home = os.homedir();
-  candidates.push(
-    path.join(home, '.gemini', 'config', 'skills'),
-    path.join(home, '.codex', 'skills'),
-    path.join(home, '.claude', 'skills')
-  );
-
-  const seen = new Set();
-  const existing = [];
-  for (const dir of candidates) {
-    const norm = IS_WIN ? dir.toLowerCase() : dir;
-    if (seen.has(norm)) continue;
-    seen.add(norm);
-    if (isDirectorySafe(dir)) {
-      existing.push(dir);
-    }
-  }
-  return existing;
-}
-
-/**
- * Parse lightweight YAML frontmatter from a SKILL.md file.
- */
-export function parseSkillFrontmatter(markdown) {
-  const raw = String(markdown || '');
-  const match = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-  if (!match) {
-    return { meta: {}, body: raw.trim() };
-  }
-  const meta = {};
-  const lines = match[1].split(/\r?\n/);
-  for (const line of lines) {
-    const kv = line.match(/^([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
-    if (!kv) continue;
-    const key = kv[1].trim();
-    let val = kv[2].trim();
-    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
-      val = val.slice(1, -1);
-    }
-    meta[key] = val;
-  }
-  return { meta, body: match[2].trim() };
-}
-
-/**
- * Built-in zero-dependency Skills: always ready out-of-the-box on any blank macOS/Windows machine.
+ * Curated, verified built-in Skills ONLY.
+ * No local filesystem scanning and no external/unverified skill imports.
  */
 function buildBuiltinCatalog() {
   return [
@@ -196,82 +116,22 @@ function buildBuiltinCatalog() {
   ];
 }
 
-function scanLocalMarkdownSkills(searchDirs) {
-  const items = [];
-  const seenIds = new Set(BUILTIN_SKILL_IDS);
-
-  for (const root of searchDirs) {
-    let entries = [];
-    try {
-      entries = fs.readdirSync(root, { withFileTypes: true });
-    } catch {
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const skillDir = path.join(root, entry.name);
-      // Skip external Python toolkit duplicates since GPT demaze & Banana color-fix are built-in zero-dep
-      if (isFileSafe(path.join(skillDir, 'scripts', 'gpt_demaze.py'))) continue;
-
-      const skillMd = path.join(skillDir, 'SKILL.md');
-      if (!isFileSafe(skillMd)) continue;
-
-      try {
-        const content = fs.readFileSync(skillMd, 'utf8');
-        const { meta } = parseSkillFrontmatter(content);
-        const slug = String(meta.name || entry.name)
-          .trim()
-          .replace(/[^A-Za-z0-9_-]+/g, '-')
-          .toLowerCase();
-        if (slug === 'repair-ai-image-quality') continue;
-        const id = `local:${slug || entry.name}`;
-        if (seenIds.has(id)) continue;
-        seenIds.add(id);
-
-        const title = String(meta.name || entry.name).trim();
-        const desc = String(meta.description || '本机已安装的 Agent Skill（SKILL.md）').trim();
-        items.push({
-          id,
-          name: title,
-          shortName: title.length > 12 ? `${title.slice(0, 12)}…` : title,
-          description: desc.slice(0, 180),
-          category: 'local',
-          mode: 'prompt',
-          source: 'local',
-          installed: true,
-          installHint: null,
-          skillDir,
-          tags: ['本地 SKILL.md', '支持前后对比'],
-          paramsSchema: [],
-        });
-      } catch {
-        // Skip unreadable skill files
-      }
-    }
-  }
-  return items;
-}
-
 /**
- * Return the merged Skill Store catalog (built-in zero-dep + locally discovered SKILL.md skills).
+ * Return ONLY the curated, verified built-in Skill catalog.
  */
-export function discoverSkillCatalog({ workspaceDir = '' } = {}) {
-  const searchDirs = resolveSkillSearchDirs(workspaceDir);
-  const builtins = buildBuiltinCatalog();
-  const locals = scanLocalMarkdownSkills(searchDirs);
+export function discoverSkillCatalog() {
   return {
-    skills: [...builtins, ...locals],
-    scannedDirs: searchDirs,
+    skills: buildBuiltinCatalog(),
   };
 }
 
-export function findSkillInCatalog(skillId, { workspaceDir = '' } = {}) {
-  const { skills } = discoverSkillCatalog({ workspaceDir });
+export function findSkillInCatalog(skillId) {
+  const { skills } = discoverSkillCatalog();
   return skills.find((s) => s.id === skillId) || null;
 }
 
 /**
- * Compile prompt-mode Skill instructions into positive & negative prompt augmentation.
+ * Compile built-in prompt-mode Skill instructions into positive & negative prompt augmentation.
  */
 export function buildPromptSkillDirectives(skillItem, params = {}, userPrompt = '') {
   if (!skillItem) {
@@ -297,22 +157,6 @@ export function buildPromptSkillDirectives(skillItem, params = {}, userPrompt = 
     const negativePrompt =
       'maze noise, worm artifacts, diagonal crosshatch, glitter speckles, oversharpened halos, artificial film grain, muddy shadows, blotchy flat backgrounds';
     return { prompt, negativePrompt, preferCrossModel };
-  }
-
-  // Generic local SKILL.md prompt injection
-  if (skillItem.skillDir && isFileSafe(path.join(skillItem.skillDir, 'SKILL.md'))) {
-    const raw = fs.readFileSync(path.join(skillItem.skillDir, 'SKILL.md'), 'utf8');
-    const { body } = parseSkillFrontmatter(raw);
-    const trimmedGuide = body.slice(0, 2600);
-    const extra = String(userPrompt || '').trim();
-    const prompt = [
-      `Apply the following local Skill "${skillItem.name}" to the reference image (@图1) while faithfully preserving the core subject and composition unless the skill instructs otherwise:`,
-      trimmedGuide,
-      extra ? `User request: ${extra}` : '',
-    ]
-      .filter(Boolean)
-      .join('\n\n');
-    return { prompt, negativePrompt: '', preferCrossModel: false };
   }
 
   return { prompt: userPrompt, negativePrompt: '', preferCrossModel: false };

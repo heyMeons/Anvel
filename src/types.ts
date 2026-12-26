@@ -25,7 +25,7 @@ export interface GenerateInputSlot {
 }
 
 export type SkillMode = 'local-script' | 'prompt';
-export type SkillCategory = 'repair' | 'enhance' | 'local';
+export type SkillCategory = 'repair' | 'enhance';
 
 export interface SkillParamSchema {
   key: string;
@@ -45,7 +45,7 @@ export interface SkillCatalogItem {
   description: string;
   category: SkillCategory;
   mode: SkillMode;
-  source: 'builtin' | 'local';
+  source: 'builtin';
   installed: boolean;
   installHint?: string | null;
   skillDir?: string | null;

@@ -1,8 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  Check,
-  Copy,
-  FileCode2,
   Loader2,
   Palette,
   Plus,
@@ -21,14 +18,12 @@ const STORE_TABS: Array<{ id: StoreTab; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'repair', label: '图像修复' },
   { id: 'enhance', label: '质感洗图' },
-  { id: 'local', label: '本地已装' },
 ];
 
 function renderSkillIcon(skill: SkillCatalogItem) {
   if (skill.id === 'gpt-demaze-local') return <Wand2 size={16} />;
   if (skill.id === 'banana-color-fix') return <Palette size={16} />;
-  if (skill.id === 'gpt-clean-redraw') return <Sparkles size={16} />;
-  return <FileCode2 size={16} />;
+  return <Sparkles size={16} />;
 }
 
 export function SkillStoreModal() {
@@ -38,11 +33,9 @@ export function SkillStoreModal() {
   const skillsLoading = useCanvasStore((s) => s.skillsLoading);
   const fetchSkillsCatalog = useCanvasStore((s) => s.fetchSkillsCatalog);
   const addSkillNodeFromCatalog = useCanvasStore((s) => s.addSkillNodeFromCatalog);
-  const pushToast = useCanvasStore((s) => s.pushToast);
 
   const [tab, setTab] = useState<StoreTab>('all');
   const [query, setQuery] = useState('');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -70,18 +63,6 @@ export function SkillStoreModal() {
 
   if (!open) return null;
 
-  const handleCopyInstall = async (skill: SkillCatalogItem) => {
-    if (!skill.installHint) return;
-    try {
-      await navigator.clipboard.writeText(skill.installHint);
-      setCopiedId(skill.id);
-      pushToast('success', `已复制安装命令：${skill.installHint}`);
-      setTimeout(() => setCopiedId((cur) => (cur === skill.id ? null : cur)), 1800);
-    } catch {
-      pushToast('error', '复制失败');
-    }
-  };
-
   return (
     <div
       className="nc-lightbox-backdrop mc-skill-store-backdrop"
@@ -106,7 +87,7 @@ export function SkillStoreModal() {
             <button
               type="button"
               className="nc-tool-btn"
-              title="重新扫描本地 Skills"
+              title="刷新内置 Skills"
               aria-label="刷新技能列表"
               disabled={skillsLoading}
               onClick={() => void fetchSkillsCatalog()}
@@ -130,7 +111,7 @@ export function SkillStoreModal() {
             <input
               type="text"
               className="nc-input mc-skill-search-input"
-              placeholder="搜索去噪、偏粉校色、洗图或本地 Skill…"
+              placeholder="搜索去噪、偏粉校色、洗图…"
               value={query}
               autoFocus
               onChange={(e) => setQuery(e.target.value)}
@@ -164,7 +145,7 @@ export function SkillStoreModal() {
           {skillsLoading && skillsCatalog.length === 0 ? (
             <div className="mc-skill-store-empty">
               <Loader2 size={18} className="nc-spin" />
-              <span>正在扫描内置与本机 Skills…</span>
+              <span>正在加载内置 Skills…</span>
             </div>
           ) : filtered.length === 0 ? (
             <div className="mc-skill-store-empty">
@@ -173,11 +154,7 @@ export function SkillStoreModal() {
           ) : (
             filtered.map((skill) => {
               const modeBadge =
-                skill.mode === 'local-script'
-                  ? '内置像素引擎'
-                  : skill.source === 'local'
-                    ? '本地 SKILL.md'
-                    : '指令洗图';
+                skill.mode === 'local-script' ? '内置像素引擎' : '指令洗图';
               return (
                 <article
                   key={skill.id}
@@ -191,14 +168,8 @@ export function SkillStoreModal() {
                         <span className="mc-skill-card-name">{skill.name}</span>
                         <span className="mc-cap-tag">{modeBadge}</span>
                       </div>
-                      <span
-                        className={`mc-skill-ready-label ${skill.installed ? 'is-ready' : 'is-missing'}`}
-                      >
-                        {skill.installed
-                          ? skill.mode === 'local-script'
-                            ? '开箱即用 · 零依赖'
-                            : '已就绪'
-                          : '未安装'}
+                      <span className="mc-skill-ready-label is-ready">
+                        {skill.mode === 'local-script' ? '官方内置 · 开箱即用' : '官方内置 · 已就绪'}
                       </span>
                     </div>
                   </div>
@@ -214,17 +185,6 @@ export function SkillStoreModal() {
                   </div>
 
                   <div className="mc-skill-card-actions">
-                    {!skill.installed && skill.installHint && (
-                      <button
-                        type="button"
-                        className="nc-btn mc-skill-action-btn"
-                        title={`复制：${skill.installHint}`}
-                        onClick={() => void handleCopyInstall(skill)}
-                      >
-                        {copiedId === skill.id ? <Check size={11} /> : <Copy size={11} />}
-                        {copiedId === skill.id ? '已复制' : '复制安装命令'}
-                      </button>
-                    )}
                     <button
                       type="button"
                       className="nc-btn nc-btn-cta mc-skill-action-btn"
@@ -241,7 +201,7 @@ export function SkillStoreModal() {
         </div>
 
         <div className="mc-skill-store-foot">
-          <span>添加到画布后，从 Skill 节点右侧 + 连线至目标图片节点，运行即可在原图生成并支持双击中轴线对比。</span>
+          <span>仅提供经官方校验的内置 Skill。添加到画布后从右侧 + 连线至图片节点即可原图生成并双击对比。</span>
         </div>
       </div>
     </div>

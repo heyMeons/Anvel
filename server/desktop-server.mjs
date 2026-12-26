@@ -731,9 +731,9 @@ export async function startDesktopServer({
         return;
       }
 
-      // ---- Skills Store Catalog (built-in + local SKILL.md discovery) ----
+      // ---- Skills Store Catalog (curated verified built-in Skills ONLY) ----
       if (pathname === '/api/skills' && req.method === 'GET') {
-        const catalog = discoverSkillCatalog({ workspaceDir: configStore.workspaceDir });
+        const catalog = discoverSkillCatalog();
         sendJson(req, res, 200, catalog);
         return;
       }
