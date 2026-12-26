@@ -22,6 +22,7 @@ import {
   Sparkles,
   Square,
   Type,
+  Wand2,
   X,
   Zap,
 } from 'lucide-react';
@@ -137,6 +138,24 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const [dockPanel, setDockPanel] = useState<DockPanelState>(null);
   const [activeChip, setActiveChip] = useState<string | null>(null);
   const [versionsExpanded, setVersionsExpanded] = useState(false);
+
+  const connectedSkills = useMemo(() => {
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    return edges
+      .filter((e) => e.target === id && nodeMap.get(e.source)?.type === 'skill')
+      .map((e) => {
+        const src = nodeMap.get(e.source);
+        if (!src || src.type !== 'skill') return null;
+        return {
+          edgeId: e.id,
+          nodeId: src.id,
+          skillId: src.data.skillId,
+          skillName: src.data.skillName || src.data.title || 'Skill',
+          mode: src.data.mode,
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  }, [nodes, edges, id]);
 
   const refItems = useMemo(() => resolveImageInputsPreview(nodes, edges, id), [nodes, edges, id]);
   // Each wired prompt input (prompt / concat node, or one analysis dimension of an image) as its own chip
@@ -466,6 +485,14 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
             {refItems.length} 图参考
           </span>
         )}
+        {connectedSkills.length > 0 && (
+          <span
+            className="nc-pill nc-skill-attached-pill"
+            title={`已连接 Skill：${connectedSkills.map((s) => s.skillName).join('、')}`}
+          >
+            <Wand2 size={10} /> {connectedSkills[0].skillName}
+          </span>
+        )}
       </div>
 
       {/* Stacked multi-version deck peeking behind active top card */}
@@ -612,6 +639,24 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               </div>
             )}
 
+            {activeVersion.skillMeta?.sourceUrl && (
+              <div className="nc-corner-slot nc-corner-tr nc-corner-hover-only">
+                <button
+                  type="button"
+                  className="nc-corner-pill nc-glass nodrag"
+                  data-action="open-compare-preview"
+                  title="双击图片或点击进入中轴线前后对比"
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openMediaLightbox();
+                  }}
+                >
+                  <Wand2 size={11} /> 对比前后
+                </button>
+              </div>
+            )}
+
             <div
               className={`nc-corner-slot nc-corner-bl ${analysisExpanded || isAnalyzing ? 'is-pinned' : ''}`}
             >
@@ -752,8 +797,33 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
           onMouseDown={(e) => e.stopPropagation()}
         >
           <div className="nc-prompt-dock nc-glass">
-            {(refItems.length > 0 || promptInputs.length > 0 || !hasImage) && (
+            {(refItems.length > 0 || promptInputs.length > 0 || connectedSkills.length > 0 || !hasImage) && (
               <div className="nc-ref-filmstrip">
+                {connectedSkills.map((sk) => (
+                  <div
+                    key={sk.edgeId}
+                    className="nc-ref-chip nc-ref-chip-skill"
+                    title={`Skill：${sk.skillName}`}
+                  >
+                    <span className="nc-ref-chip-icon">
+                      <Wand2 size={11} />
+                    </span>
+                    <span className="nc-ref-chip-label">{sk.skillName}</span>
+                    <button
+                      type="button"
+                      className="nc-ref-chip-remove"
+                      aria-label="断开此 Skill"
+                      data-action="remove-skill-input"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        removeEdges([sk.edgeId]);
+                      }}
+                    >
+                      <X size={9} strokeWidth={2.4} />
+                    </button>
+                  </div>
+                ))}
+
                 {refItems.map((ref) => {
                   const chipKey = `img:${ref.nodeId}:${ref.assetId}`;
                   return (
@@ -966,7 +1036,15 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   className="nc-btn nc-btn-cta nodrag"
                   onClick={() => void runNodes([id])}
                 >
-                  <Zap size={12} /> 生成
+                  {connectedSkills.length > 0 ? (
+                    <>
+                      <Wand2 size={12} /> 应用 Skill
+                    </>
+                  ) : (
+                    <>
+                      <Zap size={12} /> 生成
+                    </>
+                  )}
                 </button>
               )}
 

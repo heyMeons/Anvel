@@ -40,6 +40,7 @@ import type {
   ProviderTestResult,
   RuntimeInfo,
   SettingsTab,
+  SkillCatalogItem,
   UpdateState,
 } from '../types';
 
@@ -214,6 +215,10 @@ interface CanvasStoreState {
   searchOpen: boolean;
   settingsOpen: boolean;
   settingsTab: SettingsTab;
+  skillsCatalog: SkillCatalogItem[];
+  skillsLoading: boolean;
+  skillStoreOpen: boolean;
+  skillStoreSpawnPos: { x: number; y: number } | null;
   runtimeInfo: RuntimeInfo | null;
   past: GraphSnapshot[];
   future: GraphSnapshot[];
@@ -354,6 +359,11 @@ interface CanvasStoreState {
 
   openLightbox: (state: LightboxState) => void;
   closeLightbox: () => void;
+
+  fetchSkillsCatalog: () => Promise<void>;
+  openSkillStore: (spawnPos?: { x: number; y: number } | null) => void;
+  closeSkillStore: () => void;
+  addSkillNodeFromCatalog: (skill: SkillCatalogItem, pos?: { x: number; y: number } | null) => CanvasNode;
 
   analyzeImageNode: (imageNodeId: string) => Promise<void>;
   toggleAnalysisExpanded: (imageNodeId: string) => void;
@@ -592,6 +602,8 @@ const TRANSIENT_UI_RESET = {
   lightbox: null as LightboxState | null,
   shortcutsOpen: false,
   searchOpen: false,
+  skillStoreOpen: false,
+  skillStoreSpawnPos: null as { x: number; y: number } | null,
   past: [] as GraphSnapshot[],
   future: [] as GraphSnapshot[],
   jobs: {} as Record<string, GenerationJob>,
@@ -706,6 +718,20 @@ function makeDefaultNodeData(
       separator: ', ',
       extraText: '',
       slotOrder: [],
+      ...initialData,
+    };
+  }
+  if (type === 'skill') {
+    return {
+      title: 'Skill',
+      skillId: '',
+      skillName: 'Skill',
+      mode: 'prompt',
+      category: 'repair',
+      description: '',
+      params: {},
+      installed: true,
+      skillDir: null,
       ...initialData,
     };
   }
@@ -874,6 +900,10 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   searchOpen: false,
   settingsOpen: false,
   settingsTab: 'models',
+  skillsCatalog: [],
+  skillsLoading: false,
+  skillStoreOpen: false,
+  skillStoreSpawnPos: null,
   runtimeInfo: null,
   past: [],
   future: [],
@@ -2561,10 +2591,25 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const state = get();
     if (!state.activeBoard) return;
 
+    const targetIds =
+      Array.isArray(nodeIds) && nodeIds.length > 0
+        ? nodeIds
+        : state.nodes.filter((n) => n.type === 'generate').map((n) => n.id);
+    const nodeMap = new Map(state.nodes.map((n) => [n.id, n]));
+    const allLocalScriptSkill =
+      targetIds.length > 0 &&
+      targetIds.every((tid) =>
+        state.edges.some((e) => {
+          if (e.target !== tid) return false;
+          const src = nodeMap.get(e.source);
+          return src?.type === 'skill' && src.data.mode === 'local-script';
+        })
+      );
+
     const readyImageGen = state.providers.some(
       (p) => p.connected && p.installed && p.capabilities.imageGen
     );
-    if (!readyImageGen) {
+    if (!allLocalScriptSkill && !readyImageGen) {
       set({ settingsOpen: true });
       state.pushToast('info', '请先在设置中一键接入一个本地 CLI');
       return;
@@ -3126,4 +3171,49 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   openLightbox: (lightbox) => set({ lightbox }),
   closeLightbox: () => set({ lightbox: null }),
+
+  fetchSkillsCatalog: async () => {
+    if (!get().httpOrigin || !get().token) return;
+    set({ skillsLoading: true });
+    try {
+      const res = await desktopClient.request<{ skills: SkillCatalogItem[] }>('GET', '/api/skills');
+      set({ skillsCatalog: Array.isArray(res.skills) ? res.skills : [], skillsLoading: false });
+    } catch {
+      set({ skillsLoading: false });
+    }
+  },
+
+  openSkillStore: (spawnPos = null) => {
+    set({ skillStoreOpen: true, skillStoreSpawnPos: spawnPos });
+    void get().fetchSkillsCatalog();
+  },
+
+  closeSkillStore: () => set({ skillStoreOpen: false, skillStoreSpawnPos: null }),
+
+  addSkillNodeFromCatalog: (skill, pos = null) => {
+    const spawnPos = pos || get().skillStoreSpawnPos || getCenterFlowPos();
+    const defaultParams: Record<string, string | number | boolean> = {};
+    for (const p of skill.paramsSchema || []) {
+      defaultParams[p.key] = p.default;
+    }
+    const created = get().addNode(
+      'skill',
+      spawnPos,
+      {
+        title: skill.name,
+        skillId: skill.id,
+        skillName: skill.name,
+        mode: skill.mode,
+        category: skill.category,
+        description: skill.description,
+        params: defaultParams,
+        installed: skill.installed,
+        skillDir: skill.skillDir || null,
+      },
+      { select: true }
+    );
+    set({ skillStoreOpen: false, skillStoreSpawnPos: null });
+    get().pushToast('info', `已添加「${skill.name}」，拖出右侧 + 连到目标图片节点即可运行`);
+    return created;
+  },
 }));

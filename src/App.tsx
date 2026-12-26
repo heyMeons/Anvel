@@ -7,6 +7,7 @@ import { ProjectHub } from './components/ProjectHub';
 import { ServiceLauncher } from './components/ServiceLauncher';
 import { SettingsModal } from './components/SettingsModal';
 import { ShortcutsModal } from './components/ShortcutsModal';
+import { SkillStoreModal } from './components/SkillStoreModal';
 import { Toolbar } from './components/Toolbar';
 import { UpdateToastCard } from './components/UpdateToastCard';
 import { desktopClient } from './lib/desktop-client';
@@ -110,6 +111,7 @@ export function App() {
             <Toolbar />
             <AgentChatPanel />
             <ShortcutsModal />
+            <SkillStoreModal />
             <LightboxModal />
           </>
         )}

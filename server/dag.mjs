@@ -25,15 +25,18 @@ export function isSlotHandle(handle) {
 export function getHandleChannel(handleId, direction, nodeType) {
   if (typeof handleId === 'string') {
     if (handleId === 'any-in') return 'any';
+    if (handleId === 'skill-out') return 'skill';
     if (handleId.startsWith(SLOT_HANDLE_PREFIX)) return 'image';
     if (handleId.startsWith('prompt')) return 'prompt';
     if (handleId.startsWith('image')) return 'image';
   }
   if (direction === 'source') {
+    if (nodeType === 'skill') return 'skill';
     if (nodeType === 'prompt' || nodeType === 'concat') return 'prompt';
     if (nodeType === 'image' || nodeType === 'generate') return 'image';
   }
   if (direction === 'target') {
+    if (nodeType === 'skill') return null;
     if (nodeType === 'concat' || nodeType === 'prompt') return 'prompt';
     if (nodeType === 'generate') return 'any';
   }
@@ -123,6 +126,17 @@ export function validateEdge(nodes, edges, candidate) {
   }
   if (src.id === tgt.id) {
     return { valid: false, reason: '不能将节点连接到自身' };
+  }
+  if (tgt.type === 'skill') {
+    return { valid: false, reason: 'Skill 节点只能向外连接到生图节点，不能被其他节点连入' };
+  }
+  if (src.type === 'skill') {
+    if (tgt.type !== 'generate') {
+      return { valid: false, reason: 'Skill 节点只能连接到图片 / 生图节点' };
+    }
+    if (isSlotHandle(candidate.targetHandle)) {
+      return { valid: false, reason: '请将 Skill 连接到图片节点左侧主输入口' };
+    }
   }
 
   const srcChannel = getHandleChannel(candidate.sourceHandle, 'source', src.type);
@@ -393,25 +407,89 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
     });
   }
 
-  // 3. In-place img2img fallback: if no external/inline ref was attached and the card holds an uploaded image
-  if (referenceImages.length === 0) {
-    const ownVersions = Array.isArray(genNode.data?.versions) ? genNode.data.versions : [];
-    const ownActive =
-      ownVersions.find((v) => v.id === genNode.data?.activeVersionId) || ownVersions[ownVersions.length - 1];
-    if (ownActive?.provider === 'upload' && ownActive.assetId && !seenKeys.has(`base:${ownActive.assetId}`)) {
-      seenKeys.add(`base:${ownActive.assetId}`);
-      const resolved = typeof assetResolver === 'function' ? assetResolver(ownActive.assetId) : null;
-      referenceImages.push({
+  // Resolve connected Skill nodes (`skill` -> `generate`)
+  const attachedSkills = edges
+    .filter((e) => e.target === generateNodeId && nodeMap.get(e.source)?.type === 'skill')
+    .map((e) => ({ edge: e, sourceNode: nodeMap.get(e.source) }))
+    .filter((item) => Boolean(item.sourceNode))
+    .sort((a, b) => compareNodesByPosition(a.sourceNode, b.sourceNode))
+    .map(({ edge, sourceNode }) => ({
+      edgeId: edge.id,
+      nodeId: sourceNode.id,
+      skillId: String(sourceNode.data?.skillId || '').trim(),
+      skillName: String(sourceNode.data?.skillName || sourceNode.data?.title || 'Skill').trim(),
+      mode: sourceNode.data?.mode === 'local-script' ? 'local-script' : 'prompt',
+      params:
+        sourceNode.data?.params && typeof sourceNode.data.params === 'object'
+          ? { ...sourceNode.data.params }
+          : {},
+      skillDir: typeof sourceNode.data?.skillDir === 'string' ? sourceNode.data.skillDir : null,
+    }))
+    .filter((item) => Boolean(item.skillId));
+
+  // 3. In-place source image (for Skill execution on any existing version, or img2img fallback on uploaded image)
+  const ownVersions = Array.isArray(genNode.data?.versions) ? genNode.data.versions : [];
+  const ownActive =
+    ownVersions.find((v) => v.id === genNode.data?.activeVersionId) || ownVersions[ownVersions.length - 1] || null;
+  let inPlaceSource = null;
+  let baseAnchorSource = null;
+
+  if (ownActive?.assetId) {
+    const resolvedOwn = typeof assetResolver === 'function' ? assetResolver(ownActive.assetId) : null;
+    inPlaceSource = {
+      versionId: ownActive.id,
+      provider: ownActive.provider || '',
+      assetId: ownActive.assetId,
+      file: ownActive.file || ownActive.assetId,
+      url: resolvedOwn?.url || ownActive.url || null,
+      filePath: resolvedOwn?.filePath || null,
+      mimeType: resolvedOwn?.mimeType || null,
+    };
+  }
+
+  if (ownVersions.length >= 2 && ownVersions[0]?.assetId && ownVersions[0].id !== ownActive?.id) {
+    const firstVer = ownVersions[0];
+    const resolvedFirst = typeof assetResolver === 'function' ? assetResolver(firstVer.assetId) : null;
+    baseAnchorSource = {
+      versionId: firstVer.id,
+      assetId: firstVer.assetId,
+      file: firstVer.file || firstVer.assetId,
+      url: resolvedFirst?.url || firstVer.url || null,
+      filePath: resolvedFirst?.filePath || null,
+      mimeType: resolvedFirst?.mimeType || null,
+    };
+  }
+
+  if (attachedSkills.length > 0 && inPlaceSource) {
+    // When running a Skill in-place on a node that already holds an image, put its active image first as @图1
+    if (!seenKeys.has(`base:${inPlaceSource.assetId}`)) {
+      seenKeys.add(`base:${inPlaceSource.assetId}`);
+      referenceImages.unshift({
         index: 1,
         nodeId: genNode.id,
         title: genNode.data?.title || '原图',
-        role: genNode.data?.role || 'reference',
-        assetId: ownActive.assetId,
-        filePath: resolved?.filePath || null,
-        url: resolved?.url || ownActive.url || null,
-        mimeType: resolved?.mimeType || null,
+        role: genNode.data?.role || 'base',
+        assetId: inPlaceSource.assetId,
+        filePath: inPlaceSource.filePath,
+        url: inPlaceSource.url,
+        mimeType: inPlaceSource.mimeType,
+      });
+      referenceImages.forEach((item, idx) => {
+        item.index = idx + 1;
       });
     }
+  } else if (referenceImages.length === 0 && ownActive?.provider === 'upload' && inPlaceSource) {
+    seenKeys.add(`base:${inPlaceSource.assetId}`);
+    referenceImages.push({
+      index: 1,
+      nodeId: genNode.id,
+      title: genNode.data?.title || '原图',
+      role: genNode.data?.role || 'reference',
+      assetId: inPlaceSource.assetId,
+      filePath: inPlaceSource.filePath,
+      url: inPlaceSource.url,
+      mimeType: inPlaceSource.mimeType,
+    });
   }
 
   return {
@@ -421,6 +499,9 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
     negativePrompt,
     referenceImages,
     missingImageNodes,
+    attachedSkills,
+    inPlaceSource,
+    baseAnchorSource,
     aspectRatio: genNode.data?.aspectRatio || 'auto',
     count: Math.min(4, Math.max(1, Math.round(Number(genNode.data?.count) || 1))),
     provider: genNode.data?.provider || '',
@@ -502,6 +583,7 @@ const NODE_ESTIMATED_HEIGHT = {
   image: 240,
   concat: 180,
   generate: 280,
+  skill: 170,
 };
 
 function getPositiveNumber(val) {

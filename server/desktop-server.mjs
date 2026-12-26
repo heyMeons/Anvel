@@ -24,6 +24,7 @@ import {
   getProviderCatalog,
   testProviderConnection,
 } from './providers/index.mjs';
+import { discoverSkillCatalog } from './skills.mjs';
 import { BoardStorage, hydrateJobUrls, readBoardAsset } from './storage.mjs';
 import {
   WorkspaceFs,
@@ -719,6 +720,13 @@ export async function startDesktopServer({
           config,
           providers: getProviderCatalog(configStore),
         });
+        return;
+      }
+
+      // ---- Skills Store Catalog (built-in + local SKILL.md discovery) ----
+      if (pathname === '/api/skills' && req.method === 'GET') {
+        const catalog = discoverSkillCatalog({ workspaceDir: configStore.workspaceDir });
+        sendJson(req, res, 200, catalog);
         return;
       }
 

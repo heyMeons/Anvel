@@ -8,6 +8,11 @@ import {
   pickRecommendedModel,
   runCliProvider,
 } from './providers/index.mjs';
+import {
+  buildPromptSkillDirectives,
+  findSkillInCatalog,
+  runLocalPixelSkill,
+} from './skills.mjs';
 
 export class JobRunner {
   constructor({ storage, broadcast, formatAssetUrl, configStore = null, getCatalog = null, boardPath = '' }) {
@@ -92,7 +97,7 @@ export class JobRunner {
     };
   }
 
-  async #attachVersionToNode(job, imagePath, { summary = '', modelLabel = '' } = {}) {
+  async #attachVersionToNode(job, imagePath, { summary = '', modelLabel = '', skillMeta = null } = {}) {
     const imported = this.storage.importAssetFromFile(imagePath, {
       filename: path.basename(imagePath),
       source: job.provider,
@@ -111,6 +116,7 @@ export class JobRunner {
       model: modelLabel || job.model || 'builtin',
       promptSnapshot: job.resolved?.mergedPrompt || '',
       summary,
+      ...(skillMeta ? { skillMeta } : {}),
     };
 
     await this.#withBoardLock(async () => {
@@ -200,16 +206,102 @@ export class JobRunner {
 
     // Pass 1: validate every target node before creating any queued job records
     const planned = [];
+    const workspaceDir = this.configStore?.workspaceDir || '';
     for (const level of levels) {
       for (const nodeId of level) {
         const resolved = resolveGenerateInputs(canvas.nodes, canvas.edges, nodeId, (id) =>
           this.#resolveAsset(id)
         );
-        if (!resolved.mergedPrompt && resolved.referenceImages.length === 0) {
-          throw new Error(`节点「${resolved.title}」缺少提示词或参考图输入，请先连接输入节点或填写描述`);
+        const primarySkill = resolved.attachedSkills?.[0] || null;
+        let execSpec;
+        let resolvedForJob = resolved;
+
+        if (primarySkill) {
+          const catalogSkill = findSkillInCatalog(primarySkill.skillId, { workspaceDir });
+          const effectiveMode = catalogSkill?.mode || primarySkill.mode || 'prompt';
+          const sourceImg = resolved.inPlaceSource || resolved.referenceImages[0] || null;
+
+          if (effectiveMode === 'local-script') {
+            if (!sourceImg?.filePath) {
+              throw new Error(
+                `节点「${resolved.title}」还没有可处理的图片，请先上传或生成图片后再应用 Skill「${primarySkill.skillName}」`
+              );
+            }
+            if (!catalogSkill?.installed && !primarySkill.skillDir) {
+              throw new Error(
+                `尚未安装本地像素修复工具包：请先运行 ${catalogSkill?.installHint || 'redskill install ebzzhu6666'}，或切换使用内置的「GPT 去噪洗图」Skill`
+              );
+            }
+            if (primarySkill.skillId === 'banana-color-fix') {
+              const baseAnchor =
+                resolved.baseAnchorSource ||
+                resolved.referenceImages.find((r) => r.assetId !== sourceImg.assetId && r.filePath) ||
+                null;
+              if (!baseAnchor?.filePath) {
+                throw new Error(
+                  `「${primarySkill.skillName}」需要原始底图做色彩锚点：请在包含原图+改图多版本的节点上运行，或从上游连入原始底图节点`
+                );
+              }
+            }
+            execSpec = {
+              provider: 'skill-local',
+              model: primarySkill.skillName,
+              binaryPath: null,
+              providerName: primarySkill.skillName,
+              skillExec: {
+                ...primarySkill,
+                mode: 'local-script',
+                skillDir: catalogSkill?.skillDir || primarySkill.skillDir || null,
+              },
+            };
+          } else {
+            const directives = buildPromptSkillDirectives(
+              catalogSkill || primarySkill,
+              primarySkill.params,
+              resolved.mergedPrompt
+            );
+            if (!directives.prompt && resolved.referenceImages.length === 0) {
+              throw new Error(`节点「${resolved.title}」缺少图片或提示词输入，无法运行 Skill「${primarySkill.skillName}」`);
+            }
+            let preferredProvider = resolved.provider;
+            let preferredModel = resolved.model;
+            if (directives.preferCrossModel) {
+              const catalog = this.getCatalog();
+              const sourceProvider = resolved.inPlaceSource?.provider || '';
+              const crossTargetId =
+                sourceProvider === 'antigravity-cli' ? 'codex-cli' : 'antigravity-cli';
+              const crossProvider = pickConnectedProvider(catalog, 'imageGen', crossTargetId);
+              if (crossProvider && crossProvider.id === crossTargetId) {
+                preferredProvider = crossProvider.id;
+                preferredModel = pickRecommendedModel(crossProvider, 'imageGen') || '';
+              }
+            }
+            const cliSpec = this.#resolveExecutableProvider(preferredProvider, preferredModel);
+            execSpec = {
+              ...cliSpec,
+              skillExec: {
+                ...primarySkill,
+                mode: 'prompt',
+                skillDir: catalogSkill?.skillDir || primarySkill.skillDir || null,
+                directives,
+              },
+            };
+            resolvedForJob = {
+              ...resolved,
+              mergedPrompt: directives.prompt,
+              negativePrompt: [resolved.negativePrompt, directives.negativePrompt]
+                .filter(Boolean)
+                .join(', '),
+            };
+          }
+        } else {
+          if (!resolved.mergedPrompt && resolved.referenceImages.length === 0) {
+            throw new Error(`节点「${resolved.title}」缺少提示词或参考图输入，请先连接输入节点或填写描述`);
+          }
+          execSpec = this.#resolveExecutableProvider(resolved.provider, resolved.model);
         }
-        const execSpec = this.#resolveExecutableProvider(resolved.provider, resolved.model);
-        planned.push({ nodeId, resolved, execSpec });
+
+        planned.push({ nodeId, resolved: resolvedForJob, execSpec });
       }
     }
 
@@ -235,7 +327,11 @@ export class JobRunner {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       });
-      jobByNode.set(nodeId, { job, binaryPath: execSpec.binaryPath });
+      jobByNode.set(nodeId, {
+        job,
+        binaryPath: execSpec.binaryPath,
+        skillExec: execSpec.skillExec || null,
+      });
       this.pendingJobIds.add(jobId);
       createdJobs.push(job);
       this.broadcast('job:updated', job);
@@ -260,7 +356,7 @@ export class JobRunner {
           if (!nodeId) break;
           const entry = jobByNode.get(nodeId);
           if (!entry) continue;
-          const { job, binaryPath } = entry;
+          const { job, binaryPath, skillExec } = entry;
 
           const latestJob = this.storage.getJob(job.id);
           if (!latestJob || latestJob.status === 'cancelled') {
@@ -269,98 +365,167 @@ export class JobRunner {
           }
 
           const latestCanvas = this.storage.loadCanvas();
-          const resolved = latestCanvas
+          const freshResolved = latestCanvas
             ? resolveGenerateInputs(latestCanvas.nodes, latestCanvas.edges, nodeId, (id) =>
                 this.#resolveAsset(id)
               )
             : job.resolved;
+          const resolved =
+            skillExec?.mode === 'prompt' && skillExec.directives
+              ? {
+                  ...freshResolved,
+                  mergedPrompt: skillExec.directives.prompt,
+                  negativePrompt: [
+                    freshResolved.negativePrompt,
+                    skillExec.directives.negativePrompt,
+                  ]
+                    .filter(Boolean)
+                    .join(', '),
+                }
+              : freshResolved;
+
+          const sourceImgForSkill = skillExec
+            ? freshResolved.inPlaceSource || freshResolved.referenceImages[0] || null
+            : null;
+          const buildSkillMeta = (metrics = null) =>
+            skillExec
+              ? {
+                  skillId: skillExec.skillId,
+                  skillName: skillExec.skillName,
+                  skillMode: skillExec.mode,
+                  sourceVersionId: sourceImgForSkill?.versionId || null,
+                  sourceAssetId: sourceImgForSkill?.assetId || null,
+                  sourceFile: sourceImgForSkill?.file || sourceImgForSkill?.assetId || null,
+                  sourceUrl: sourceImgForSkill?.url || null,
+                  params: skillExec.params || {},
+                  ...(metrics ? { metrics } : {}),
+                }
+              : null;
 
           const controller = new AbortController();
           this.activeControllers.set(job.id, controller);
           this.#updateJob(job.id, {
             status: 'running',
-            progress: '正在准备执行...',
+            progress: skillExec ? `正在执行 Skill「${skillExec.skillName}」...` : '正在准备执行...',
             resolved: { ...resolved, provider: job.provider, model: job.model },
             startedAt: new Date().toISOString(),
           });
 
           try {
-            const count = Math.min(4, Math.max(1, Math.round(Number(resolved.count) || 1)));
             const baseJobDir = path.join(this.storage.jobsDir, job.id);
             let lastAttached = null;
             let completedCount = 0;
             const shotErrors = [];
 
-            const shotIndices = Array.from({ length: count }, (_, idx) => idx + 1);
-            const shotConcurrency = Math.min(2, count);
-            if (count > 1) {
-              this.#updateJob(job.id, { progress: `并发生成 ${count} 张（同时 ${shotConcurrency} 张）...` });
+            if (skillExec?.mode === 'local-script') {
+              const baseAnchor =
+                freshResolved.baseAnchorSource ||
+                freshResolved.referenceImages.find(
+                  (r) => r.assetId !== sourceImgForSkill?.assetId && r.filePath
+                ) ||
+                null;
+              const result = await runLocalPixelSkill(skillExec, {
+                inputPath: sourceImgForSkill?.filePath || null,
+                basePath: baseAnchor?.filePath || null,
+                jobDir: baseJobDir,
+                workspaceDir: this.configStore?.workspaceDir || '',
+                signal: controller.signal,
+                onProgress: (msg) => {
+                  if (!this.disposed && !controller.signal.aborted) {
+                    this.#updateJob(job.id, { progress: msg });
+                  }
+                },
+              });
+              if (!this.disposed && !controller.signal.aborted) {
+                lastAttached = await this.#attachVersionToNode(job, result.filePath, {
+                  summary: result.summary,
+                  modelLabel: result.modelLabel,
+                  skillMeta: buildSkillMeta(result.metrics || null),
+                });
+                completedCount = 1;
+              }
+            } else {
+              const count = Math.min(4, Math.max(1, Math.round(Number(resolved.count) || 1)));
+              const shotIndices = Array.from({ length: count }, (_, idx) => idx + 1);
+              const shotConcurrency = Math.min(2, count);
+              if (count > 1) {
+                this.#updateJob(job.id, { progress: `并发生成 ${count} 张（同时 ${shotConcurrency} 张）...` });
+              }
+
+              const runShot = async (i) => {
+                if (this.disposed || controller.signal.aborted) return;
+                if (this.storage.getJob(job.id)?.status === 'cancelled') {
+                  controller.abort();
+                  return;
+                }
+                const shotDir = count > 1 ? path.join(baseJobDir, `shot-${i}`) : baseJobDir;
+                const prefix = count > 1 ? `[${i}/${count}] ` : '';
+                try {
+                  const result = await runCliProvider(job.provider, {
+                    binaryPath,
+                    jobDir: shotDir,
+                    assetsDir: this.storage.assetsDir,
+                    prompt: resolved.mergedPrompt,
+                    negativePrompt: resolved.negativePrompt,
+                    aspectRatio: resolved.aspectRatio,
+                    referenceImages: resolved.referenceImages,
+                    model: job.model,
+                    signal: controller.signal,
+                    onProgress: (msg) => {
+                      if (!this.disposed && !controller.signal.aborted) {
+                        this.#updateJob(job.id, { progress: `${prefix}${msg}` });
+                      }
+                    },
+                  });
+                  if (this.disposed || controller.signal.aborted) return;
+                  const attached = await this.#attachVersionToNode(job, result.filePath, {
+                    summary: result.rawOutput,
+                    modelLabel: skillExec
+                      ? `${skillExec.skillName} · ${result.modelLabel || job.model}`
+                      : result.modelLabel,
+                    skillMeta: buildSkillMeta(null),
+                  });
+                  completedCount += 1;
+                  lastAttached = attached;
+                  if (count > 1 && !this.disposed && !controller.signal.aborted) {
+                    this.#updateJob(job.id, {
+                      progress: `已完成 ${completedCount}/${count} 张...`,
+                    });
+                  }
+                } catch (err) {
+                  if (!this.disposed && !controller.signal.aborted) {
+                    shotErrors.push(err);
+                  }
+                }
+              };
+
+              const shotQueue = [...shotIndices];
+              await Promise.all(
+                Array.from({ length: shotConcurrency }, async () => {
+                  while (shotQueue.length > 0 && !this.disposed && !controller.signal.aborted) {
+                    const nextIdx = shotQueue.shift();
+                    if (nextIdx) await runShot(nextIdx);
+                  }
+                })
+              );
             }
 
-            const runShot = async (i) => {
-              if (this.disposed || controller.signal.aborted) return;
-              if (this.storage.getJob(job.id)?.status === 'cancelled') {
-                controller.abort();
-                return;
-              }
-              const shotDir = count > 1 ? path.join(baseJobDir, `shot-${i}`) : baseJobDir;
-              const prefix = count > 1 ? `[${i}/${count}] ` : '';
-              try {
-                const result = await runCliProvider(job.provider, {
-                  binaryPath,
-                  jobDir: shotDir,
-                  assetsDir: this.storage.assetsDir,
-                  prompt: resolved.mergedPrompt,
-                  negativePrompt: resolved.negativePrompt,
-                  aspectRatio: resolved.aspectRatio,
-                  referenceImages: resolved.referenceImages,
-                  model: job.model,
-                  signal: controller.signal,
-                  onProgress: (msg) => {
-                    if (!this.disposed && !controller.signal.aborted) {
-                      this.#updateJob(job.id, { progress: `${prefix}${msg}` });
-                    }
-                  },
-                });
-                if (this.disposed || controller.signal.aborted) return;
-                const attached = await this.#attachVersionToNode(job, result.filePath, {
-                  summary: result.rawOutput,
-                  modelLabel: result.modelLabel,
-                });
-                completedCount += 1;
-                lastAttached = attached;
-                if (count > 1 && !this.disposed && !controller.signal.aborted) {
-                  this.#updateJob(job.id, {
-                    progress: `已完成 ${completedCount}/${count} 张...`,
-                  });
-                }
-              } catch (err) {
-                if (!this.disposed && !controller.signal.aborted) {
-                  shotErrors.push(err);
-                }
-              }
-            };
-
-            const shotQueue = [...shotIndices];
-            await Promise.all(
-              Array.from({ length: shotConcurrency }, async () => {
-                while (shotQueue.length > 0 && !this.disposed && !controller.signal.aborted) {
-                  const nextIdx = shotQueue.shift();
-                  if (nextIdx) await runShot(nextIdx);
-                }
-              })
-            );
-
+            const totalCount =
+              skillExec?.mode === 'local-script'
+                ? 1
+                : Math.min(4, Math.max(1, Math.round(Number(resolved.count) || 1)));
             this.activeControllers.delete(job.id);
             this.pendingJobIds.delete(job.id);
             if (!this.disposed && !controller.signal.aborted) {
               if (lastAttached) {
                 const summary =
-                  count > 1
+                  totalCount > 1
                     ? shotErrors.length > 0
-                      ? `生成完成（成功 ${completedCount}/${count} 张）`
-                      : `生成完成（共 ${count} 张）`
-                    : '生成完成';
+                      ? `生成完成（成功 ${completedCount}/${totalCount} 张）`
+                      : `生成完成（共 ${totalCount} 张）`
+                    : skillExec
+                      ? `Skill「${skillExec.skillName}」完成`
+                      : '生成完成';
                 this.#updateJob(job.id, {
                   status: 'succeeded',
                   progress: summary,

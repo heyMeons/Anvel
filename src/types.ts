@@ -24,6 +24,47 @@ export interface GenerateInputSlot {
   hint: string;
 }
 
+export type SkillMode = 'local-script' | 'prompt';
+export type SkillCategory = 'repair' | 'enhance' | 'local';
+
+export interface SkillParamSchema {
+  key: string;
+  label: string;
+  type: 'range' | 'select' | 'toggle';
+  default: number | string | boolean;
+  min?: number;
+  max?: number;
+  step?: number;
+  options?: Array<{ value: string | number; label: string }>;
+}
+
+export interface SkillCatalogItem {
+  id: string;
+  name: string;
+  shortName: string;
+  description: string;
+  category: SkillCategory;
+  mode: SkillMode;
+  source: 'builtin' | 'local';
+  installed: boolean;
+  installHint?: string | null;
+  skillDir?: string | null;
+  tags: string[];
+  paramsSchema: SkillParamSchema[];
+}
+
+export interface VersionSkillMeta {
+  skillId: string;
+  skillName: string;
+  skillMode: SkillMode;
+  sourceVersionId?: string | null;
+  sourceAssetId?: string | null;
+  sourceFile?: string | null;
+  sourceUrl?: string | null;
+  params?: Record<string, unknown>;
+  metrics?: Record<string, unknown> | null;
+}
+
 export interface GeneratedVersion {
   id: string;
   assetId: string;
@@ -34,6 +75,7 @@ export interface GeneratedVersion {
   model: string;
   promptSnapshot: string;
   summary?: string;
+  skillMeta?: VersionSkillMeta | null;
 }
 
 export interface PromptNodeData extends Record<string, unknown> {
@@ -97,11 +139,24 @@ export interface ImageAnalysis {
   legacy?: boolean;
 }
 
+export interface SkillNodeData extends Record<string, unknown> {
+  title: string;
+  skillId: string;
+  skillName: string;
+  mode: SkillMode;
+  category: SkillCategory;
+  description?: string;
+  params: Record<string, string | number | boolean>;
+  installed?: boolean;
+  skillDir?: string | null;
+}
+
 export type CanvasNode =
   | Node<PromptNodeData, 'prompt'>
   | Node<ImageNodeData, 'image'>
   | Node<ConcatNodeData, 'concat'>
-  | Node<GenerateNodeData, 'generate'>;
+  | Node<GenerateNodeData, 'generate'>
+  | Node<SkillNodeData, 'skill'>;
 
 export type CanvasEdge = Edge;
 

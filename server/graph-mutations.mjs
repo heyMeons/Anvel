@@ -28,9 +28,23 @@ export function hydrateCanvasUrls(canvas, formatAssetUrl) {
       const versions = Array.isArray(node.data?.versions)
         ? node.data.versions.map((v) => {
             const refId = getRefId(v);
+            const skillSrcRef = v.skillMeta?.sourceFile || v.skillMeta?.sourceAssetId || null;
+            const hydratedSkillMeta = v.skillMeta
+              ? {
+                  ...v.skillMeta,
+                  ...(skillSrcRef
+                    ? {
+                        sourceAssetId: skillSrcRef,
+                        sourceFile: skillSrcRef,
+                        sourceUrl: formatAssetUrl(skillSrcRef),
+                      }
+                    : {}),
+                }
+              : undefined;
             return {
               ...v,
               ...(refId ? { assetId: refId, file: refId, url: formatAssetUrl(refId) } : {}),
+              ...(hydratedSkillMeta ? { skillMeta: hydratedSkillMeta } : {}),
             };
           })
         : [];
@@ -77,6 +91,15 @@ export function summarizeCanvasGraph(canvas, storage, formatAssetUrl, boardPath 
         ...base,
         separator: node.data?.separator || ', ',
         extraText: node.data?.extraText || '',
+      };
+    }
+    if (node.type === 'skill') {
+      return {
+        ...base,
+        skillId: node.data?.skillId || '',
+        skillName: node.data?.skillName || base.title,
+        mode: node.data?.mode || 'prompt',
+        params: node.data?.params || {},
       };
     }
     if (node.type === 'image') {
@@ -241,7 +264,11 @@ export function applyCanvasMutations(canvas, operations, storage, formatAssetUrl
       const tgtNode = nodes.find((n) => n.id === item.target);
       const defaultSrcHandle =
         item.sourceHandle ||
-        (srcNode?.type === 'prompt' || srcNode?.type === 'concat' ? 'prompt-out' : 'image-out');
+        (srcNode?.type === 'skill'
+          ? 'skill-out'
+          : srcNode?.type === 'prompt' || srcNode?.type === 'concat'
+            ? 'prompt-out'
+            : 'image-out');
       const defaultTgtHandle =
         item.targetHandle ||
         (tgtNode?.type === 'generate'

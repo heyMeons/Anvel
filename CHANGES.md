@@ -1,5 +1,18 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 02:35 — Meon Canvas 1.15.0：新增单向 Skill 节点、右键 Skill 商店、GPT 迷宫纹去噪就地生成与全屏中轴线前后对比
+- **改动步骤**：
+  1. **后端技能商店与双模式执行引擎（`server/skills.mjs` + `GET /api/skills`）**：新增内置技能目录（像素级 `GPT 迷宫纹去噪`、`Banana 偏粉校色` 与零依赖 MIT 指令洗图 `GPT 去噪洗图`）及本机多路径 `SKILL.md` 自动扫描；已通过 `redskill install ebzzhu6666` 安装并预热本地 Python 像素修复工具包（纯 CPU `numpy/Pillow/OpenCV`，零外部 CLI 依赖即可运行）；支持通过 `bash run.sh`（macOS/Linux）与 `powershell -File run.ps1`（Windows）跨平台调用，并自动返回去噪指标摘要。
+  2. **严格单向 DAG 规则与原图就地生成（`server/dag.mjs`、`src/lib/dag.ts`、`server/job-runner.mjs`、`server/graph-mutations.mjs`）**：新增 `skill` 节点类型，强制仅暴露右侧输出口 `skill-out`、禁止被任何节点连入且仅允许连向 `generate` 图片节点左侧主输入口；`resolveGenerateInputs` 与 `JobRunner` 支持在已有图片的节点上直接就地运行 Skill（兼容上传图与任意 CLI 生图版本，本地像素 Skill 免接 Agent CLI 即可运行），生成结果自动作为新版本追加至原节点并记录 `skillMeta`（含原图引用与 URL 跨端口重水合）。
+  3. **空白右键 Skill 商店与 Skill 节点卡片**：在 `CanvasWorkspace.tsx` 空白右键主菜单与「添加节点」子菜单新增「Skill（商店）」入口；新建 `SkillStoreModal.tsx`（搜索、分类筛选、2 列技能卡片、就绪状态/一键复制安装命令、一键添加到画布）与 `SkillNode.tsx`（仅右侧输出 `+`、去噪强度滑块/细节保留分段/强制处理与跨模型开关、连接计数与一键运行按钮）；`GenerateNode.tsx` 顶部标签与底部 Dock 展示已挂载 Skill 胶囊并将主按钮切换为「应用 Skill」。
+  4. **全屏双击预览可拖拽中轴线前后对比（`LightboxModal.tsx`）**：双击由 Skill 生成的结果版本时自动开启中轴线分屏对比（左侧「生成前 · 原图」`clip-path` 精准裁切，右侧「生成后 · Skill」），支持左右拖拽 `1.5px` 白色中轴线与居中磨砂圆柄（`0–100%`，双击归中，`[`/`]` 微调），且在 `25%–800%` 滚轮缩放与拖拽平移时保持 1:1 像素对齐与等视觉尺寸手柄，底部胶囊新增「对比中 / 前后对比」切换按钮。
+- **涉及范围**：`server/skills.mjs`（新增）、`server/dag.mjs`、`server/job-runner.mjs`、`server/graph-mutations.mjs`、`server/desktop-server.mjs`、`src/types.ts`、`src/lib/dag.ts`、`src/store/canvas-store.ts`、`src/components/nodes/SkillNode.tsx`（新增）、`src/components/SkillStoreModal.tsx`（新增）、`src/components/CanvasWorkspace.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/components/LightboxModal.tsx`、`src/App.tsx`、`src/styles/app.css`、`tests/skills.test.mjs`（新增）、`package.json`、`CHANGES.md`；并在工作区外 `skills/ebzzhu6666` 完成本机去噪技能安装与运行环境预热。
+- **回档锚点**：Git 分支 `main`，基线 Commit `8020f1a`（本次本地检查点 Commit 见 `git log -n 1`，未 `git push`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `882.03 kB` / gzip `251.73 kB`）；`npm test` **41/41** 全部通过（含新增 Skill 单向 DAG 校验、原图就地捕获、`skillMeta` 跨端口 URL 重水合、本地 `SKILL.md` 扫描及真实调用 `ebzzhu6666` 去噪端到端测试）。
+  - 隔离临时目录浏览器端到端验收（`1360×860`，0 控制台报错）：空白右键 → Skill 商店（14 项技能）→ 添加 `GPT 迷宫纹去噪`（验证仅 1 个右侧 `skill-out`、0 左侧端口）→ 拖拽连线至样图节点 → 原图就地运行真实去噪（`0.2s` 产出 `v2 ✦`）→ 双击自动进入全屏中轴线对比，左右拖动 `28% / 72% / 50%` 及滚轮缩放至 `170%` 全程流畅零遮挡。
+  - 热更新包（`release/updates/meon-canvas-bundle-1.15.0.tar.gz`）与 macOS `.app`/`.dmg`（`codesign --verify --deep --strict`）构建验收通过。
+
 ## 2026-12-27 01:52 — 修复 GitHub Actions Windows 测试脚本与 macOS 隐式发布报错（补齐 Release 双端整包）
 - **改动步骤**：
   1. 在 `tests/providers.test.mjs` 新增跨平台 `writeMockCliWrapper`（Windows 生成 `.cmd` 包装器、POSIX 生成 `.sh`）及带 `maxRetries` 的 `safeRmTempDir`，修复 Windows CI 下 `spawn EFTYPE` 与异步 `taskkill` 后清理临时目录 `EBUSY` 导致的测试失败。

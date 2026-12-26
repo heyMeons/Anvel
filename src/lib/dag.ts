@@ -17,18 +17,21 @@ export function getHandleChannel(
   handleId?: string | null,
   direction?: 'source' | 'target',
   nodeType?: string
-): 'prompt' | 'image' | 'any' | null {
+): 'prompt' | 'image' | 'skill' | 'any' | null {
   if (typeof handleId === 'string') {
     if (handleId === 'any-in') return 'any';
+    if (handleId === 'skill-out') return 'skill';
     if (handleId.startsWith(SLOT_HANDLE_PREFIX)) return 'image';
     if (handleId.startsWith('prompt')) return 'prompt';
     if (handleId.startsWith('image')) return 'image';
   }
   if (direction === 'source') {
+    if (nodeType === 'skill') return 'skill';
     if (nodeType === 'prompt' || nodeType === 'concat') return 'prompt';
     if (nodeType === 'image' || nodeType === 'generate') return 'image';
   }
   if (direction === 'target') {
+    if (nodeType === 'skill') return null;
     if (nodeType === 'concat' || nodeType === 'prompt') return 'prompt';
     if (nodeType === 'generate') return 'any';
   }
@@ -108,6 +111,17 @@ export function validateEdgeClient(
   const tgt = nodeMap.get(candidate.target);
   if (!src || !tgt) return { valid: false, reason: '节点不存在' };
   if (src.id === tgt.id) return { valid: false, reason: '不能连接节点自身' };
+  if (tgt.type === 'skill') {
+    return { valid: false, reason: 'Skill 节点只能向外连接到图片节点，不能被连入' };
+  }
+  if (src.type === 'skill') {
+    if (tgt.type !== 'generate') {
+      return { valid: false, reason: 'Skill 节点只能连接到图片 / 生图节点' };
+    }
+    if (isSlotHandle(candidate.targetHandle)) {
+      return { valid: false, reason: '请将 Skill 连接到图片节点左侧主输入口' };
+    }
+  }
 
   const srcCh = getHandleChannel(candidate.sourceHandle, 'source', src.type);
   const tgtCh = getHandleChannel(candidate.targetHandle, 'target', tgt.type);
@@ -446,6 +460,7 @@ const EST_HEIGHT: Record<string, number> = {
   image: 240,
   concat: 180,
   generate: 280,
+  skill: 170,
 };
 
 export interface NodeMeasuredSize {

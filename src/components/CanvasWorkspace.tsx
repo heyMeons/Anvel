@@ -26,6 +26,7 @@ import {
   Sparkles,
   Type,
   Upload,
+  Wand2,
 } from 'lucide-react';
 import { computeSmartSnap, type AlignmentGuide, type NodeRect } from '../lib/alignment';
 import { EMPTY_MEDIA_HEIGHT, GRID_SIZE, NODE_WIDTH, snapPosition } from '../lib/grid';
@@ -42,6 +43,7 @@ import { ConcatNode } from './nodes/ConcatNode';
 import { GenerateNode } from './nodes/GenerateNode';
 import { ImageNode } from './nodes/ImageNode';
 import { PromptNode } from './nodes/PromptNode';
+import { SkillNode } from './nodes/SkillNode';
 import { TypedEdge } from './TypedEdge';
 
 const NODE_TYPES = {
@@ -49,6 +51,7 @@ const NODE_TYPES = {
   image: ImageNode,
   concat: ConcatNode,
   generate: GenerateNode,
+  skill: SkillNode,
 };
 
 const EDGE_TYPES = {
@@ -124,6 +127,7 @@ function FlowInner() {
   const setSearchOpen = useCanvasStore((s) => s.setSearchOpen);
   const toggleSettings = useCanvasStore((s) => s.toggleSettings);
   const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
+  const openSkillStore = useCanvasStore((s) => s.openSkillStore);
   const pushToast = useCanvasStore((s) => s.pushToast);
 
   const defaultGen = resolveDefaultProvider(providers, 'imageGen', config?.defaultProvider);
@@ -198,15 +202,25 @@ function FlowInner() {
         });
       }
 
+      const isFromSkill = connectionState.fromNode.type === 'skill';
+
       if (dropNode) {
         if (connectionState.fromHandle.type === 'source') {
+          if (dropNode.type === 'skill') {
+            pushToast('info', 'Skill 节点只能向外连接到图片节点，不能被连入');
+            return;
+          }
           if (dropNode.type === 'generate') {
             onConnect({
               source: fromId,
-              sourceHandle: connectionState.fromHandle.id || 'prompt-out',
+              sourceHandle: connectionState.fromHandle.id || (isFromSkill ? 'skill-out' : 'prompt-out'),
               target: dropNode.id,
-              targetHandle: dropSlotHandle || 'any-in',
+              targetHandle: isFromSkill ? 'any-in' : dropSlotHandle || 'any-in',
             });
+            return;
+          }
+          if (isFromSkill) {
+            pushToast('info', 'Skill 节点只能连接到图片 / 生图节点');
             return;
           }
           if (dropNode.type === 'concat') {
@@ -224,7 +238,11 @@ function FlowInner() {
 
         if (connectionState.fromHandle.type === 'target') {
           const sourceHandle =
-            dropNode.type === 'prompt' || dropNode.type === 'concat' ? 'prompt-out' : 'image-out';
+            dropNode.type === 'skill'
+              ? 'skill-out'
+              : dropNode.type === 'prompt' || dropNode.type === 'concat'
+                ? 'prompt-out'
+                : 'image-out';
           onConnect({
             source: dropNode.id,
             sourceHandle,
@@ -236,6 +254,12 @@ function FlowInner() {
       }
 
       if (connectionState.fromHandle.type !== 'source') return;
+
+      // Skill nodes can ONLY connect onto existing/target image nodes — never spawn orphan empty nodes
+      if (isFromSkill) {
+        pushToast('info', '请将 Skill 连线到画布上的图片 / 生图节点');
+        return;
+      }
 
       const newGen = addNode('generate', snapPosition(flowPos), {
         provider: defaultGen.provider,
@@ -917,6 +941,20 @@ function FlowInner() {
               <button
                 type="button"
                 className="nc-context-item"
+                data-action="open-skill-store"
+                onClick={() => {
+                  openSkillStore(contextMenu.flowPos);
+                  setContextMenu(null);
+                }}
+              >
+                <span className="nc-context-item-main">
+                  <Wand2 size={13} /> Skill
+                </span>
+                <span className="nc-context-shortcut">商店</span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item"
                 onClick={() => triggerContextUpload(contextMenu.flowPos)}
               >
                 <span className="nc-context-item-main">上传</span>
@@ -1021,6 +1059,19 @@ function FlowInner() {
                 <span className="nc-context-item-main">
                   <ImageIcon size={14} /> 图片
                 </span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  openSkillStore(contextMenu.flowPos);
+                  setContextMenu(null);
+                }}
+              >
+                <span className="nc-context-item-main">
+                  <Wand2 size={14} /> Skill
+                </span>
+                <span className="nc-context-shortcut">商店</span>
               </button>
 
               <div className="nc-context-sep" />

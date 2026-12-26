@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  Columns2,
   Copy,
   Download,
   FileText,
   Loader2,
   MessageSquare,
   Minus,
+  MoveHorizontal,
   Plus,
   RotateCcw,
   X,
@@ -18,6 +20,10 @@ const MAX_SCALE = 8;
 
 function clampScale(val: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, val));
+}
+
+function clampPct(val: number): number {
+  return Math.min(100, Math.max(0, val));
 }
 
 function buildExportFilename(title?: string | null, url?: string | null): string {
@@ -38,9 +44,15 @@ export function LightboxModal() {
   const pushToast = useCanvasStore((s) => s.pushToast);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const compareFrameRef = useRef<HTMLDivElement | null>(null);
   const [selectedVerId, setSelectedVerId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
+
+  // Before/After split-axis comparison state (auto-enabled for Skill-generated versions)
+  const [compareEnabled, setCompareEnabled] = useState(true);
+  const [splitPct, setSplitPct] = useState(50);
+  const [isScrubbingAxis, setIsScrubbingAxis] = useState(false);
 
   // Fullscreen pan & zoom transform (relative to viewport center)
   const [scale, setScale] = useState(1);
@@ -60,6 +72,8 @@ export function LightboxModal() {
     moved: boolean;
     startedOnBackdrop: boolean;
   } | null>(null);
+
+  const axisDragRef = useRef<number | null>(null);
 
   const resetView = useCallback((animate = false) => {
     setSmoothTransform(animate);
@@ -93,10 +107,12 @@ export function LightboxModal() {
     []
   );
 
-  // Reset version selection, prompt popover, and pan/zoom whenever lightbox target changes
+  // Reset version selection, prompt popover, compare state, and pan/zoom whenever lightbox target changes
   useEffect(() => {
     setSelectedVerId(null);
     setPromptOpen(false);
+    setCompareEnabled(true);
+    setSplitPct(50);
     resetView();
   }, [lightbox?.nodeId, lightbox?.activeVersionId, lightbox?.singleUrl, resetView]);
 
@@ -105,6 +121,22 @@ export function LightboxModal() {
   const activeVersion = versions.find((v) => v.id === activeId) || versions[versions.length - 1] || null;
   const displayUrl = activeVersion?.url || lightbox?.singleUrl;
 
+  const skillMeta = activeVersion?.skillMeta || null;
+  const beforeUrl =
+    skillMeta?.sourceUrl && displayUrl && skillMeta.sourceUrl !== displayUrl
+      ? skillMeta.sourceUrl
+      : null;
+  const hasCompare = Boolean(beforeUrl && displayUrl);
+  const showSplitCompare = hasCompare && compareEnabled;
+
+  // Whenever switching versions inside lightbox, reset split line to center & re-enable compare for Skill results
+  useEffect(() => {
+    if (hasCompare) {
+      setCompareEnabled(true);
+      setSplitPct(50);
+    }
+  }, [activeVersion?.id, hasCompare]);
+
   // Non-passive wheel listener for smooth pointer-anchored zoom (blocks background ReactFlow scroll)
   useEffect(() => {
     if (!lightbox) return;
@@ -112,7 +144,6 @@ export function LightboxModal() {
     if (!el) return;
 
     const onWheel = (e: WheelEvent) => {
-      // Allow scrolling inside the expanded prompt popover without zooming the image
       if ((e.target as HTMLElement | null)?.closest('.nc-lightbox-prompt-pop')) {
         return;
       }
@@ -127,7 +158,7 @@ export function LightboxModal() {
     return () => el.removeEventListener('wheel', onWheel);
   }, [lightbox, zoomAtPoint]);
 
-  // Keyboard shortcuts: Esc close, +/- zoom, 0 reset, Left/Right version switch
+  // Keyboard shortcuts: Esc close, +/- zoom, 0 reset, [/] nudge split axis, Left/Right version switch
   useEffect(() => {
     if (!lightbox) return;
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
@@ -155,6 +186,12 @@ export function LightboxModal() {
       if (e.key === '0') {
         e.preventDefault();
         resetView(true);
+        if (showSplitCompare) setSplitPct(50);
+        return;
+      }
+      if (showSplitCompare && (e.key === '[' || e.key === ']')) {
+        e.preventDefault();
+        setSplitPct((cur) => clampPct(cur + (e.key === ']' ? 5 : -5)));
         return;
       }
       if ((e.key === 'ArrowLeft' || e.key === 'ArrowRight') && versions.length > 1) {
@@ -172,9 +209,56 @@ export function LightboxModal() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [lightbox, promptOpen, closeLightbox, zoomAtPoint, resetView, versions, activeVersion?.id, updateNodeData]);
+  }, [
+    lightbox,
+    promptOpen,
+    showSplitCompare,
+    closeLightbox,
+    zoomAtPoint,
+    resetView,
+    versions,
+    activeVersion?.id,
+    updateNodeData,
+  ]);
 
   if (!lightbox) return null;
+
+  const updateSplitFromClientX = (clientX: number) => {
+    const frame = compareFrameRef.current;
+    if (!frame) return;
+    const rect = frame.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const pct = ((clientX - rect.left) / rect.width) * 100;
+    setSplitPct(clampPct(pct));
+  };
+
+  const handleAxisPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    axisDragRef.current = e.pointerId;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setIsScrubbingAxis(true);
+    updateSplitFromClientX(e.clientX);
+  };
+
+  const handleAxisPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (axisDragRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    updateSplitFromClientX(e.clientX);
+  };
+
+  const handleAxisPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (axisDragRef.current !== e.pointerId) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    axisDragRef.current = null;
+    setIsScrubbingAxis(false);
+  };
 
   const handleCopyPrompt = async () => {
     if (!activeVersion?.promptSnapshot) return;
@@ -208,9 +292,10 @@ export function LightboxModal() {
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
-    if (target?.closest('.nc-lightbox-hud')) return;
+    if (target?.closest('.nc-lightbox-hud') || target?.closest('.nc-compare-axis')) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     const cur = transformRef.current;
+    const onImageArea = Boolean(target?.tagName === 'IMG' || target?.closest('.nc-lightbox-compare-frame'));
     dragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -218,7 +303,7 @@ export function LightboxModal() {
       originX: cur.x,
       originY: cur.y,
       moved: false,
-      startedOnBackdrop: target?.tagName !== 'IMG',
+      startedOnBackdrop: !onImageArea,
     };
     setSmoothTransform(false);
     setIsDragging(true);
@@ -248,7 +333,6 @@ export function LightboxModal() {
     dragRef.current = null;
     setIsDragging(false);
 
-    // Pure click on empty backdrop outside the image closes fullscreen preview
     if (!drag.moved && drag.startedOnBackdrop) {
       if (promptOpen) {
         setPromptOpen(false);
@@ -258,9 +342,13 @@ export function LightboxModal() {
     }
   };
 
-  const handleImageDoubleClick = (e: React.MouseEvent<HTMLImageElement>) => {
+  const handleImageDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
     e.stopPropagation();
-    if (Math.abs(transformRef.current.scale - 1) > 0.08 || Math.abs(transformRef.current.x) > 4 || Math.abs(transformRef.current.y) > 4) {
+    if (
+      Math.abs(transformRef.current.scale - 1) > 0.08 ||
+      Math.abs(transformRef.current.x) > 4 ||
+      Math.abs(transformRef.current.y) > 4
+    ) {
       resetView(true);
     } else {
       zoomAtPoint(2.2, e.clientX, e.clientY, true);
@@ -269,11 +357,12 @@ export function LightboxModal() {
 
   const zoomPercent = Math.round(scale * 100);
   const isTransformed = zoomPercent !== 100 || Math.abs(offset.x) > 2 || Math.abs(offset.y) > 2;
+  const inverseHandleScale = Math.min(2.2, Math.max(0.45, 1 / Math.max(0.25, scale)));
 
   return (
     <div
       ref={stageRef}
-      className={`nc-lightbox-stage ${isDragging ? 'is-dragging' : ''}`}
+      className={`nc-lightbox-stage ${isDragging ? 'is-dragging' : ''} ${isScrubbingAxis ? 'is-scrubbing' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label={lightbox.title || '图片全屏预览'}
@@ -282,19 +371,102 @@ export function LightboxModal() {
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
     >
-      {/* Fullscreen interactive image canvas */}
+      {/* Fullscreen interactive image canvas (single or split-axis Before/After comparison) */}
       <div className="nc-lightbox-viewport">
         {displayUrl ? (
-          <img
-            src={displayUrl}
-            alt={lightbox.title || '图片预览'}
-            className={`nc-lightbox-img ${smoothTransform && !isDragging ? 'is-smooth' : ''}`}
-            draggable={false}
-            style={{
-              transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
-            }}
-            onDoubleClick={handleImageDoubleClick}
-          />
+          showSplitCompare && beforeUrl ? (
+            <div
+              ref={compareFrameRef}
+              className={`nc-lightbox-compare-frame ${smoothTransform && !isDragging ? 'is-smooth' : ''}`}
+              style={{
+                transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+              }}
+              onDoubleClick={handleImageDoubleClick}
+              data-compare-active="true"
+            >
+              {/* Right / Base Layer: After (Skill generated result) */}
+              <img
+                src={displayUrl}
+                alt={`${lightbox.title || '图片'}（Skill 生成后）`}
+                className="nc-lightbox-img nc-compare-img-after"
+                draggable={false}
+              />
+
+              {/* Left / Clipped Layer: Before (Original source image) */}
+              <img
+                src={beforeUrl}
+                alt={`${lightbox.title || '图片'}（生成前原图）`}
+                className="nc-compare-img-before"
+                draggable={false}
+                style={{
+                  clipPath: `inset(0 ${100 - splitPct}% 0 0)`,
+                }}
+              />
+
+              {/* Corner labels (gracefully fade when divider nears edges) */}
+              <span
+                className="nc-compare-label nc-compare-label-left nc-glass"
+                style={{
+                  opacity: splitPct > 12 ? 1 : 0,
+                  transform: `scale(${inverseHandleScale})`,
+                  transformOrigin: 'top left',
+                }}
+              >
+                生成前 · 原图
+              </span>
+              <span
+                className="nc-compare-label nc-compare-label-right nc-glass"
+                style={{
+                  opacity: splitPct < 88 ? 1 : 0,
+                  transform: `scale(${inverseHandleScale})`,
+                  transformOrigin: 'top right',
+                }}
+              >
+                生成后 · {skillMeta?.skillName || 'Skill'}
+              </span>
+
+              {/* Draggable Vertical Split Axis */}
+              <div
+                className={`nc-compare-axis ${isScrubbingAxis ? 'is-active' : ''}`}
+                style={{ left: `${splitPct}%` }}
+                role="slider"
+                aria-label="左右拖动对比生成前后效果"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(splitPct)}
+                tabIndex={0}
+                onPointerDown={handleAxisPointerDown}
+                onPointerMove={handleAxisPointerMove}
+                onPointerUp={handleAxisPointerUp}
+                onPointerCancel={handleAxisPointerUp}
+                onDoubleClick={(e) => {
+                  e.stopPropagation();
+                  setSplitPct(50);
+                }}
+              >
+                <div className="nc-compare-line" />
+                <div
+                  className="nc-compare-knob nc-glass"
+                  style={{
+                    transform: `translate(-50%, -50%) scale(${inverseHandleScale})`,
+                  }}
+                >
+                  <MoveHorizontal size={14} strokeWidth={2.1} />
+                </div>
+              </div>
+            </div>
+          ) : (
+            <img
+              src={displayUrl}
+              alt={lightbox.title || '图片预览'}
+              className={`nc-lightbox-img ${smoothTransform && !isDragging ? 'is-smooth' : ''}`}
+              draggable={false}
+              style={{
+                transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+              }}
+              onDoubleClick={handleImageDoubleClick}
+            />
+          )
         ) : (
           <div className="nc-muted">暂无图片</div>
         )}
@@ -308,7 +480,17 @@ export function LightboxModal() {
             <>
               <span className="nc-lightbox-sep" aria-hidden="true" />
               <span className="nc-lightbox-meta">
-                {activeVersion.provider} · {activeVersion.model}
+                {skillMeta
+                  ? `Skill · ${skillMeta.skillName}`
+                  : `${activeVersion.provider} · ${activeVersion.model}`}
+              </span>
+            </>
+          )}
+          {showSplitCompare && activeVersion?.summary && (
+            <>
+              <span className="nc-lightbox-sep" aria-hidden="true" />
+              <span className="nc-lightbox-meta" title={activeVersion.summary}>
+                {activeVersion.summary.slice(0, 48)}
               </span>
             </>
           )}
@@ -362,6 +544,7 @@ export function LightboxModal() {
                 }}
               >
                 v{idx + 1}
+                {v.skillMeta ? ' ✦' : ''}
               </button>
             ))}
           </div>
@@ -384,7 +567,10 @@ export function LightboxModal() {
               className="nc-lightbox-zoom-readout"
               aria-label="重置缩放"
               title="点击恢复适应屏幕 (0)"
-              onClick={() => resetView(true)}
+              onClick={() => {
+                resetView(true);
+                if (showSplitCompare) setSplitPct(50);
+              }}
             >
               {zoomPercent}%
             </button>
@@ -411,6 +597,19 @@ export function LightboxModal() {
           </div>
 
           <span className="nc-lightbox-sep" aria-hidden="true" />
+
+          {/* Split-Axis Comparison Toggle (shown whenever active version was generated by a Skill) */}
+          {hasCompare && (
+            <button
+              type="button"
+              className={`nc-lightbox-pill-btn ${compareEnabled ? 'is-active' : ''}`}
+              data-action="toggle-compare"
+              onClick={() => setCompareEnabled((v) => !v)}
+              title="切换左右中轴线前后对比（快捷键 [ / ] 微调）"
+            >
+              <Columns2 size={13} /> {compareEnabled ? '对比中' : '前后对比'}
+            </button>
+          )}
 
           {/* Original action buttons in card-glass pill aesthetic */}
           {activeVersion?.promptSnapshot && (
