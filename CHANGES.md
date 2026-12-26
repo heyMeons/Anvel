@@ -1,5 +1,13 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 01:52 — 修复 GitHub Actions Windows 测试脚本与 macOS 隐式发布报错（补齐 Release 双端整包）
+- **改动步骤**：
+  1. 在 `tests/providers.test.mjs` 新增跨平台 `writeMockCliWrapper`（Windows 生成 `.cmd` 包装器、POSIX 生成 `.sh`），修复 Windows CI 下 `spawn EFTYPE` 导致的 3 项 CLI 模拟单测失败。
+  2. 在 `package.json` 的 `dist:mac` / `dist:win` / `dist:win:zip` 脚本中显式追加 `--publish never`，避免 `electron-builder` 命中 `v*` 标签时触发缺少 `GH_TOKEN` 的隐式发布检查（统一由 `.github/workflows/build-release.yml` 的 `action-gh-release` 上传至 GitHub Releases）。
+- **涉及范围**：`tests/providers.test.mjs`、`package.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `755c318`。
+- **验证结果**：本地 `npm test` 37/37 通过；推送 `main` 并重推 `v1.14.0` 标签触发 GitHub Actions 全三端构建。
+
 ## 2026-12-27 01:06 — Meon Canvas 1.14.0：绑定公开开源仓库 `heyMeons/meon-canvas` 并发布首发版本
 - **改动步骤**：
   1. 在 `package.json` 写入 `meonUpdate.githubRepo: "heyMeons/meon-canvas"` 与开源 `repository`/`homepage` 元信息，使所有新分发的 Mac/Windows 初始安装包默认自动检测 `https://github.com/heyMeons/meon-canvas/releases/latest/download/latest.json`。

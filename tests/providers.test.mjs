@@ -177,6 +177,17 @@ test('JobRunner validates all nodes before queuing and skips cancelled queued jo
   }
 });
 
+function writeMockCliWrapper(dir, baseName, scriptPath) {
+  if (process.platform === 'win32') {
+    const wrapper = path.join(dir, `${baseName}.cmd`);
+    fs.writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${scriptPath}"\r\n`, 'utf8');
+    return wrapper;
+  }
+  const wrapper = path.join(dir, `${baseName}.sh`);
+  fs.writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" "${scriptPath}"\n`, { mode: 0o755 });
+  return wrapper;
+}
+
 test('analyzeImageFile falls back to second connected CLI when first CLI throws', async () => {
   const { analyzeImageFile } = await import('../server/analysis.mjs');
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-analysis-fb-'));
@@ -196,8 +207,7 @@ test('analyzeImageFile falls back to second connected CLI when first CLI throws'
       `console.log(JSON.stringify({ dimensions: [{ key: "style", prompt: "赛博霓虹厚涂质感" }] }));\n`,
       'utf8'
     );
-    const wrapper = path.join(tmpDir, 'ok-gemini.sh');
-    fs.writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" "${okScript}"\n`, { mode: 0o755 });
+    const wrapper = writeMockCliWrapper(tmpDir, 'ok-gemini', okScript);
 
     const res = await analyzeImageFile({
       imagePath: imgPath,
@@ -364,8 +374,7 @@ setTimeout(() => { console.log(JSON.stringify({ event: 'result', result: { respo
 `,
       'utf8'
     );
-    const wrapper = path.join(tmpDir, 'mock-agy.sh');
-    fs.writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+    const wrapper = writeMockCliWrapper(tmpDir, 'mock-agy', mockScript);
 
     const t0 = Date.now();
     const res = await generateWithAntigravityCli({
@@ -440,8 +449,7 @@ setTimeout(() => { console.log(JSON.stringify({ type: 'item.completed', item: { 
 `,
       'utf8'
     );
-    const wrapper = path.join(tmpDir, 'mock-codex.sh');
-    fs.writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" "${mockScript}"\n`, { mode: 0o755 });
+    const wrapper = writeMockCliWrapper(tmpDir, 'mock-codex', mockScript);
 
     const t0 = Date.now();
     const res = await generateWithCodexCli({
