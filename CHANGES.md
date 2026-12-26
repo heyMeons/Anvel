@@ -1,5 +1,17 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-26 17:50 — Meon Canvas 1.13：修复竖图自动整理重叠、重构双击图片全屏沉浸预览（滚轮缩放 + 拖拽平移 + 卡片磨砂胶囊）
+- **改动步骤**：
+  1. **修复高大于宽图片节点「自动整理」重叠**：重写 `src/lib/dag.ts`（`resolveNodeLayoutSize` / `autoLayoutNodesClient`）与 `server/dag.mjs`（`autoLayoutNodes`），告别写死的 `240/360` 估算高度；`src/store/canvas-store.ts` 的 `autoLayout` 直接采集实时 DOM `.nc-artboard-wrap` 不受画布缩放影响的 `offsetWidth`/`offsetHeight`（依次回退至 React Flow `node.measured` 及含 `inputSlot`/展开分析面板的类型兜底），纵向按每张卡真实高度 + `64px`（含上方浮动标题呼吸区）累加、横向按列内最大真实宽度 + `100px` 推进，并以父节点垂直中心排序。
+  2. **重构双击图片预览为全屏沉浸看图（去弹窗 + 卡片质感胶囊 + 缩放拖拽）**：重写 `src/components/LightboxModal.tsx` 与 `src/styles/app.css`，取消独立弹窗卡片外壳（`.nc-lightbox-card`），改为铺满视口的全屏沉浸画布（`.nc-lightbox-stage`），顶部居中标题/模型胶囊（自动避让 macOS 红绿灯）、右上独立圆钮 `×`、底部悬浮版本胶囊与主操作胶囊条（`− 100% + ↺`、`提示词` 折叠气泡、`复制提示词`、`下载图片`、`Agent`）全部沿用画布卡片 `.nc-glass` 磨砂胶囊质感。
+  3. **交互细节**：支持以鼠标指针为锚点的无滞后滚轮/触控板捏合缩放（`25%–800%`，阻塞底层画布滚动）、左键 1:1 拖拽平移（拖拽松手不误关闭，单击图片外空白或 `Esc` 关闭）、双击图片 `100% ↔ 220%` 切换、键盘 `+`/`-`/`0`/`←`/`→` 快捷操作及深浅双色自适应。
+- **涉及范围**：`src/lib/dag.ts`、`server/dag.mjs`、`src/store/canvas-store.ts`、`src/components/LightboxModal.tsx`、`src/styles/app.css`、`tests/dag.test.mjs`、`CHANGES.md`；未触碰隔壁 `node-canvas` 与 `~/Documents/MeonCanvas`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `bce46a9`（本次检查点 Commit 见最新 `git log -n 1`）。
+- **验证结果**：
+  - `npm run build` 通过（`dist/app.html` `837.00 kB` / gzip `241.61 kB`）；`npm test` **32/32** 通过（含新增多竖图真实测量高度与 `measuredSizes` 覆盖防重叠单测）。
+  - 隔离临时目录浏览器端到端验收（`1280×800`，0 控制台报错）：3 张高竖图（`675px`/`758px`/`539px`）自动整理后精确排布在 `y=80 / 819 / 1641` 零重叠；双击全屏 `.nc-lightbox-card` 为 `0`、`.nc-lightbox-stage` `1280×800`；鼠标滚轮由 `100%` 放大至 `177%`、左键拖拽精准位移 `(-140, -90)` 且松手不误关、提示词气泡与重置/深浅模式全部正常。
+  - 双端重打包与签名：`release/Meon Canvas-1.0.0-arm64.dmg`（102M）、`release/mac-arm64/Meon Canvas.app`（`codesign --verify --deep --strict` 通过）、`release/Meon Canvas-1.0.0-win.zip`（112M）。
+
 ## 2026-12-25 18:25 — Meon Canvas 1.12：启动页升级为 MetalForge Oil Drop 液态光学入场动效（定格完成态 + 单启动按钮）
 - **改动步骤**：
   1. **新增 WebGL2 液态油膜入场组件**：新建 `src/components/OilIntroCanvas.tsx`，1:1 移植 `metalforge.xyz/oil` 的 WebGL2 GLSL ES 3.00 光学折射、色散、双键影棚反射、漩涡涟漪与微浮雕（`puff=0.55`）Shader 及 10 阶段 Oil Drop 时间轴；使用 Canvas2D 高清绘制纯净 Meon M-node 矢量图标（`destination-out` 镂空节点内环）与 `[MeonMark] Meon Canvas` 锁排作为 mipmapped 纹理输入；播放至完整呈现定格帧（`~3.59s`）后自动停止 `requestAnimationFrame` 零占用常驻定格（不循环），深浅主题切换时实时重绘不重播，含 `prefers-reduced-motion` 直达定格帧、WebGL2 降级锁排与卸载显存释放。

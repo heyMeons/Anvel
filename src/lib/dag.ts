@@ -439,16 +439,71 @@ export function resolveImageInputsPreview(
   return items;
 }
 
+const DEFAULT_NODE_WIDTH = 360;
+
 const EST_HEIGHT: Record<string, number> = {
   prompt: 180,
   image: 240,
   concat: 180,
-  generate: 360,
+  generate: 280,
 };
 
-export function autoLayoutNodesClient(nodes: CanvasNode[], edges: CanvasEdge[]): CanvasNode[] {
+export interface NodeMeasuredSize {
+  width: number;
+  height: number;
+}
+
+function getPositiveNumber(val: unknown): number {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number.parseFloat(val) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+export function resolveNodeLayoutSize(
+  node: CanvasNode,
+  measuredSizes?: Map<string, NodeMeasuredSize> | Record<string, NodeMeasuredSize>
+): NodeMeasuredSize {
+  const fromMap =
+    measuredSizes instanceof Map ? measuredSizes.get(node.id) : measuredSizes?.[node.id];
+  const rawNode = node as CanvasNode & {
+    measured?: { width?: number; height?: number };
+    width?: number;
+    height?: number;
+    style?: { width?: number | string; height?: number | string };
+  };
+
+  const measuredW =
+    getPositiveNumber(fromMap?.width) ||
+    getPositiveNumber(rawNode.measured?.width) ||
+    getPositiveNumber(rawNode.width) ||
+    getPositiveNumber(rawNode.style?.width);
+  const measuredH =
+    getPositiveNumber(fromMap?.height) ||
+    getPositiveNumber(rawNode.measured?.height) ||
+    getPositiveNumber(rawNode.height) ||
+    getPositiveNumber(rawNode.style?.height);
+
+  let fallbackH = EST_HEIGHT[node.type] || 220;
+  if (node.type === 'generate') {
+    if (node.data?.inputSlot) fallbackH += 40;
+    if (node.data?.analysis?.expanded && (node.data.analysis.dimensions?.length || 0) > 0) {
+      fallbackH += 220;
+    }
+  }
+
+  return {
+    width: measuredW || DEFAULT_NODE_WIDTH,
+    height: measuredH || fallbackH,
+  };
+}
+
+export function autoLayoutNodesClient(
+  nodes: CanvasNode[],
+  edges: CanvasEdge[],
+  measuredSizes?: Map<string, NodeMeasuredSize> | Record<string, NodeMeasuredSize>
+): CanvasNode[] {
   if (nodes.length === 0) return nodes;
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const sizeMap = new Map(nodes.map((n) => [n.id, resolveNodeLayoutSize(n, measuredSizes)]));
   const incoming = new Map<string, string[]>(nodes.map((n) => [n.id, []]));
   const outgoing = new Map<string, string[]>(nodes.map((n) => [n.id, []]));
 
@@ -492,32 +547,37 @@ export function autoLayoutNodesClient(nodes: CanvasNode[], edges: CanvasEdge[]):
 
   const posMap = new Map<string, { x: number; y: number }>();
   const X_START = 80;
-  const X_GAP = 440;
+  const COL_GAP = 100;
   const Y_START = 80;
-  const Y_GAP = 40;
+  // Reserve space for the floating title label (`bottom: calc(100% + 7px)`) above the next card
+  const Y_GAP = 64;
 
+  let cursorX = X_START;
   for (const col of [...cols.keys()].sort((a, b) => a - b)) {
     const colNodes = cols.get(col)!;
     colNodes.sort((a, b) => {
       const ap = incoming.get(a.id) || [];
       const bp = incoming.get(b.id) || [];
-      const aAvg =
-        ap.length > 0
-          ? ap.reduce((s, pid) => s + (posMap.get(pid)?.y ?? nodeMap.get(pid)?.position.y ?? 0), 0) / ap.length
-          : a.position.y;
-      const bAvg =
-        bp.length > 0
-          ? bp.reduce((s, pid) => s + (posMap.get(pid)?.y ?? nodeMap.get(pid)?.position.y ?? 0), 0) / bp.length
-          : b.position.y;
+      const centerOf = (pid: string) => {
+        const y = posMap.get(pid)?.y ?? nodeMap.get(pid)?.position.y ?? 0;
+        const h = sizeMap.get(pid)?.height ?? 220;
+        return y + h * 0.5;
+      };
+      const aAvg = ap.length > 0 ? ap.reduce((s, pid) => s + centerOf(pid), 0) / ap.length : a.position.y;
+      const bAvg = bp.length > 0 ? bp.reduce((s, pid) => s + centerOf(pid), 0) / bp.length : b.position.y;
       if (Math.abs(aAvg - bAvg) > 10) return aAvg - bAvg;
       return compareByPos(a, b);
     });
 
     let cursorY = Y_START;
+    let colMaxWidth = DEFAULT_NODE_WIDTH;
     for (const node of colNodes) {
-      posMap.set(node.id, { x: X_START + col * X_GAP, y: cursorY });
-      cursorY += (EST_HEIGHT[node.type] || 220) + Y_GAP;
+      const size = sizeMap.get(node.id)!;
+      colMaxWidth = Math.max(colMaxWidth, size.width);
+      posMap.set(node.id, { x: Math.round(cursorX), y: Math.round(cursorY) });
+      cursorY += Math.ceil(size.height) + Y_GAP;
     }
+    cursorX += Math.ceil(colMaxWidth) + COL_GAP;
   }
 
   return nodes.map((n) => ({

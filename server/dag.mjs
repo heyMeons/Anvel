@@ -495,19 +495,57 @@ export function topoSortGenerateNodes(nodes, edges, targetNodeIds) {
   return levels;
 }
 
+const DEFAULT_NODE_WIDTH = 360;
+
 const NODE_ESTIMATED_HEIGHT = {
   prompt: 180,
   image: 240,
   concat: 180,
-  generate: 360,
+  generate: 280,
 };
 
+function getPositiveNumber(val) {
+  const n = typeof val === 'number' ? val : typeof val === 'string' ? Number.parseFloat(val) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+function resolveServerNodeSize(node, measuredSizes) {
+  const fromMap =
+    measuredSizes instanceof Map ? measuredSizes.get(node.id) : measuredSizes?.[node.id];
+  const measuredW =
+    getPositiveNumber(fromMap?.width) ||
+    getPositiveNumber(node?.measured?.width) ||
+    getPositiveNumber(node?.width) ||
+    getPositiveNumber(node?.style?.width);
+  const measuredH =
+    getPositiveNumber(fromMap?.height) ||
+    getPositiveNumber(node?.measured?.height) ||
+    getPositiveNumber(node?.height) ||
+    getPositiveNumber(node?.style?.height);
+
+  let fallbackH = NODE_ESTIMATED_HEIGHT[node?.type] || 220;
+  if (node?.type === 'generate') {
+    if (node.data?.inputSlot) fallbackH += 40;
+    if (node.data?.analysis?.expanded && (node.data.analysis.dimensions?.length || 0) > 0) {
+      fallbackH += 220;
+    }
+  }
+
+  return {
+    width: measuredW || DEFAULT_NODE_WIDTH,
+    height: measuredH || fallbackH,
+  };
+}
+
 /**
- * Compute non-overlapping layered left-to-right node positions by longest path DAG depth.
+ * Compute non-overlapping layered left-to-right node positions by longest path DAG depth,
+ * respecting real measured card dimensions (e.g. tall portrait images and joined panels).
  */
-export function autoLayoutNodes(nodes, edges) {
+export function autoLayoutNodes(nodes, edges, options = {}) {
   if (!Array.isArray(nodes) || nodes.length === 0) return [];
+  const measuredSizes = options?.measuredSizes || null;
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const sizeMap = new Map(nodes.map((n) => [n.id, resolveServerNodeSize(n, measuredSizes)]));
   const incoming = new Map(nodes.map((n) => [n.id, []]));
   const outgoing = new Map(nodes.map((n) => [n.id, []]));
 
@@ -556,39 +594,46 @@ export function autoLayoutNodes(nodes, edges) {
   const colKeys = [...columns.keys()].sort((a, b) => a - b);
   const newPositions = new Map();
   const X_START = 80;
-  const X_GAP = 440;
+  const COL_GAP = 100;
   const Y_START = 80;
-  const Y_GAP = 40;
+  const Y_GAP = 64;
 
+  let cursorX = X_START;
   for (const col of colKeys) {
     const colNodes = columns.get(col);
-    // Order nodes in column by average upstream Y (barycenter) then original Y
+    // Order nodes in column by average upstream vertical center then original position
     colNodes.sort((a, b) => {
       const aParents = incoming.get(a.id) || [];
       const bParents = incoming.get(b.id) || [];
+      const centerOf = (pid) => {
+        const y = newPositions.get(pid)?.y ?? nodeMap.get(pid)?.position?.y ?? 0;
+        const h = sizeMap.get(pid)?.height ?? 220;
+        return y + h * 0.5;
+      };
       const aAvg =
         aParents.length > 0
-          ? aParents.reduce((sum, pid) => sum + (newPositions.get(pid)?.y ?? nodeMap.get(pid)?.position?.y ?? 0), 0) /
-            aParents.length
+          ? aParents.reduce((sum, pid) => sum + centerOf(pid), 0) / aParents.length
           : a.position?.y ?? 0;
       const bAvg =
         bParents.length > 0
-          ? bParents.reduce((sum, pid) => sum + (newPositions.get(pid)?.y ?? nodeMap.get(pid)?.position?.y ?? 0), 0) /
-            bParents.length
+          ? bParents.reduce((sum, pid) => sum + centerOf(pid), 0) / bParents.length
           : b.position?.y ?? 0;
       if (Math.abs(aAvg - bAvg) > 10) return aAvg - bAvg;
       return compareNodesByPosition(a, b);
     });
 
     let cursorY = Y_START;
+    let colMaxWidth = DEFAULT_NODE_WIDTH;
     for (const node of colNodes) {
+      const size = sizeMap.get(node.id);
+      colMaxWidth = Math.max(colMaxWidth, size.width);
       newPositions.set(node.id, {
-        x: X_START + col * X_GAP,
-        y: cursorY,
+        x: Math.round(cursorX),
+        y: Math.round(cursorY),
       });
-      const estH = NODE_ESTIMATED_HEIGHT[node.type] || 220;
-      cursorY += estH + Y_GAP;
+      cursorY += Math.ceil(size.height) + Y_GAP;
     }
+    cursorX += Math.ceil(colMaxWidth) + COL_GAP;
   }
 
   return nodes.map((n) => ({

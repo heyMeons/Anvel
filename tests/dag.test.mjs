@@ -145,6 +145,38 @@ test('autoLayoutNodes places layered columns without overlapping Y coordinates',
   assert.ok(p2.position.y >= p1.position.y + 210);
 });
 
+test('autoLayoutNodes respects real measured tall portrait heights and joined panels without overlapping', () => {
+  const nodes = [
+    { id: 'tall-1', type: 'image', position: { x: 0, y: 0 }, measured: { width: 360, height: 640 }, data: {} },
+    { id: 'tall-2', type: 'generate', position: { x: 0, y: 50 }, measured: { width: 360, height: 820 }, data: {} },
+    { id: 'tall-3', type: 'generate', position: { x: 0, y: 100 }, measured: { width: 360, height: 500 }, data: {} },
+    { id: 'wide-child', type: 'generate', position: { x: 0, y: 0 }, measured: { width: 420, height: 300 }, data: {} },
+  ];
+  const edges = [
+    { id: 'e1', source: 'tall-1', sourceHandle: 'image-out', target: 'wide-child', targetHandle: 'any-in' },
+  ];
+
+  const laid = autoLayoutNodes(nodes, edges);
+  const t1 = laid.find((n) => n.id === 'tall-1');
+  const t2 = laid.find((n) => n.id === 'tall-2');
+  const t3 = laid.find((n) => n.id === 'tall-3');
+  const child = laid.find((n) => n.id === 'wide-child');
+
+  assert.equal(t1.position.x, t2.position.x);
+  assert.equal(t2.position.x, t3.position.x);
+  // Each portrait node must clear the previous card's full measured height + floating label breathing gap
+  assert.ok(t2.position.y >= t1.position.y + 640 + 60, `tall-2 overlapped tall-1: ${t1.position.y} vs ${t2.position.y}`);
+  assert.ok(t3.position.y >= t2.position.y + 820 + 60, `tall-3 overlapped tall-2: ${t2.position.y} vs ${t3.position.y}`);
+  assert.ok(child.position.x >= t1.position.x + 360 + 80, 'child column must clear parent column width');
+
+  // External measuredSizes map overrides stale node.measured
+  const overrideSizes = new Map([['tall-1', { width: 360, height: 950 }]]);
+  const laidOverride = autoLayoutNodes(nodes, edges, { measuredSizes: overrideSizes });
+  const o1 = laidOverride.find((n) => n.id === 'tall-1');
+  const o2 = laidOverride.find((n) => n.id === 'tall-2');
+  assert.ok(o2.position.y >= o1.position.y + 950 + 60);
+});
+
 test('validateEdge allows multi-source any-in channel on generate nodes while blocking cycles', () => {
   const nodes = [
     { id: 'p1', type: 'prompt', position: { x: 0, y: 0 }, data: { text: '氛围' } },

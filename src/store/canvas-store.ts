@@ -2082,7 +2082,25 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   autoLayout: () => {
     const state = get();
     state.pushHistory();
-    const laidOut = autoLayoutNodesClient(state.nodes, state.edges);
+
+    // Measure actual unscaled world-space card dimensions from the live DOM (including tall portrait images,
+    // joined replacement slots, and expanded analysis panels) so vertical stacking never overlaps.
+    const measuredSizes = new Map<string, { width: number; height: number }>();
+    if (typeof document !== 'undefined') {
+      const nodeEls = document.querySelectorAll<HTMLElement>('.react-flow__node[data-id]');
+      nodeEls.forEach((nodeEl) => {
+        const nodeId = nodeEl.getAttribute('data-id');
+        if (!nodeId) return;
+        const wrapEl = nodeEl.querySelector<HTMLElement>('.nc-artboard-wrap') || nodeEl;
+        const width = wrapEl.offsetWidth || nodeEl.offsetWidth;
+        const height = wrapEl.offsetHeight || nodeEl.offsetHeight;
+        if (width > 0 && height > 0) {
+          measuredSizes.set(nodeId, { width, height });
+        }
+      });
+    }
+
+    const laidOut = autoLayoutNodesClient(state.nodes, state.edges, measuredSizes);
     set({ nodes: laidOut, layoutTick: state.layoutTick + 1 });
     scheduleSave(get, set);
     state.pushToast('info', '已整理节点布局');
