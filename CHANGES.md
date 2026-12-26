@@ -3,7 +3,7 @@
 ## 2026-12-27 01:06 — Meon Canvas 1.14.0：绑定公开开源仓库 `heyMeons/meon-canvas` 并发布首发版本
 - **改动步骤**：
   1. 在 `package.json` 写入 `meonUpdate.githubRepo: "heyMeons/meon-canvas"` 与开源 `repository`/`homepage` 元信息，使所有新分发的 Mac/Windows 初始安装包默认自动检测 `https://github.com/heyMeons/meon-canvas/releases/latest/download/latest.json`。
-  2. 将 `AGENTS.md` 第 63 行中的本机绝对路径脱敏为通用描述，更新 `README.md` 指向默认仓库，重打带默认更新源的双端安装包并推送 `main` 与 `v1.14.0` 标签触发 GitHub Actions 自动发布首个 Release。
+  2. 将 `AGENTS.md` 第 63 行中的本机绝对路径脱敏为通用描述，更新 `README.md` 指向默认仓库，并在 `.github/workflows/build-release.yml` 调整为先 `npm run build` 再 `npm test` 且由热更新包任务先行建好 Release，再由 Mac/Windows 任务并行附加上传整包；重打带默认更新源的双端安装包并推送 `main` 与 `v1.14.0` 标签触发自动发布。
 - **涉及范围**：`package.json`、`AGENTS.md`、`README.md`、`CHANGES.md`。
 - **回档锚点**：Git 分支 `main`，基线 Commit `bee1ffe`（本次提交后打 `v1.14.0` 标签）。
 - **验证结果**：`npm test` 37/37、双端重打包与签名、推送远端 `heyMeons/meon-canvas` 与 CI 发布状态见输出。
