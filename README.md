@@ -35,7 +35,7 @@ npm run dev:desktop
 
 ## 推送新版本（GitHub Releases 自动更新）
 
-1. 在 `package.json` 的 `meonUpdate.githubRepo` 中填写你的公开仓库（如 `yourname/meon-canvas`），然后打一次初始桌面包分发给 macOS / Windows 端。
+1. 当前安装包已内置默认更新源 `heyMeons/meon-canvas`（见 `package.json` 的 `meonUpdate.githubRepo`）。
 2. 后续迭代更新时，只需更新 `package.json` 的 `version` 并推送 tag：
    ```bash
    git tag v1.15.0

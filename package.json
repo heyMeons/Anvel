@@ -4,12 +4,17 @@
   "description": "Meon Canvas — 纯本地桌面端节点式无限画布（支持多项目管理与本地 Agent CLI 自动接入）",
   "author": "Meon",
   "license": "MIT",
+  "homepage": "https://github.com/heyMeons/meon-canvas",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/heyMeons/meon-canvas.git"
+  },
   "private": true,
   "type": "module",
   "main": "desktop/boot.mjs",
   "meonUpdate": {
     "shellVersion": "1.0.0",
-    "githubRepo": "",
+    "githubRepo": "heyMeons/meon-canvas",
     "manifestUrl": ""
   },
   "scripts": {

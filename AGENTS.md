@@ -60,4 +60,4 @@
 - `server/canvas-bridge-cli.mjs` 必须在 `electron-builder` 的 `asarUnpack` 中解包，保证外部 CLI 子进程可直接通过 `node` 调用。
 - 本地验证完成后，临时测试数据统一放系统临时目录，不污染用户真实 `~/Documents/MeonCanvas`。
 - 每次实质性修改后，在 `CHANGES.md` 按时间倒序记录变更。
-- 禁止改动隔壁原项目 `/Users/meon/Desktop/Productivity Tools/node-canvas` 及 `/Users/meon/.gemini/config/plugins/`。
+- 禁止改动同级目录下的其他参考项目或用户全局插件目录。
