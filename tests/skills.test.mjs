@@ -12,7 +12,11 @@ import {
   encodeImageFile,
   encodePng,
 } from '../server/pixel-codec.mjs';
-import { demazeRgbaImage, fixBananaColorDriftRgba } from '../server/pixel-repair.mjs';
+import {
+  demazeRgbaImage,
+  fixBananaColorDriftRgba,
+  lockColorAndCleanArtifactsRgba,
+} from '../server/pixel-repair.mjs';
 import {
   MATERIAL_REGEN_PERSON_CLAUSE,
   MATERIAL_REGEN_PRODUCT_CLAUSE,
@@ -163,8 +167,67 @@ test('pure-JS demazeRgbaImage removes isotropic GPT maze noise with zero chroma 
     `expected luminance MAE to drop strongly: ${maeBefore.toFixed(2)} -> ${maeAfter.toFixed(2)}`
   );
   assert.ok(
-    maxChromaDrift <= 2,
-    `expected zero chroma drift (<=2 rounding), got ${maxChromaDrift}`
+    maxChromaDrift <= 3,
+    `expected near-zero chroma drift (<=3 rounding/guided chroma denoise), got ${maxChromaDrift}`
+  );
+});
+
+test('lockColorAndCleanArtifactsRgba mathematically locks original filter/tone/black-floor, restores resolution, and cleans shadow grain', () => {
+  const W = 128;
+  const H = 128;
+  const orig = new Uint8Array(W * H * 4);
+  for (let y = 0; y < H; y += 1) {
+    for (let x = 0; x < W; x += 1) {
+      const p = (y * W + x) * 4;
+      const inSubject = x >= 44 && x <= 84 && y >= 40 && y <= 88;
+      // Cool desaturated matte film tone (lifted black floor ~34, cool gray-blue shadows)
+      orig[p] = inSubject ? 158 : Math.round(32 + (x / W) * 14);
+      orig[p + 1] = inSubject ? 162 : Math.round(35 + (x / W) * 14);
+      orig[p + 2] = inSubject ? 168 : Math.round(40 + (x / W) * 14);
+      orig[p + 3] = 255;
+    }
+  }
+
+  // Simulate a drifted, downscaled, shadow-crushed, noisy Stage-2 generative output (96x96)
+  const gw = 96;
+  const gh = 96;
+  const gen = new Uint8Array(gw * gh * 4);
+  for (let y = 0; y < gh; y += 1) {
+    for (let x = 0; x < gw; x += 1) {
+      const p = (y * gw + x) * 4;
+      const inSubject = x >= 33 && x <= 63 && y >= 30 && y <= 66;
+      const grain = Math.round(4 * Math.sin(x * 1.9 + y * 2.3) + 3 * Math.cos(x * 2.7 - y * 1.6));
+      // Warmed skin (+18 R, -14 B) & crushed blacks (-10) + shadow grain
+      gen[p] = Math.max(0, Math.min(255, (inSubject ? 176 : 22 + Math.round((x / gw) * 14)) + grain));
+      gen[p + 1] = Math.max(0, Math.min(255, (inSubject ? 160 : 24 + Math.round((x / gw) * 14)) + grain));
+      gen[p + 2] = Math.max(0, Math.min(255, (inSubject ? 150 : 25 + Math.round((x / gw) * 14)) + grain));
+      gen[p + 3] = 255;
+    }
+  }
+
+  const res = lockColorAndCleanArtifactsRgba(
+    { data: orig, width: W, height: H },
+    { data: gen, width: gw, height: gh },
+    { strength: 75 }
+  );
+
+  assert.equal(res.width, W, 'must restore exact original width');
+  assert.equal(res.height, H, 'must restore exact original height');
+  assert.equal(res.metrics.method, 'builtin-hybrid-lock-js');
+  assert.ok(
+    res.metrics.rgb_mean_drift < 0.8,
+    `expected locked global RGB drift < 0.8, got ${res.metrics.rgb_mean_drift}`
+  );
+  assert.ok(
+    res.metrics.shadow_drift < 0.8,
+    `expected locked lifted-black shadow drift < 0.8, got ${res.metrics.shadow_drift}`
+  );
+
+  // Subject pixel must stay cool (B > R), NOT warm peach!
+  const subjIdx = (64 * W + 64) * 4;
+  assert.ok(
+    res.data[subjIdx + 2] > res.data[subjIdx],
+    `expected cool tone B > R preserved, got RGB=[${res.data[subjIdx]},${res.data[subjIdx + 1]},${res.data[subjIdx + 2]}]`
   );
 });
 
@@ -770,6 +833,10 @@ test('material-regen-denoise enforces filter/style/lighting lock, verbatim claus
     assert.equal(v2.promptSnapshot, stage2Payload.prompt);
     assert.equal(v2.skillMeta?.generatedPrompt, stage2Payload.prompt);
     assert.equal(v2.skillMeta?.analysisEngine, 'AGY');
+    assert.equal(v2.skillMeta?.metrics?.method, 'builtin-hybrid-lock-js');
+    assert.equal(v2.skillMeta?.metrics?.restored_size, `${width}x${height}`);
+    assert.ok(v2.assetId.endsWith('.png'), 'Stage-3 color-locked output must be saved as lossless PNG');
+    assert.ok(v2.skillMeta?.metrics?.rgb_mean_drift < 1.2);
   } finally {
     safeRmDir(tmpDir);
   }

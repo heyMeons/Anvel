@@ -165,8 +165,8 @@ export function SkillStoreModal() {
                 skill.mode === 'local-script'
                   ? '官方内置 · 开箱即用'
                   : skill.mode === 'analyze-then-generate'
-                    ? '官方内置 · 两阶段重构'
-                    : '官方内置 · 已就绪';
+                    ? '官方内置 · 识图+锁色去噪'
+                    : '官方内置 · 锁色洗图';
               return (
                 <article
                   key={skill.id}

@@ -15,6 +15,7 @@ import {
   compileMaterialRegenPrompt,
   findSkillInCatalog,
   parseMaterialRegenAnalysis,
+  runColorLockPostProcess,
   runLocalPixelSkill,
 } from './skills.mjs';
 
@@ -515,7 +516,7 @@ export class JobRunner {
                 }
                 const tStage1 = Date.now();
                 this.#updateJob(job.id, {
-                  progress: '阶段 1/2：识图解析结构与物理材质，生成专属修复提示词…',
+                  progress: '阶段 1/3：识图解析结构与材质，生成专属修复提示词…',
                 });
                 const stage1 = await this.runVision({
                   imagePath: sourceImgForSkill.filePath,
@@ -569,7 +570,7 @@ export class JobRunner {
                   },
                 };
                 this.#updateJob(job.id, {
-                  progress: '阶段 2/2：按专属材质修复提示词执行全局图生图去噪…',
+                  progress: '阶段 2/3：按专属材质修复提示词执行全局图生图重构…',
                   resolved: {
                     ...resolved,
                     mergedPrompt: effectivePrompt,
@@ -609,20 +610,69 @@ export class JobRunner {
                     onProgress: (msg) => {
                       if (!this.disposed && !controller.signal.aborted) {
                         const stagePrefix =
-                          skillExec?.mode === 'analyze-then-generate' ? '阶段 2/2：' : '';
+                          skillExec?.mode === 'analyze-then-generate' ? '阶段 2/3：' : '';
                         this.#updateJob(job.id, { progress: `${prefix}${stagePrefix}${msg}` });
                       }
                     },
                   });
                   if (this.disposed || controller.signal.aborted) return;
-                  const attached = await this.#attachVersionToNode(job, result.filePath, {
-                    summary: stage1SummaryPrefix || result.rawOutput,
+
+                  let finalFilePath = result.filePath;
+                  let lockMetrics = null;
+                  const needsColorLock =
+                    sourceImgForSkill?.filePath &&
+                    (skillExec?.skillId === 'material-regen-denoise' ||
+                      skillExec?.skillId === 'gpt-clean-redraw');
+
+                  if (needsColorLock) {
+                    this.#updateJob(job.id, {
+                      progress:
+                        skillExec?.mode === 'analyze-then-generate'
+                          ? `${prefix}阶段 3/3：锁定原图滤镜/色光/黑位并清除暗部颗粒与色带…`
+                          : `${prefix}正在锁定原图色彩与暗部去色带（无损 PNG）…`,
+                    });
+                    try {
+                      const lockedOutPath = path.join(shotDir, `skill-color-locked-${i}.png`);
+                      const locked = await runColorLockPostProcess({
+                        origPath: sourceImgForSkill.filePath,
+                        genPath: result.filePath,
+                        outPath: lockedOutPath,
+                        strength: 72,
+                        signal: controller.signal,
+                      });
+                      if (locked?.filePath) {
+                        finalFilePath = locked.filePath;
+                        lockMetrics = locked.metrics || null;
+                      }
+                    } catch (lockErr) {
+                      if (controller.signal.aborted) throw lockErr;
+                      // If source format is unsupported (e.g. WebP), keep Stage 2 image safely
+                    }
+                  }
+                  if (this.disposed || controller.signal.aborted) return;
+
+                  const mergedMetrics =
+                    stage1Meta?.metrics || lockMetrics
+                      ? { ...(stage1Meta?.metrics || {}), ...(lockMetrics || {}) }
+                      : null;
+                  const lockNote =
+                    lockMetrics && typeof lockMetrics.rgb_mean_drift === 'number'
+                      ? ` · 锁色偏 ${lockMetrics.rgb_mean_drift} · 无损 ${lockMetrics.restored_size}`
+                      : '';
+                  const finalSummary = stage1SummaryPrefix
+                    ? `${stage1SummaryPrefix}${lockNote}`
+                    : lockNote
+                      ? `原图滤镜锁色去噪${lockNote}`
+                      : result.rawOutput;
+
+                  const attached = await this.#attachVersionToNode(job, finalFilePath, {
+                    summary: finalSummary,
                     modelLabel: skillExec
                       ? `${skillExec.skillName} · ${result.modelLabel || job.model}`
                       : result.modelLabel,
                     promptSnapshot: effectivePrompt,
                     skillMeta: buildSkillMeta(
-                      stage1Meta?.metrics || null,
+                      mergedMetrics,
                       stage1Meta
                         ? {
                             generatedPrompt: stage1Meta.generatedPrompt,

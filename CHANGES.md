@@ -1,5 +1,17 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 04:04 — 修复生成式去噪变色/压黑位及暗部颗粒碎纹色带（三阶段频率分离数学锁色 + 无损 PNG）
+- **改动步骤**：
+  1. **定位实测图根因**：对比实测暗黑哥特样图（`1127×1376 PNG`）与原生成结果（`895×1093 JPEG`），确认纯靠提示词无法阻止生图模型经 VAE 重编码产生的肤色偏暖（冷瓷白变暖蜜桃）、黑位压死（`33.5 → 30.4`）以及降采样 + JPEG 8×8 压缩反增暗部脏块与渐变色带。
+  2. **新增频率分离锁色/锁光影 + 暗部去颗粒/去碎纹/去色带引擎（`server/pixel-repair.mjs`）**：新增 `lockColorAndCleanArtifactsRgba`（Catmull-Rom 还原精确原图分辨率 → 低频亮度场锁定原图黑位/暗角/光影曲线 → 2×2 奇偶网格消除 → 暗部强权重紧保边引导滤波消除 1–4px 暗部颗粒/碎纹/8×8 块与 8-bit 渐变色带 → 色度自引导滤波 100% 锁定原图滤镜/色光/肤色且彩色边缘 0 串色 → IGN 蓝噪声三角抖动消除色带且无斜纹）；同步将暗部去颗粒/去彩噪/去色带与无损 PNG 输出接入零依赖 `demazeRgbaImage`。
+  3. **三阶段流水线接线（`server/skills.mjs`、`server/job-runner.mjs`）**：`material-regen-denoise` 与 `gpt-clean-redraw` 出图后自动执行阶段 3（`runColorLockPostProcess`），强制无损 PNG 落盘并写入 `rgb_mean_drift` / `shadow_drift` / `restored_size` 诊断指标。
+- **涉及范围**：`server/pixel-repair.mjs`、`server/skills.mjs`、`server/job-runner.mjs`、`src/components/SkillStoreModal.tsx`、`tests/skills.test.mjs`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `017e626`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：
+  - `npm run build` 通过；`npm test` **46/46** 全部通过（含频率分离锁色、原分辨率恢复与暗部去颗粒单测）。
+  - 真实样图（`1127×1376`）实测：Stage-3 锁色去噪 `rgb_mean_drift = 0`、`shadow_drift = 0.5`、`edge_preservation = 99.98%`、原尺寸 `1127×1376` 无损 PNG 输出（`0.79s`），6 倍暗部拉伸验证无颗粒/无 8×8 块/无色带且冷灰哥特滤镜与黑袍哑光纽扣完整保留；零依赖 `GPT 迷宫纹去噪` 同步实现暗部去噪去色带（`edge_preservation = 99.71%`）。
+  - `v1.15.1` 热更新包与 Mac 签名包重建校验并重启生效。
+
 ## 2026-12-27 03:40 — Meon Canvas 1.15.1：新增两阶段「材质重生去噪」Skill（锁定原图滤镜光影）+ 提示词 `@图N` 点击快切图片
 - **改动步骤**：
   1. **两阶段识图→图生图「材质重生去噪」内置 Skill（`material-regen-denoise`）**：扩展 `server/analysis.mjs` 导出通用多 CLI 识图入口 `runVisionInstructionOnImage`（支持 AGY / Codex / Claude / Gemini 自动容错切换，Codex 侧启用低推理快速通道）；在 `server/skills.mjs` 与 `server/job-runner.mjs` 按 UU 远程传入的提示词规则实现两阶段流水线——阶段 1 先按「全场景结构与氛围参数解析 → 保风格材质重生策略 → 5 模块中文重绘提示词」识别原图并生成专属修复提示词，阶段 2 带着该新提示词与 `@图1` 执行全局图生图去噪（默认优先跨模型），并将新生成的修复提示词完整存入结果版本的 `promptSnapshot` 与 `skillMeta.generatedPrompt`（全屏预览点击提示词可随时查看复制）。

@@ -551,28 +551,85 @@ export function demazeRgbaImage(rgba, width, height, { strength = 60, force = tr
   // Stage 3: Gentle single-pixel bright glitter dot guard
   suppressBrightSpecks(yOut, width, height, sNorm);
 
-  // Reconstruct RGBA preserving chroma identically (delta applied uniformly to R, G, B)
-  const out = new Uint8Array(rgba.length);
-  let lumaDiffSum = 0;
+  // Stage 4: Shadow-aware edge-preserving grain, shatter, chroma-mottle & gradient debanding
+  // (tight edge-stop preserves fine hair, lace, typography & matte black-on-black seams while cleaning shadow grain & banding)
+  const cbOrig = new Float32Array(nPixels);
+  const crOrig = new Float32Array(nPixels);
   for (let i = 0; i < nPixels; i += 1) {
     const p = i * 4;
-    const dY = yOut[i] - yOrig[i];
-    lumaDiffSum += Math.abs(dY);
-    out[p] = clampByte(rgba[p] + dY);
-    out[p + 1] = clampByte(rgba[p + 1] + dY);
-    out[p + 2] = clampByte(rgba[p + 2] + dY);
-    out[p + 3] = rgba[p + 3];
+    cbOrig[i] = rgba[p + 2] - yOrig[i];
+    crOrig[i] = rgba[p] - yOrig[i];
   }
 
-  const edgePres = computeEdgePreservation(yOrig, yOut, width, height);
+  let yCleanFinal = yOut;
+  let cbFinal = cbOrig;
+  let crFinal = crOrig;
+
+  if (sNorm >= 0.2 && width >= 16 && height >= 16) {
+    const yLow = smoothField(yOut, width, height, 12);
+    const epsSmall = 6 + 10 * sNorm; // 8..16: removes 1-4px shadow grain & shatter without blurring subtle edges
+    const epsBand = 2.2 + 2.6 * sNorm; // 2.7..4.8: eliminates 8-bit gradient banding on smooth walls/shadows
+    const ySmall = guidedFilter(yOut, yOut, width, height, 4, epsSmall);
+    const yBand = guidedFilter(ySmall, ySmall, width, height, 9, epsBand);
+
+    const yMerged = new Float32Array(nPixels);
+    const grainScale = Math.min(1, 0.35 + 0.65 * sNorm);
+    for (let i = 0; i < nPixels; i += 1) {
+      const luma = yLow[i];
+      // Strongest cleanup in dark shadows (Y < 75) where gamma makes ±1..3 grain/banding glaringly visible
+      const shadowWeight = luma < 75 ? 0.9 : luma < 145 ? 0.9 - 0.45 * ((luma - 75) / 70) : 0.45;
+      const step1 = yOut[i] + (ySmall[i] - yOut[i]) * (shadowWeight * grainScale);
+      const bandWeight = (luma < 85 ? 0.72 : 0.3) * grainScale;
+      yMerged[i] = step1 + (yBand[i] - step1) * bandWeight;
+    }
+    yCleanFinal = yMerged;
+
+    // Self-guided chroma mottle cleanup (eliminates blotchy dark color noise while preventing ANY chroma bleed across colored edges!)
+    const cbClean = guidedFilter(cbOrig, cbOrig, width, height, 4, 9);
+    const crClean = guidedFilter(crOrig, crOrig, width, height, 4, 9);
+    const cbOut = new Float32Array(nPixels);
+    const crOut = new Float32Array(nPixels);
+    for (let i = 0; i < nPixels; i += 1) {
+      const cBlend = (yLow[i] < 80 ? 0.78 : 0.35) * grainScale;
+      cbOut[i] = cbOrig[i] + (cbClean[i] - cbOrig[i]) * cBlend;
+      crOut[i] = crOrig[i] + (crClean[i] - crOrig[i]) * cBlend;
+    }
+    cbFinal = cbOut;
+    crFinal = crOut;
+  }
+
+  // Reconstruct RGBA with IGN triangular blue-noise dithering (eliminates 8-bit banding with zero diagonal striping)
+  const out = new Uint8Array(rgba.length);
+  let lumaDiffSum = 0;
+  for (let y = 0; y < height; y += 1) {
+    const row = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const i = row + x;
+      const p = i * 4;
+      const dither = (ign(x, y) - ign(x + 11.3, y + 29.7)) * 0.52;
+      const Y = Math.max(0, Math.min(255, yCleanFinal[i] + dither));
+      const cb = cbFinal[i];
+      const cr = crFinal[i];
+      lumaDiffSum += Math.abs(yCleanFinal[i] - yOrig[i]);
+      const r = Y + cr;
+      const b = Y + cb;
+      const g = (Y - 0.2126 * r - 0.0722 * b) / 0.7152;
+      out[p] = clampByte(r);
+      out[p + 1] = clampByte(g);
+      out[p + 2] = clampByte(b);
+      out[p + 3] = rgba[p + 3];
+    }
+  }
+
+  const edgePres = computeEdgePreservation(yOrig, yCleanFinal, width, height);
   const mazeScore = totalTiles > 0 ? mazeTiles / totalTiles : 0;
   const elapsedSec = Number(((Date.now() - t0) / 1000).toFixed(2));
   const lumaMae = Number((lumaDiffSum / Math.max(1, nPixels)).toFixed(3));
   const action =
     grid.applied && lumaMae > 0.02
-      ? 'degrid+demaze'
+      ? 'degrid+demaze+deband'
       : lumaMae > 0.02
-        ? 'demaze'
+        ? 'demaze+deband'
         : grid.applied
           ? 'degrid'
           : 'no-op';
@@ -848,6 +905,306 @@ export function fixBananaColorDriftRgba(
       da_shift: Number(globalShift[1].toFixed(2)),
       deltaE00_before: Number((deBeforeSum / allDA.length).toFixed(2)),
       deltaE00_after: Number((deAfterSum / allDA.length).toFixed(2)),
+      seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
+    },
+  };
+}
+
+// =========================================================================
+// Frequency-Separated Original Filter/Color/Lighting Lock + Shadow Deband
+// =========================================================================
+
+function fract(v) {
+  return v - Math.floor(v);
+}
+
+/** Interleaved Gradient Noise (IGN) for isotropic zero-stripe blue-noise dithering. */
+function ign(x, y) {
+  return fract(52.9829189 * fract(0.06711056 * x + 0.00583715 * y));
+}
+
+function boxBlur1D(src, dst, w, h, radius, horiz) {
+  const r = Math.max(1, Math.min(radius, (horiz ? w : h) - 1));
+  const inv = 1 / (2 * r + 1);
+  if (horiz) {
+    for (let y = 0; y < h; y += 1) {
+      const row = y * w;
+      let sum = src[row] * (r + 1);
+      for (let x = 1; x <= r; x += 1) sum += src[row + Math.min(w - 1, x)];
+      for (let x = 0; x < w; x += 1) {
+        dst[row + x] = sum * inv;
+        sum += src[row + Math.min(w - 1, x + r + 1)] - src[row + Math.max(0, x - r)];
+      }
+    }
+  } else {
+    for (let x = 0; x < w; x += 1) {
+      let sum = src[x] * (r + 1);
+      for (let y = 1; y <= r; y += 1) sum += src[Math.min(h - 1, y) * w + x];
+      for (let y = 0; y < h; y += 1) {
+        dst[y * w + x] = sum * inv;
+        sum += src[Math.min(h - 1, y + r + 1) * w + x] - src[Math.max(0, y - r) * w + x];
+      }
+    }
+  }
+}
+
+function smoothField(ch, w, h, radius) {
+  const a = new Float32Array(ch);
+  const b = new Float32Array(ch.length);
+  for (let pass = 0; pass < 2; pass += 1) {
+    boxBlur1D(a, b, w, h, radius, true);
+    boxBlur1D(b, a, w, h, radius, false);
+  }
+  return a;
+}
+
+/** O(N) edge-preserving guided filter (He et al.). */
+function guidedFilter(I, p, w, h, radius, eps) {
+  const n = w * h;
+  const meanI = smoothField(I, w, h, radius);
+  const meanP = I === p ? meanI : smoothField(p, w, h, radius);
+  const II = new Float32Array(n);
+  const IP = I === p ? II : new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    II[i] = I[i] * I[i];
+    if (I !== p) IP[i] = I[i] * p[i];
+  }
+  const meanII = smoothField(II, w, h, radius);
+  const meanIP = I === p ? meanII : smoothField(IP, w, h, radius);
+  const a = new Float32Array(n);
+  const b = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    const varI = Math.max(0, meanII[i] - meanI[i] * meanI[i]);
+    const covIP = meanIP[i] - meanI[i] * meanP[i];
+    a[i] = covIP / (varI + eps);
+    b[i] = meanP[i] - a[i] * meanI[i];
+  }
+  const meanA = smoothField(a, w, h, radius);
+  const meanB = smoothField(b, w, h, radius);
+  const q = new Float32Array(n);
+  for (let i = 0; i < n; i += 1) {
+    q[i] = meanA[i] * I[i] + meanB[i];
+  }
+  return q;
+}
+
+function resampleCatmullRomRgba(src, sw, sh, dw, dh) {
+  if (sw === dw && sh === dh) {
+    const copy = new Float32Array(src.length);
+    for (let i = 0; i < src.length; i += 1) copy[i] = src[i];
+    return copy;
+  }
+  const dst = new Float32Array(dw * dh * 4);
+  const cubic = (t) => {
+    const a = Math.abs(t);
+    if (a < 1) return (1.5 * a - 2.5) * a * a + 1;
+    if (a < 2) return ((-0.5 * a + 2.5) * a - 4) * a + 2;
+    return 0;
+  };
+  const rx = sw / dw;
+  const ry = sh / dh;
+  const ys = new Int32Array(4);
+  const xs = new Int32Array(4);
+  const wy = new Float32Array(4);
+  const wx = new Float32Array(4);
+
+  for (let y = 0; y < dh; y += 1) {
+    const sy = (y + 0.5) * ry - 0.5;
+    const iy = Math.floor(sy);
+    const fy = sy - iy;
+    wy[0] = cubic(fy + 1);
+    wy[1] = cubic(fy);
+    wy[2] = cubic(fy - 1);
+    wy[3] = cubic(fy - 2);
+    for (let k = 0; k < 4; k += 1) {
+      ys[k] = Math.max(0, Math.min(sh - 1, iy + k - 1));
+    }
+    for (let x = 0; x < dw; x += 1) {
+      const sx = (x + 0.5) * rx - 0.5;
+      const ix = Math.floor(sx);
+      const fx = sx - ix;
+      wx[0] = cubic(fx + 1);
+      wx[1] = cubic(fx);
+      wx[2] = cubic(fx - 1);
+      wx[3] = cubic(fx - 2);
+      for (let k = 0; k < 4; k += 1) {
+        xs[k] = Math.max(0, Math.min(sw - 1, ix + k - 1));
+      }
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let aVal = 0;
+      for (let j = 0; j < 4; j += 1) {
+        const row = ys[j] * sw;
+        const wj = wy[j];
+        for (let i = 0; i < 4; i += 1) {
+          const w = wj * wx[i];
+          const si = (row + xs[i]) * 4;
+          r += src[si] * w;
+          g += src[si + 1] * w;
+          b += src[si + 2] * w;
+          aVal += src[si + 3] * w;
+        }
+      }
+      const di = (y * dw + x) * 4;
+      dst[di] = Math.max(0, Math.min(255, r));
+      dst[di + 1] = Math.max(0, Math.min(255, g));
+      dst[di + 2] = Math.max(0, Math.min(255, b));
+      dst[di + 3] = Math.max(0, Math.min(255, aVal));
+    }
+  }
+  return dst;
+}
+
+/**
+ * Post-generation Stage-3 Frequency-Separated Color/Filter/Lighting Lock + Shadow Artifact Cleaner.
+ *
+ * Guarantees that generative Img2Img denoise outputs:
+ * 1. Keep the EXACT original resolution (never downscaled by the generative API).
+ * 2. Mathematically lock the original image's color grading, filter tint, skin tone,
+ *    lifted black floor, vignette, and atmospheric lighting field (near-0 RGB drift).
+ * 3. Eliminate shadow grain, JPEG/VAE 8x8 checkerboard blocks, glass-shatter micro-texture,
+ *    chroma mottle, and 8-bit gradient banding while preserving crisp edges and regenerated texture.
+ */
+export function lockColorAndCleanArtifactsRgba(
+  origImg,
+  genImg,
+  { strength = 70, toneLock = 1.0, chromaLock = 1.0 } = {}
+) {
+  const t0 = Date.now();
+  const W = origImg.width;
+  const H = origImg.height;
+  const N = W * H;
+  const sNorm = Math.min(1, Math.max(0.2, Number(strength ?? 70) / 100));
+  const tLock = Math.min(1, Math.max(0, Number(toneLock ?? 1.0)));
+  const cLock = Math.min(1, Math.max(0, Number(chromaLock ?? 1.0)));
+
+  const genFull = resampleCatmullRomRgba(genImg.data, genImg.width, genImg.height, W, H);
+
+  const oY = new Float32Array(N);
+  const oCb = new Float32Array(N);
+  const oCr = new Float32Array(N);
+  const gY = new Float32Array(N);
+  const gCb = new Float32Array(N);
+  const gCr = new Float32Array(N);
+
+  for (let i = 0; i < N; i += 1) {
+    const p = i * 4;
+    const r1 = origImg.data[p];
+    const g1 = origImg.data[p + 1];
+    const b1 = origImg.data[p + 2];
+    oY[i] = 0.2126 * r1 + 0.7152 * g1 + 0.0722 * b1;
+    oCb[i] = b1 - oY[i];
+    oCr[i] = r1 - oY[i];
+
+    const r2 = genFull[p];
+    const g2 = genFull[p + 1];
+    const b2 = genFull[p + 2];
+    gY[i] = 0.2126 * r2 + 0.7152 * g2 + 0.0722 * b2;
+    gCb[i] = b2 - gY[i];
+    gCr[i] = r2 - gY[i];
+  }
+
+  // 1. Lock original low-frequency lighting field, black floor, contrast curve & vignette
+  const radiusTone = Math.max(8, Math.min(20, Math.round(Math.min(W, H) * 0.016)));
+  const oYLow = smoothField(oY, W, H, radiusTone);
+  const gYLow = smoothField(gY, W, H, radiusTone);
+  const yLocked = new Float32Array(N);
+  for (let i = 0; i < N; i += 1) {
+    yLocked[i] = Math.max(0, Math.min(255, gY[i] + (oYLow[i] - gYLow[i]) * tLock));
+  }
+
+  // 2. Run 2x2 parity degrid & spectral check on tone-locked luminance to cancel any residual generator grid
+  const yWork = new Float32Array(yLocked);
+  suppressUpscaleGrid2x2(yWork, W, H);
+
+  // 3. Shadow-aware tight-edge guided grain, shatter/checkerboard & 8-bit gradient debanding
+  const epsSmall = 7 + 8 * sNorm; // 8.6..15
+  const epsBand = 2.4 + 2.8 * sNorm; // 3.0..5.2
+  const ySmall = guidedFilter(yWork, yWork, W, H, 4, epsSmall);
+  const yBand = guidedFilter(ySmall, ySmall, W, H, 10, epsBand);
+
+  const yFinal = new Float32Array(N);
+  for (let i = 0; i < N; i += 1) {
+    const luma = oYLow[i];
+    const shadowBoost = luma < 75 ? 0.92 : luma < 145 ? 0.92 - 0.37 * ((luma - 75) / 70) : 0.55;
+    const s1 = yWork[i] + (ySmall[i] - yWork[i]) * (shadowBoost * (0.55 + 0.45 * sNorm));
+    const bandBlend = (luma < 85 ? 0.78 : 0.34) * (0.55 + 0.45 * sNorm);
+    yFinal[i] = s1 + (yBand[i] - s1) * bandBlend;
+  }
+
+  // 4. Lock original chrominance (filter, skin tone, colored lighting) with self-guided chroma denoise (zero bleed on colored edges!)
+  const cbTarget = new Float32Array(N);
+  const crTarget = new Float32Array(N);
+  for (let i = 0; i < N; i += 1) {
+    cbTarget[i] = gCb[i] + (oCb[i] - gCb[i]) * cLock;
+    crTarget[i] = gCr[i] + (oCr[i] - gCr[i]) * cLock;
+  }
+  const cbClean = guidedFilter(cbTarget, cbTarget, W, H, 5, 10);
+  const crClean = guidedFilter(crTarget, crTarget, W, H, 5, 10);
+
+  // 5. Reconstruct RGBA with IGN triangular blue-noise dither -> zero banding, zero diagonal striping
+  const out = new Uint8Array(N * 4);
+  let sumR1 = 0;
+  let sumG1 = 0;
+  let sumB1 = 0;
+  let sumR2 = 0;
+  let sumG2 = 0;
+  let sumB2 = 0;
+  let shOrigSum = 0;
+  let shOutSum = 0;
+  let shCount = 0;
+
+  for (let y = 0; y < H; y += 1) {
+    const row = y * W;
+    for (let x = 0; x < W; x += 1) {
+      const i = row + x;
+      const p = i * 4;
+      const dither = (ign(x, y) - ign(x + 11.3, y + 29.7)) * 0.55;
+      const Y = Math.max(0, Math.min(255, yFinal[i] + dither));
+      const r = clampByte(Y + crClean[i]);
+      const b = clampByte(Y + cbClean[i]);
+      const g = clampByte((Y - 0.2126 * (Y + crClean[i]) - 0.0722 * (Y + cbClean[i])) / 0.7152);
+      out[p] = r;
+      out[p + 1] = g;
+      out[p + 2] = b;
+      out[p + 3] = origImg.data[p + 3];
+
+      sumR1 += origImg.data[p];
+      sumG1 += origImg.data[p + 1];
+      sumB1 += origImg.data[p + 2];
+      sumR2 += r;
+      sumG2 += g;
+      sumB2 += b;
+      if (oY[i] < 60) {
+        shOrigSum += oY[i];
+        shOutSum += 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        shCount += 1;
+      }
+    }
+  }
+
+  const rgbMeanDrift = Number(
+    (
+      (Math.abs(sumR2 - sumR1) + Math.abs(sumG2 - sumG1) + Math.abs(sumB2 - sumB1)) /
+      (3 * Math.max(1, N))
+    ).toFixed(2)
+  );
+  const shadowDrift =
+    shCount > 0 ? Number((Math.abs(shOutSum - shOrigSum) / shCount).toFixed(2)) : 0;
+  const edgePres = computeEdgePreservation(yWork, yFinal, W, H);
+
+  return {
+    data: out,
+    width: W,
+    height: H,
+    metrics: {
+      action: 'color-lock+deband',
+      method: 'builtin-hybrid-lock-js',
+      rgb_mean_drift: rgbMeanDrift,
+      shadow_drift: shadowDrift,
+      edge_preservation: Number(edgePres.toFixed(4)),
+      restored_size: `${W}x${H}`,
       seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
     },
   };

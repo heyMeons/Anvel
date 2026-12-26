@@ -1,7 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
-import { demazeRgbaImage, fixBananaColorDriftRgba } from './pixel-repair.mjs';
+import {
+  demazeRgbaImage,
+  fixBananaColorDriftRgba,
+  lockColorAndCleanArtifactsRgba,
+} from './pixel-repair.mjs';
 
 export const MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR =
   'completely free of ChatGPT/GPT multi-turn maze noise, worm artifacts, diagonal crosshatch, glitter speckles and dirty grain, clean artifact-free surfaces';
@@ -35,7 +39,7 @@ function buildBuiltinCatalog() {
       name: 'GPT 迷宫纹去噪',
       shortName: 'GPT 去噪',
       description:
-        '内置零依赖像素引擎：去除 ChatGPT / GPT Image 特有的 4–10px 迷宫纹、蚯蚓纹噪点、2×2 网格与亮斑颗粒；仅作用于亮度通道，0 色彩偏移，完整保留五官、文字与轮廓。',
+        '内置零依赖像素引擎：0 变色消除 ChatGPT 迷宫纹/玻璃碎纹/棋盘网格、暗部颗粒、暗部彩噪与 8-bit 渐变色带，无损 PNG 输出，完整保留原图滤镜、黑位、五官与轮廓。',
       category: 'repair',
       mode: 'local-script',
       source: 'builtin',
@@ -66,7 +70,7 @@ function buildBuiltinCatalog() {
       name: '材质重生去噪',
       shortName: '材质重生',
       description:
-        '两阶段识图重构去噪：先识别原图结构、滤镜、画风、色彩与光影氛围，100% 锁定原图风格参数并定制专属中文修复提示词，再驱动全局图生图定向清除 ChatGPT 多轮生图特有的迷宫纹噪点与脏乱杂质。',
+        '三阶段识图重构+像素锁色去噪：① 识图定制专属修复提示词 → ② 图生图重构肌理 → ③ 频率分离数学锁定原图滤镜/色光/黑位并清除暗部颗粒、碎纹与渐变色带，原分辨率无损 PNG 输出。',
       category: 'repair',
       mode: 'analyze-then-generate',
       source: 'builtin',
@@ -492,8 +496,8 @@ export async function runLocalPixelSkill(
     const img = decodeImageFile(inputPath);
     checkAbort(signal);
 
-    const outExt = img.format === 'jpeg' ? '.jpg' : '.png';
-    const outPath = path.join(jobDir, `skill-output${outExt}`);
+    // Always write lossless PNG so repaired shadows never suffer JPEG 8x8 block & banding re-injection
+    const outPath = path.join(jobDir, 'skill-output.png');
 
     const res = demazeRgbaImage(img.data, img.width, img.height, { strength, force });
     checkAbort(signal);
@@ -502,7 +506,7 @@ export async function runLocalPixelSkill(
       data: res.data,
       width: res.width,
       height: res.height,
-      format: img.format,
+      format: 'png',
     });
 
     const metrics = res.metrics || {};
@@ -587,4 +591,44 @@ export async function runLocalPixelSkill(
   }
 
   throw new Error(`不支持的内置像素 Skill: ${skillSpec.skillId}`);
+}
+
+/**
+ * Post-process a generative denoise result (`material-regen-denoise` or `gpt-clean-redraw`):
+ * restores exact original resolution, mathematically locks original filter/color/lighting/black-floor,
+ * strips shadow grain, 8x8 blocks, shatter artifacts & gradient banding, and writes lossless PNG.
+ */
+export async function runColorLockPostProcess({
+  origPath,
+  genPath,
+  outPath,
+  strength = 72,
+  signal,
+}) {
+  checkAbort(signal);
+  if (!origPath || !isFileSafe(origPath) || !genPath || !isFileSafe(genPath)) {
+    return null;
+  }
+  await yieldTick();
+  checkAbort(signal);
+
+  const origImg = decodeImageFile(origPath);
+  const genImg = decodeImageFile(genPath);
+  checkAbort(signal);
+
+  const res = lockColorAndCleanArtifactsRgba(origImg, genImg, {
+    strength,
+    toneLock: 1.0,
+    chromaLock: 1.0,
+  });
+  checkAbort(signal);
+
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  encodeImageFile(outPath, {
+    data: res.data,
+    width: res.width,
+    height: res.height,
+    format: 'png',
+  });
+  return { filePath: outPath, metrics: res.metrics };
 }
