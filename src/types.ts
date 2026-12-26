@@ -24,7 +24,7 @@ export interface GenerateInputSlot {
   hint: string;
 }
 
-export type SkillMode = 'local-script' | 'prompt';
+export type SkillMode = 'local-script' | 'prompt' | 'analyze-then-generate';
 export type SkillCategory = 'repair' | 'enhance';
 
 export interface SkillParamSchema {
@@ -61,6 +61,8 @@ export interface VersionSkillMeta {
   sourceAssetId?: string | null;
   sourceFile?: string | null;
   sourceUrl?: string | null;
+  generatedPrompt?: string | null;
+  analysisEngine?: string | null;
   params?: Record<string, unknown>;
   metrics?: Record<string, unknown> | null;
 }

@@ -6677,6 +6677,263 @@ html[data-theme='light'] .mc-update-toast-icon.is-ready {
 }
 
 /* ============================================================
+   Inline Clickable @图N Mention Editor & Quick Image Switcher
+   ============================================================ */
+
+.nc-mention-editor-wrap {
+  position: relative;
+  width: 100%;
+}
+
+.nc-mention-editor {
+  min-height: 54px;
+  max-height: 150px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  outline: none;
+  cursor: text;
+  line-height: 1.65;
+}
+
+.nc-mention-editor.is-empty::before {
+  content: attr(data-placeholder);
+  color: var(--nc-text-faint);
+  pointer-events: none;
+}
+
+.nc-inline-ref-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 20px;
+  padding: 0 5px 0 3px;
+  margin: 0 2px;
+  border-radius: 6px;
+  border: 1px solid var(--nc-pill-border);
+  background: var(--nc-pill-bg);
+  color: var(--nc-text);
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  vertical-align: -3px;
+  cursor: pointer;
+  user-select: none;
+  transition: background 120ms ease, border-color 120ms ease, transform 120ms ease;
+}
+
+.nc-inline-ref-pill:hover {
+  background: var(--nc-pill-bg-hover);
+  border-color: var(--nc-glass-border-strong);
+}
+
+.nc-inline-ref-pill.is-open {
+  background: var(--nc-cta-bg);
+  border-color: var(--nc-cta-bg);
+  color: var(--nc-cta-fg);
+}
+
+.nc-inline-ref-pill.is-missing {
+  border-style: dashed;
+  color: var(--nc-text-muted);
+}
+
+.nc-inline-ref-thumb {
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--nc-surface-2);
+}
+
+.nc-inline-ref-text {
+  line-height: 1;
+}
+
+.nc-inline-ref-caret {
+  opacity: 0.65;
+  flex-shrink: 0;
+  transition: transform 120ms ease, opacity 120ms ease;
+}
+
+.nc-inline-ref-pill:hover .nc-inline-ref-caret,
+.nc-inline-ref-pill.is-open .nc-inline-ref-caret {
+  opacity: 1;
+}
+
+.nc-inline-ref-pill.is-open .nc-inline-ref-caret {
+  transform: rotate(180deg);
+}
+
+.nc-inline-ref-popover {
+  position: absolute;
+  z-index: 160;
+  width: 224px;
+  padding: 6px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  background: var(--nc-tip-bg);
+  box-shadow: 0 16px 38px -10px rgba(0, 0, 0, 0.62);
+  animation: nc-pop-in 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nc-inline-ref-popover.is-above {
+  transform: translateY(-100%);
+}
+
+.nc-inline-ref-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--nc-text-muted);
+  border-bottom: 1px solid var(--nc-pill-border);
+}
+
+.nc-inline-ref-scope-btn {
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  border: 1px solid var(--nc-pill-border);
+  background: var(--nc-pill-bg);
+  color: var(--nc-text-muted);
+  font-family: inherit;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.nc-inline-ref-scope-btn:hover {
+  color: var(--nc-text);
+  border-color: var(--nc-glass-border-strong);
+}
+
+.nc-inline-ref-scope-btn.is-active {
+  background: var(--nc-cta-bg);
+  border-color: var(--nc-cta-bg);
+  color: var(--nc-cta-fg);
+}
+
+.nc-inline-ref-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.nc-inline-ref-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 6px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--nc-text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease, border-color 110ms ease;
+}
+
+.nc-inline-ref-option:hover {
+  background: var(--nc-pill-bg-hover);
+}
+
+.nc-inline-ref-option.is-current {
+  background: var(--nc-pill-bg);
+  border-color: var(--nc-pill-border);
+}
+
+.nc-inline-ref-opt-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--nc-pill-border);
+  background: var(--nc-surface-2);
+}
+
+.nc-inline-ref-opt-thumb.is-placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--nc-text-faint);
+}
+
+.nc-inline-ref-opt-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nc-inline-ref-opt-tag {
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--nc-text);
+  line-height: 1.2;
+}
+
+.nc-inline-ref-opt-title {
+  font-size: 10.5px;
+  color: var(--nc-text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.nc-inline-ref-opt-check {
+  flex-shrink: 0;
+  color: var(--nc-text);
+}
+
+.nc-inline-ref-empty {
+  padding: 8px 6px;
+  font-size: 11px;
+  color: var(--nc-text-dim);
+  text-align: center;
+}
+
+.nc-inline-ref-add-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 100%;
+  height: 26px;
+  margin-top: 2px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px dashed var(--nc-pill-border);
+  background: transparent;
+  color: var(--nc-text-muted);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.nc-inline-ref-add-btn:hover {
+  background: var(--nc-pill-bg);
+  color: var(--nc-text);
+  border-color: var(--nc-glass-border-strong);
+}
+
+/* ============================================================
    Skill Node + Skill Store Modal + Fullscreen Split-Axis Compare
    ============================================================ */
 
@@ -6796,7 +7053,8 @@ html[data-theme='light'] .mc-update-toast-icon.is-ready {
 
 .nc-skill-seg {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
   gap: 3px;
   padding: 2px;
   border-radius: 9px;

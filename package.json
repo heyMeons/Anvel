@@ -1,6 +1,6 @@
 {
   "name": "meon-canvas",
-  "version": "1.15.0",
+  "version": "1.15.1",
   "description": "Meon Canvas — 纯本地桌面端节点式无限画布（支持多项目管理与本地 Agent CLI 自动接入）",
   "author": "Meon",
   "license": "MIT",

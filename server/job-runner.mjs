@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { runVisionInstructionOnImage } from './analysis.mjs';
 import { resolveGenerateInputs, topoSortGenerateNodes } from './dag.mjs';
 import { hydrateCanvasUrls } from './graph-mutations.mjs';
 import {
@@ -9,19 +10,33 @@ import {
   runCliProvider,
 } from './providers/index.mjs';
 import {
+  buildMaterialRegenAnalysisInstruction,
   buildPromptSkillDirectives,
+  compileMaterialRegenPrompt,
   findSkillInCatalog,
+  parseMaterialRegenAnalysis,
   runLocalPixelSkill,
 } from './skills.mjs';
 
 export class JobRunner {
-  constructor({ storage, broadcast, formatAssetUrl, configStore = null, getCatalog = null, boardPath = '' }) {
+  constructor({
+    storage,
+    broadcast,
+    formatAssetUrl,
+    configStore = null,
+    getCatalog = null,
+    boardPath = '',
+    runVision = runVisionInstructionOnImage,
+    runProvider = runCliProvider,
+  }) {
     this.storage = storage;
     this.broadcast = broadcast;
     this.formatAssetUrl = formatAssetUrl;
     this.configStore = configStore;
     this.boardPath = boardPath;
     this.getCatalog = getCatalog || (() => getProviderCatalog(this.configStore));
+    this.runVision = runVision;
+    this.runProvider = runProvider;
     this.activeControllers = new Map(); // jobId -> AbortController
     this.pendingJobIds = new Set(); // queued or currently executing jobIds
     this.writeLock = Promise.resolve();
@@ -97,7 +112,11 @@ export class JobRunner {
     };
   }
 
-  async #attachVersionToNode(job, imagePath, { summary = '', modelLabel = '', skillMeta = null } = {}) {
+  async #attachVersionToNode(
+    job,
+    imagePath,
+    { summary = '', modelLabel = '', skillMeta = null, promptSnapshot = null } = {}
+  ) {
     const imported = this.storage.importAssetFromFile(imagePath, {
       filename: path.basename(imagePath),
       source: job.provider,
@@ -114,7 +133,8 @@ export class JobRunner {
       createdAt: new Date().toISOString(),
       provider: job.provider,
       model: modelLabel || job.model || 'builtin',
-      promptSnapshot: job.resolved?.mergedPrompt || '',
+      promptSnapshot:
+        typeof promptSnapshot === 'string' ? promptSnapshot : job.resolved?.mergedPrompt || '',
       summary,
       ...(skillMeta ? { skillMeta } : {}),
     };
@@ -253,6 +273,46 @@ export class JobRunner {
                 skillDir: catalogSkill?.skillDir || primarySkill.skillDir || null,
               },
             };
+          } else if (effectiveMode === 'analyze-then-generate') {
+            if (!sourceImg?.filePath) {
+              throw new Error(
+                `节点「${resolved.title}」还没有可修复的图片，请先上传或生成图片后再应用 Skill「${primarySkill.skillName}」`
+              );
+            }
+            const catalog = this.getCatalog();
+            const cfg = this.configStore?.getConfig() || null;
+            const analysisPicked = pickConnectedProvider(
+              catalog,
+              'analysis',
+              cfg?.analysisProvider || null
+            );
+            if (!analysisPicked) {
+              throw new Error(
+                `「${primarySkill.skillName}」第一步需要识图分析能力：请先在设置中接入任意支持画面分析的 CLI`
+              );
+            }
+            let preferredProvider = resolved.provider;
+            let preferredModel = resolved.model;
+            if (primarySkill.params?.preferCrossModel !== false) {
+              const sourceProvider = resolved.inPlaceSource?.provider || '';
+              const crossTargetId =
+                sourceProvider === 'antigravity-cli' ? 'codex-cli' : 'antigravity-cli';
+              const crossProvider = pickConnectedProvider(catalog, 'imageGen', crossTargetId);
+              if (crossProvider && crossProvider.id === crossTargetId) {
+                preferredProvider = crossProvider.id;
+                preferredModel = pickRecommendedModel(crossProvider, 'imageGen') || '';
+              }
+            }
+            const cliSpec = this.#resolveExecutableProvider(preferredProvider, preferredModel);
+            execSpec = {
+              ...cliSpec,
+              skillExec: {
+                ...primarySkill,
+                mode: 'analyze-then-generate',
+                analysisProvider: cfg?.analysisProvider || analysisPicked.id,
+                analysisModel: cfg?.analysisModel || null,
+              },
+            };
           } else {
             const directives = buildPromptSkillDirectives(
               catalogSkill || primarySkill,
@@ -386,7 +446,7 @@ export class JobRunner {
           const sourceImgForSkill = skillExec
             ? freshResolved.inPlaceSource || freshResolved.referenceImages[0] || null
             : null;
-          const buildSkillMeta = (metrics = null) =>
+          const buildSkillMeta = (metrics = null, extraMeta = null) =>
             skillExec
               ? {
                   skillId: skillExec.skillId,
@@ -397,6 +457,7 @@ export class JobRunner {
                   sourceFile: sourceImgForSkill?.file || sourceImgForSkill?.assetId || null,
                   sourceUrl: sourceImgForSkill?.url || null,
                   params: skillExec.params || {},
+                  ...(extraMeta || {}),
                   ...(metrics ? { metrics } : {}),
                 }
               : null;
@@ -443,10 +504,86 @@ export class JobRunner {
                 completedCount = 1;
               }
             } else {
+              let effectivePrompt = resolved.mergedPrompt;
+              let effectiveNegativePrompt = resolved.negativePrompt;
+              let stage1Meta = null;
+              let stage1SummaryPrefix = '';
+
+              if (skillExec?.mode === 'analyze-then-generate') {
+                if (!sourceImgForSkill?.filePath) {
+                  throw new Error(`节点「${resolved.title}」缺少待识别的原图文件`);
+                }
+                const tStage1 = Date.now();
+                this.#updateJob(job.id, {
+                  progress: '阶段 1/2：识图解析结构与物理材质，生成专属修复提示词…',
+                });
+                const stage1 = await this.runVision({
+                  imagePath: sourceImgForSkill.filePath,
+                  buildInstruction: (imgPath) =>
+                    buildMaterialRegenAnalysisInstruction(imgPath, skillExec.params),
+                  parseResult: parseMaterialRegenAnalysis,
+                  provider: skillExec.analysisProvider,
+                  model: skillExec.analysisModel,
+                  jobDir: path.join(baseJobDir, 'stage1-analysis'),
+                  assetsDir: this.storage.assetsDir,
+                  signal: controller.signal,
+                  catalog: this.getCatalog(),
+                });
+                if (this.disposed || controller.signal.aborted) return;
+
+                const compiled = compileMaterialRegenPrompt(
+                  stage1.result,
+                  skillExec.params,
+                  freshResolved.mergedPrompt
+                );
+                effectivePrompt = compiled.prompt;
+                effectiveNegativePrompt = [freshResolved.negativePrompt, compiled.negativePrompt]
+                  .filter(Boolean)
+                  .join(', ');
+                const stage1Sec = Number(((Date.now() - tStage1) / 1000).toFixed(1));
+                const catMap = {
+                  portrait: '人物肖像',
+                  product: '商业产品',
+                  scene: '空间场景',
+                  mixed: '人物+产品',
+                  object: '主体对象',
+                };
+                const clauses = [
+                  compiled.includePerson ? '人物肌理强制重生' : null,
+                  compiled.includeProduct ? '产品精修' : null,
+                ].filter(Boolean);
+                stage1SummaryPrefix = `识图(${stage1.engine})→${catMap[compiled.category] || '全局重构'}${
+                  clauses.length ? ` · ${clauses.join('+')}` : ''
+                } · 识图 ${stage1Sec}s`;
+                stage1Meta = {
+                  generatedPrompt: compiled.prompt,
+                  analysisEngine: stage1.engine,
+                  metrics: {
+                    action: 'analyze+regen',
+                    category: compiled.category,
+                    hasPerson: compiled.includePerson,
+                    hasProduct: compiled.includeProduct,
+                    analysisEngine: stage1.engine,
+                    analysisModel: stage1.model || '',
+                    stage1Seconds: stage1Sec,
+                  },
+                };
+                this.#updateJob(job.id, {
+                  progress: '阶段 2/2：按专属材质修复提示词执行全局图生图去噪…',
+                  resolved: {
+                    ...resolved,
+                    mergedPrompt: effectivePrompt,
+                    negativePrompt: effectiveNegativePrompt,
+                    provider: job.provider,
+                    model: job.model,
+                  },
+                });
+              }
+
               const count = Math.min(4, Math.max(1, Math.round(Number(resolved.count) || 1)));
               const shotIndices = Array.from({ length: count }, (_, idx) => idx + 1);
               const shotConcurrency = Math.min(2, count);
-              if (count > 1) {
+              if (count > 1 && skillExec?.mode !== 'analyze-then-generate') {
                 this.#updateJob(job.id, { progress: `并发生成 ${count} 张（同时 ${shotConcurrency} 张）...` });
               }
 
@@ -459,29 +596,40 @@ export class JobRunner {
                 const shotDir = count > 1 ? path.join(baseJobDir, `shot-${i}`) : baseJobDir;
                 const prefix = count > 1 ? `[${i}/${count}] ` : '';
                 try {
-                  const result = await runCliProvider(job.provider, {
+                  const result = await this.runProvider(job.provider, {
                     binaryPath,
                     jobDir: shotDir,
                     assetsDir: this.storage.assetsDir,
-                    prompt: resolved.mergedPrompt,
-                    negativePrompt: resolved.negativePrompt,
+                    prompt: effectivePrompt,
+                    negativePrompt: effectiveNegativePrompt,
                     aspectRatio: resolved.aspectRatio,
                     referenceImages: resolved.referenceImages,
                     model: job.model,
                     signal: controller.signal,
                     onProgress: (msg) => {
                       if (!this.disposed && !controller.signal.aborted) {
-                        this.#updateJob(job.id, { progress: `${prefix}${msg}` });
+                        const stagePrefix =
+                          skillExec?.mode === 'analyze-then-generate' ? '阶段 2/2：' : '';
+                        this.#updateJob(job.id, { progress: `${prefix}${stagePrefix}${msg}` });
                       }
                     },
                   });
                   if (this.disposed || controller.signal.aborted) return;
                   const attached = await this.#attachVersionToNode(job, result.filePath, {
-                    summary: result.rawOutput,
+                    summary: stage1SummaryPrefix || result.rawOutput,
                     modelLabel: skillExec
                       ? `${skillExec.skillName} · ${result.modelLabel || job.model}`
                       : result.modelLabel,
-                    skillMeta: buildSkillMeta(null),
+                    promptSnapshot: effectivePrompt,
+                    skillMeta: buildSkillMeta(
+                      stage1Meta?.metrics || null,
+                      stage1Meta
+                        ? {
+                            generatedPrompt: stage1Meta.generatedPrompt,
+                            analysisEngine: stage1Meta.analysisEngine,
+                          }
+                        : null
+                    ),
                   });
                   completedCount += 1;
                   lastAttached = attached;

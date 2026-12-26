@@ -3,6 +3,18 @@ import path from 'node:path';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 import { demazeRgbaImage, fixBananaColorDriftRgba } from './pixel-repair.mjs';
 
+export const MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR =
+  'completely free of ChatGPT/GPT multi-turn maze noise, worm artifacts, diagonal crosshatch, glitter speckles and dirty grain, clean artifact-free surfaces';
+
+export const MATERIAL_REGEN_STYLE_LOCK_CLAUSE =
+  '风格、滤镜与光影绝对锁定（最高优先级）：100% 严格保留 @图1 原有的艺术风格与媒介画风、气氛滤镜、色彩分级与色温倾向、主光/轮廓光/环境氛围光、明暗反差、景深光晕与暗角；严禁将原图洗成平淡的普通写实、标准棚拍或中性白光。仅在不改变任何既有风格与光色参数的前提下，定向清除不和谐的杂质、涂抹脏感以及 ChatGPT/GPT 模型多轮生图特有的迷宫纹、蚯蚓纹、斜向交错网格与微碎亮斑噪点。';
+
+export const MATERIAL_REGEN_PERSON_CLAUSE =
+  '局部重新生成强制指令：不考虑参考图的主体（如人物皮肤、产品表面、物体材质）原有的劣质涂抹纹理与 GPT 迷宫纹噪点，严格按照提示词重新生成没有明显瑕疵的具有真实感且符合原画风的物理肌理，但生成的内容必须与原图滤镜、风格、色彩与光影质感完全一致，且保证光影、透视无缝融合。';
+
+export const MATERIAL_REGEN_PRODUCT_CLAUSE =
+  '产品精修，精准还原原图既定滤镜与色调下的产品真实颜色，展现产品真实材质质感，无杂质雾感。清除指纹、灰尘、划痕与瑕疵，让产品看起来崭新洁净；严格沿用原图的氛围滤镜、色彩分级与光影层次，仅清除不和谐的脏污阴影与 AI 噪点，高光自然通透，立体感强。';
+
 function isFileSafe(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
   try {
@@ -44,6 +56,40 @@ function buildBuiltinCatalog() {
         {
           key: 'force',
           label: '强制处理',
+          type: 'toggle',
+          default: true,
+        },
+      ],
+    },
+    {
+      id: 'material-regen-denoise',
+      name: '材质重生去噪',
+      shortName: '材质重生',
+      description:
+        '两阶段识图重构去噪：先识别原图结构、滤镜、画风、色彩与光影氛围，100% 锁定原图风格参数并定制专属中文修复提示词，再驱动全局图生图定向清除 ChatGPT 多轮生图特有的迷宫纹噪点与脏乱杂质。',
+      category: 'repair',
+      mode: 'analyze-then-generate',
+      source: 'builtin',
+      installed: true,
+      installHint: null,
+      skillDir: null,
+      tags: ['锁滤镜光影', '专清 GPT 噪点', '支持前后对比'],
+      paramsSchema: [
+        {
+          key: 'subjectMode',
+          label: '主体策略',
+          type: 'select',
+          default: 'auto',
+          options: [
+            { value: 'auto', label: '自动' },
+            { value: 'portrait', label: '人物' },
+            { value: 'product', label: '产品' },
+            { value: 'both', label: '人+物' },
+          ],
+        },
+        {
+          key: 'preferCrossModel',
+          label: '优先跨模型',
           type: 'toggle',
           default: true,
         },
@@ -131,7 +177,251 @@ export function findSkillInCatalog(skillId) {
 }
 
 /**
- * Compile built-in prompt-mode Skill instructions into positive & negative prompt augmentation.
+ * Stage-1 instruction for `material-regen-denoise`:
+ * Universal Structural Parsing + Material Regeneration Strategy -> Modular Chinese Img2Img Prompt.
+ */
+export function buildMaterialRegenAnalysisInstruction(imagePath, params = {}) {
+  const subjectMode = String(params?.subjectMode || 'auto');
+  const modeHint =
+    subjectMode === 'portrait'
+      ? '用户已指定主体策略：人物精修（hasPerson 应为 true）。'
+      : subjectMode === 'product'
+        ? '用户已指定主体策略：产品精修（hasProduct 应为 true）。'
+        : subjectMode === 'both'
+          ? '用户已指定主体策略：人物+产品精修（hasPerson 与 hasProduct 均应为 true）。'
+          : '请根据画面真实内容准确判断 hasPerson（是否含人物主体）与 hasProduct（是否含商业产品主体）。';
+
+  return [
+    imagePath
+      ? `请打开并仔细观察图片文件：${imagePath}`
+      : '请仔细观察附带的目标图片。',
+    '严禁生图、改图、复制或写入任何文件，严禁调用任何图片生成工具；只执行画面识别与提示词编写。',
+    '',
+    '你现在是一位世界顶级的 AI 图像生成专家与材质逆向工程大师。我将发给你一张需要去噪修复的图片（它可能是人物肖像、商业产品、室内外场景、风格化插画或任何物体；它目前存在不和谐的杂质、涂抹感，尤其是 ChatGPT/GPT 模型多轮生图后累积产生的独特迷宫纹/蚯蚓纹/斜向网格/闪光微碎噪点）。你需要帮我生成一个专用于 Img2Img（全局图生图）的定向去噪重构提示词。',
+    '',
+    '【最高优先级红线 — 严禁把原图氛围洗普通】',
+    '- 必须严格区分「原图用来装点气氛的创作参数」与「不和谐的 AI 噪点杂质」：',
+    '- 绝对保留：原图已有的滤镜质感、艺术风格/媒介画风、色彩分级与色温偏色、戏剧化光影与氛围色光、明暗反差、景深光晕、暗角与构图。严禁擅自把风格化/有滤镜的图改写成“普通写实摄影、85mm 中画幅、中性白光、光线均匀柔和”！',
+    '- 定向清除：只剥离并清除不和谐的脏乱杂质、塑料涂抹感以及 ChatGPT/GPT 多轮生图特有的 4-10px 迷宫纹、蚯蚓纹、斜向交错微网格与微碎亮斑噪点。',
+    '',
+    '请严格按照以下步骤执行：',
+    '第一步：全场景结构与氛围参数解析 (Universal Structural & Atmosphere Parsing)',
+    '观察图片，提取以下核心信息（无视劣质噪点伪影，但忠实提取原图的风格、滤镜、色彩与光影）：',
+    '- 图像类别：明确这是人物肖像（portrait）、产品静物（product）、自然风景或建筑空间（scene）、人物+产品（mixed）还是其他物体（object）。',
+    '- 主体结构：核心主体的骨架、姿态、形状、轮廓、特殊结构（如人物配饰、产品按键、建筑细节）。',
+    '- 场景与空间：背景元素、前后景透视关系、所处环境。',
+    '- 既有滤镜与氛围参数：原图真实使用的艺术风格与媒介、滤镜色调与色温倾向、主光/轮廓光/环境氛围光颜色与方向、明暗对比度。',
+    '',
+    '第二步：保风格材质重生与定向去噪策略 (Style-Locked Material Regeneration)',
+    '在 100% 继承原图风格、滤镜、色彩与光照参数的前提下，为不同区域分配精准的无噪质感描述：',
+    `- 对于背景/环境：完整保留原图背景的氛围渐变、色温滤镜、光斑与景深层次，仅强制清除 ChatGPT 多轮噪点与不和谐杂质，必须显式写入：${MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR}。`,
+    '- 对于核心主体：贴合原图既有画风（写实摄影还原物理肌理，插画/二次元/绘画保留对应干净笔触与渲染风格）分配清晰无涂抹的质感词汇：',
+    '  · 若是人物：分配“自然弹性皮肤、细腻干净肌理、自然发丝纹理”（严禁塑料感与涂抹噪点）。',
+    '  · 若是产品：分配“无瑕疵的金属拉丝/阳极氧化质感、细腻哑光材质、高光泽通透玻璃”。',
+    '  · 若是场景：分配“清晰的植物叶片脉络、干净真实的材质表面”等。',
+    '',
+    '第三步：生成中文图生图提示词 (Img2Img Prompt)',
+    '必须严格按照以下 5 个模块顺序编写，并在 positivePrompt 中用中文逗号拼接成连贯、细节丰富的一段话（不要带方括号模块标题）：',
+    '1. subjectDescription（核心主体描述）：详尽描述主体内容、姿态、服装/外观与特殊结构。',
+    '2. materialTexture（洁净材质重构）：针对该主体在原画风下的无涂抹、无 GPT 迷宫纹的干净精细肌理重构。',
+    `3. environmentBackground（保氛围无噪背景）：忠实还原原图背景元素与滤镜氛围渐变，并显式强调完全清除 GPT 迷宫纹噪点与脏乱杂质（${MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR}）。`,
+    '4. lightingAtmosphere（原图光影与氛围忠实还原）：精确还原原图原有的色光、滤镜氛围、明暗反差与光线方向，禁止洗平为平淡均匀光。',
+    '5. cameraAndTone（原图风格、滤镜与色彩调性）：精确还原原图真实画风媒介、滤镜风格、色彩分级、景深与视觉调性（仅写原图本来具备的风格，不套用无关的写实模板）。',
+    '',
+    modeHint,
+    '',
+    '请仅返回严格合法的单个 JSON 对象（不要使用 markdown 代码块，不要输出额外解释），格式如下：',
+    '{"category":"portrait|product|scene|mixed|object","hasPerson":false,"hasProduct":false,"subjectDescription":"...","materialTexture":"...","environmentBackground":"...","lightingAtmosphere":"...","cameraAndTone":"...","positivePrompt":"按上述5模块顺序用逗号拼接的连贯中文重绘提示词"}',
+  ].join('\n');
+}
+
+function extractBalancedJsonObjects(text) {
+  const results = [];
+  const src = String(text || '');
+  for (let start = src.indexOf('{'); start >= 0; start = src.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (let i = start; i < src.length; i += 1) {
+      const ch = src[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const chunk = src.slice(start, i + 1);
+          if (
+            chunk.includes('positivePrompt') ||
+            chunk.includes('subjectDescription') ||
+            chunk.includes('materialTexture')
+          ) {
+            try {
+              results.push(JSON.parse(chunk));
+            } catch {
+              // continue scanning
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+/**
+ * Parse Stage-1 vision reverse-engineering output (JSON preferred, graceful fallback to structured Chinese text).
+ */
+export function parseMaterialRegenAnalysis(text) {
+  const candidates = extractBalancedJsonObjects(text);
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const obj = candidates[i];
+    if (!obj || typeof obj !== 'object') continue;
+    const parts = [
+      String(obj.subjectDescription || '').trim(),
+      String(obj.materialTexture || '').trim(),
+      String(obj.environmentBackground || '').trim(),
+      String(obj.lightingAtmosphere || '').trim(),
+      String(obj.cameraAndTone || '').trim(),
+    ].filter(Boolean);
+    const positivePrompt = String(obj.positivePrompt || '').trim() || parts.join('，');
+    if (positivePrompt.length < 12) continue;
+
+    const rawCat = String(obj.category || '').trim().toLowerCase();
+    const category = ['portrait', 'product', 'scene', 'mixed', 'object'].includes(rawCat)
+      ? rawCat
+      : 'object';
+    const hasPerson =
+      typeof obj.hasPerson === 'boolean'
+        ? obj.hasPerson
+        : category === 'portrait' || category === 'mixed';
+    const hasProduct =
+      typeof obj.hasProduct === 'boolean'
+        ? obj.hasProduct
+        : category === 'product' || category === 'mixed';
+
+    return {
+      category,
+      hasPerson,
+      hasProduct,
+      subjectDescription: String(obj.subjectDescription || '').trim(),
+      materialTexture: String(obj.materialTexture || '').trim(),
+      environmentBackground: String(obj.environmentBackground || '').trim(),
+      lightingAtmosphere: String(obj.lightingAtmosphere || '').trim(),
+      cameraAndTone: String(obj.cameraAndTone || '').trim(),
+      positivePrompt,
+    };
+  }
+
+  // Fallback: accept a clean plain-text Chinese redraw prompt if the CLI omitted JSON wrapper
+  const cleaned = String(text || '')
+    .replace(/```[a-zA-Z]*\r?\n?/g, '')
+    .replace(/```/g, '')
+    .trim();
+  if (cleaned.length >= 30 && /[\u4e00-\u9fff]/.test(cleaned) && !/^\{/.test(cleaned)) {
+    const hasPerson = /人物|肖像|男性|女性|女孩|男孩|皮肤|毛孔|毛发|五官|模特/.test(cleaned);
+    const hasProduct = /产品|商品|香水瓶|金属拉丝|哑光塑料|包装|瓶身|机身|静物/.test(cleaned);
+    return {
+      category: hasPerson && hasProduct ? 'mixed' : hasPerson ? 'portrait' : hasProduct ? 'product' : 'scene',
+      hasPerson,
+      hasProduct,
+      subjectDescription: '',
+      materialTexture: '',
+      environmentBackground: '',
+      lightingAtmosphere: '',
+      cameraAndTone: '',
+      positivePrompt: cleaned,
+    };
+  }
+  return null;
+}
+
+/**
+ * Compile Stage-1 parsed structure + material strategy into the final Stage-2 Img2Img prompt,
+ * strictly enforcing the noise-free background anchor and verbatim person/product clauses.
+ */
+export function compileMaterialRegenPrompt(parsed, params = {}, extraUserPrompt = '') {
+  const subjectMode = String(params?.subjectMode || 'auto');
+  const preferCrossModel = params?.preferCrossModel !== false;
+
+  const includePerson =
+    subjectMode === 'portrait' || subjectMode === 'both'
+      ? true
+      : subjectMode === 'product'
+        ? false
+        : Boolean(parsed?.hasPerson);
+  const includeProduct =
+    subjectMode === 'product' || subjectMode === 'both'
+      ? true
+      : subjectMode === 'portrait'
+        ? false
+        : Boolean(parsed?.hasProduct);
+
+  const moduleList = [
+    parsed?.subjectDescription,
+    parsed?.materialTexture,
+    parsed?.environmentBackground,
+    parsed?.lightingAtmosphere,
+    parsed?.cameraAndTone,
+  ]
+    .map((s) => String(s || '').trim())
+    .filter(Boolean);
+
+  let corePrompt = String(parsed?.positivePrompt || '').trim();
+  if (!corePrompt || (moduleList.length >= 4 && corePrompt.length < moduleList.join('，').length * 0.6)) {
+    corePrompt = moduleList.join('，');
+  }
+
+  // Strip accidental duplicate boilerplate if model already pasted rules inside positivePrompt
+  corePrompt = corePrompt
+    .replace(MATERIAL_REGEN_STYLE_LOCK_CLAUSE, '')
+    .replace(MATERIAL_REGEN_PERSON_CLAUSE, '')
+    .replace(MATERIAL_REGEN_PRODUCT_CLAUSE, '')
+    .trim();
+
+  // Guarantee the explicit GPT-noise removal anchor while preserving original atmosphere/filter
+  if (!/maze\s+noise/i.test(corePrompt)) {
+    corePrompt = `${corePrompt.replace(/[。，,\s]+$/, '')}，完整保留原图滤镜、风格、色彩与氛围光影，彻底清除 ChatGPT 多轮生图迷宫纹噪点与脏乱杂质（${MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR}）。`;
+  }
+
+  const sections = [
+    MATERIAL_REGEN_STYLE_LOCK_CLAUSE,
+    `请以 @图1 为全局构图、主体结构、滤镜风格、色彩分级与氛围光影基准执行定向去噪重绘：${corePrompt}`,
+  ];
+
+  if (includePerson) {
+    sections.push(MATERIAL_REGEN_PERSON_CLAUSE);
+  }
+  if (includeProduct) {
+    sections.push(MATERIAL_REGEN_PRODUCT_CLAUSE);
+  }
+
+  const extra = String(extraUserPrompt || '').trim();
+  if (extra) {
+    sections.push(`补充要求：${extra}`);
+  }
+
+  const negativePrompt =
+    'ChatGPT maze noise, GPT multi-turn worm artifacts, diagonal crosshatch grid, glitter bright pixel speckles, smudged waxy surface, dirty muddy artifacts, fingerprints, dust, scratches, oversharpening halos, compression artifacts, stripped atmospheric filter, flattened neutral studio lighting, desaturated color grading';
+
+  return {
+    prompt: sections.join('\n\n'),
+    negativePrompt,
+    preferCrossModel,
+    includePerson,
+    includeProduct,
+    category: parsed?.category || 'object',
+  };
+}
+
+/**
+ * Compile built-in single-stage prompt-mode Skill instructions into positive & negative prompt augmentation.
  */
 export function buildPromptSkillDirectives(skillItem, params = {}, userPrompt = '') {
   if (!skillItem) {
@@ -141,21 +431,20 @@ export function buildPromptSkillDirectives(skillItem, params = {}, userPrompt = 
   if (skillItem.id === 'gpt-clean-redraw') {
     const level = String(params?.detailLevel || '2');
     const preferCrossModel = params?.preferCrossModel !== false;
+    const styleLock =
+      'STRICT STYLE & ATMOSPHERE LOCK: preserve 100% of @图1 original art style, atmospheric filter, color grading, tint, dramatic/colored lighting, contrast, bokeh, and vignette — NEVER normalize or flatten atmospheric lighting/filters into generic neutral studio photography.';
     let clause = '';
     if (level === '1') {
-      clause =
-        'Clean up and denoise @图1 at detail_level 1 (Clean Simplified): preserve exact composition, subject identity, pose, lighting, and color palette, while strongly eliminating GPT diagonal maze noise, tiny speckles, glitter-like bright dots, oversharpening halos, and busy micro-shading. Render skin, fabric, gradients, and flat backgrounds with clean, smooth, natural surfaces.';
+      clause = `${styleLock} Clean up and denoise @图1 at detail_level 1 (Clean Simplified): preserve exact composition, subject identity, pose, filter mood, lighting, and color grading, while strongly eliminating ChatGPT/GPT multi-turn diagonal maze/worm noise, tiny speckles, glitter-like bright dots, oversharpening halos, and dirty micro-shading. Render skin, fabric, gradients, and backgrounds cleanly within the original style.`;
     } else if (level === '3') {
-      clause =
-        'Clean up and denoise @图1 at detail_level 3 (Rich Detail): strictly preserve original composition, fine authentic material texture, subject identity, text, and lighting, while selectively removing only artificial GPT labyrinth/maze artifacts, random bright pixel specks, and harsh oversharpened micro-grain.';
+      clause = `${styleLock} Clean up and denoise @图1 at detail_level 3 (Rich Detail): strictly preserve original composition, fine authentic material texture, art style, filter mood, subject identity, text, and lighting, while selectively removing ONLY artificial ChatGPT/GPT multi-turn labyrinth/maze artifacts, random bright pixel specks, and harsh oversharpened micro-grain.`;
     } else {
-      clause =
-        'Clean up and denoise @图1 at detail_level 2 (Balanced Detail): preserve original composition, subject identity, atmosphere, material feel, and scene layout, while removing GPT maze/worm micro-texture noise, tiny bright speckles, over-busy micro-contrast, and muddy shadows. Keep natural texture readable with smooth tonal transitions and clean edges.';
+      clause = `${styleLock} Clean up and denoise @图1 at detail_level 2 (Balanced Detail): preserve original composition, subject identity, art style, filter color grading, atmospheric lighting, and scene layout, while removing ONLY ChatGPT/GPT multi-turn maze/worm micro-texture noise, tiny bright speckles, dirty artifacts, and muddy smudging. Keep natural style texture readable with clean transitions.`;
     }
     const extra = String(userPrompt || '').trim();
     const prompt = extra ? `${clause}\nAdditional user guidance: ${extra}` : clause;
     const negativePrompt =
-      'maze noise, worm artifacts, diagonal crosshatch, glitter speckles, oversharpened halos, artificial film grain, muddy shadows, blotchy flat backgrounds';
+      'ChatGPT maze noise, GPT worm artifacts, diagonal crosshatch, glitter speckles, oversharpened halos, dirty artifacts, flattened neutral lighting, stripped color filter';
     return { prompt, negativePrompt, preferCrossModel };
   }
 

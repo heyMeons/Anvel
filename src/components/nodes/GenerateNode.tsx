@@ -42,8 +42,9 @@ import {
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { AspectRatio, GenerateNodeData, ImageCount, ProviderId } from '../../types';
-import { ImeInput, ImeTextarea, isImeEvent } from '../ImeInputs';
+import { ImeInput, isImeEvent } from '../ImeInputs';
 import { ModelBrandIcon } from '../ModelBrandIcon';
+import { PromptMentionInput, type PromptMentionInputHandle } from '../PromptMentionInput';
 import { GeneratingEffectCanvas } from './GeneratingEffectCanvas';
 import { ImageActionToolbar } from './ImageActionToolbar';
 import { ImageAnalysisPanel, isAnalysisPanelVisible } from './ImageAnalysisPanel';
@@ -110,7 +111,7 @@ function cliShortName(id: ProviderId | ''): string {
 export function GenerateNode({ id, data, selected }: NodeProps & { data: GenerateNodeData }) {
   const mainFileInputRef = useRef<HTMLInputElement | null>(null);
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
-  const promptInputRef = useRef<HTMLTextAreaElement | null>(null);
+  const promptInputRef = useRef<PromptMentionInputHandle | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const spreadRef = useRef<HTMLDivElement | null>(null);
   const { onPointerDown } = useClickVsDrag();
@@ -397,31 +398,17 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   };
 
   const insertImageRef = (index: number) => {
-    const tag = `@图${index}`;
-    const el = promptInputRef.current;
-    const current = data.extraPrompt || '';
-    if (el && typeof el.selectionStart === 'number') {
-      const start = el.selectionStart;
-      const end = el.selectionEnd ?? start;
-      const before = current.slice(0, start);
-      const after = current.slice(end);
-      const sepBefore = before.length > 0 && !before.endsWith(' ') ? ' ' : '';
-      const sepAfter = after.length > 0 && !after.startsWith(' ') ? ' ' : '';
-      const next = `${before}${sepBefore}${tag}${sepAfter}${after}`;
-      updateNodeData(id, { extraPrompt: next });
-      setTimeout(() => {
-        el.focus();
-        const cursor = before.length + sepBefore.length + tag.length + sepAfter.length;
-        el.setSelectionRange(cursor, cursor);
-      }, 0);
+    if (promptInputRef.current) {
+      promptInputRef.current.insertImageRef(index);
       return;
     }
+    const tag = `@图${index}`;
+    const current = data.extraPrompt || '';
     const next = current.trim() ? `${current.trimEnd()} ${tag} ` : `${tag} `;
     updateNodeData(id, { extraPrompt: next });
-    promptInputRef.current?.focus();
   };
 
-  const handleTextareaKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleTextareaKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (isImeEvent(e)) return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
       e.preventDefault();
@@ -910,17 +897,34 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               return <div className="nc-ref-chip-preview nowheel">{active.text}</div>;
             })()}
 
-            <ImeTextarea
+            <PromptMentionInput
               ref={promptInputRef}
               className="nc-dock-textarea nodrag nowheel nopan nokey"
               value={extraPromptText}
+              refItems={
+                refItems.length > 0
+                  ? refItems
+                  : activeVersion?.url
+                    ? [
+                        {
+                          index: 1,
+                          nodeId: id,
+                          title: data.title || '当前原图',
+                          url: activeVersion.url,
+                          assetId: activeVersion.assetId,
+                          role: 'base',
+                        },
+                      ]
+                    : []
+              }
               placeholder={
                 refItems.length > 0
-                  ? '描述画面细节，点击上方 @图1 @图2 插入参考...'
+                  ? '描述画面细节，点击 @图1 @图2 可快速切换引用图片...'
                   : '描述想生成的画面（⌘/Ctrl+Enter 生成）...'
               }
               onValueChange={(extraPrompt) => updateNodeData(id, { extraPrompt })}
               onKeyDown={handleTextareaKeyDown}
+              onAddRefImage={() => refFileInputRef.current?.click()}
             />
 
             {/* Single compact bottom toolbar: Merged CLI->Model picker + 4 preset icons + Ratio + Generate CTA */}

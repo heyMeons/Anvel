@@ -199,7 +199,7 @@ export function SettingsModal() {
     trimmedWorkspaceDraft && trimmedWorkspaceDraft !== workspaceDir
   );
 
-  const currentVersion = updateState?.currentVersion || runtimeInfo?.appVersion || '1.15.0';
+  const currentVersion = updateState?.currentVersion || runtimeInfo?.appVersion || '1.15.1';
   const updateStatus = updateState?.status || 'idle';
   const isCheckingUpdate = updateStatus === 'checking';
   const isUpdateBusy =

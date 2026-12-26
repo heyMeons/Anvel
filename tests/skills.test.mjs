@@ -14,8 +14,14 @@ import {
 } from '../server/pixel-codec.mjs';
 import { demazeRgbaImage, fixBananaColorDriftRgba } from '../server/pixel-repair.mjs';
 import {
+  MATERIAL_REGEN_PERSON_CLAUSE,
+  MATERIAL_REGEN_PRODUCT_CLAUSE,
+  MATERIAL_REGEN_STYLE_LOCK_CLAUSE,
+  buildMaterialRegenAnalysisInstruction,
   buildPromptSkillDirectives,
+  compileMaterialRegenPrompt,
   discoverSkillCatalog,
+  parseMaterialRegenAnalysis,
 } from '../server/skills.mjs';
 import { BoardStorage } from '../server/storage.mjs';
 
@@ -368,12 +374,13 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
     process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'skills');
 
     const catalog = discoverSkillCatalog({ workspaceDir: tmpDir });
-    assert.equal(catalog.skills.length, 3, 'must expose ONLY the 3 curated built-in skills');
+    assert.equal(catalog.skills.length, 4, 'must expose ONLY the 4 curated built-in skills');
     for (const s of catalog.skills) {
       assert.equal(s.source, 'builtin');
       assert.equal(s.installed, true);
       assert.equal(s.installHint, null);
     }
+    assert.ok(catalog.skills.some((s) => s.id === 'material-regen-denoise' && s.mode === 'analyze-then-generate'));
     assert.equal(
       catalog.skills.some((s) => s.id.startsWith('local:') || s.name === 'Demo Film Polish'),
       false,
@@ -573,6 +580,197 @@ test('JobRunner executes zero-dep built-in GPT demaze AND Banana color-fix with 
   } finally {
     if (prevEnv === undefined) delete process.env.MEON_SKILLS_DIR;
     else process.env.MEON_SKILLS_DIR = prevEnv;
+    safeRmDir(tmpDir);
+  }
+});
+
+test('material-regen-denoise enforces filter/style/lighting lock, verbatim clauses, and runs 2-stage analyze->generate in JobRunner', async () => {
+  const instr = buildMaterialRegenAnalysisInstruction('/tmp/sample.png', { subjectMode: 'auto' });
+  assert.match(instr, /全场景结构与氛围参数解析/);
+  assert.match(instr, /严禁把原图氛围洗普通/);
+  assert.match(instr, /ChatGPT\/GPT/);
+
+  const rawJson = JSON.stringify({
+    category: 'mixed',
+    hasPerson: true,
+    hasProduct: true,
+    subjectDescription: '一位手持琥珀色玻璃香水瓶的年轻女性，保留原有侧脸轮廓与复古妆容',
+    materialTexture: '自然弹性皮肤、细腻毛孔与清晰发丝，无瑕疵通透玻璃瓶身与细腻拉丝金属瓶盖',
+    environmentBackground: '延续原图霓虹青橙暗调胶片背景与柔和散景光斑，完全清除 GPT 迷宫纹噪点',
+    lightingAtmosphere: '忠实保留原图青橙戏剧侧逆光、高对比暗调光影与边缘色光氛围',
+    cameraAndTone: '延续原图复古胶片滤镜色调与低饱和青绿阴影，画面通透锐利',
+    positivePrompt:
+      '一位手持琥珀色玻璃香水瓶的年轻女性，自然弹性皮肤与清晰发丝，通透玻璃瓶身与金属拉丝瓶盖，保留原图霓虹青橙暗调背景与散景光斑，忠实延续戏剧侧逆光与复古胶片滤镜色调',
+  });
+  const parsed = parseMaterialRegenAnalysis(`思考结束\n${rawJson}`);
+  assert.equal(parsed?.category, 'mixed');
+  assert.equal(parsed?.hasPerson, true);
+  assert.equal(parsed?.hasProduct, true);
+
+  const compiled = compileMaterialRegenPrompt(parsed, { subjectMode: 'auto', preferCrossModel: true }, '保持左耳耳环细节');
+  assert.ok(compiled.prompt.includes(MATERIAL_REGEN_STYLE_LOCK_CLAUSE));
+  assert.ok(compiled.prompt.includes(MATERIAL_REGEN_PERSON_CLAUSE));
+  assert.ok(compiled.prompt.includes(MATERIAL_REGEN_PRODUCT_CLAUSE));
+  assert.ok(compiled.prompt.includes('保持左耳耳环细节'));
+  assert.match(compiled.prompt, /maze noise/i);
+  assert.match(compiled.negativePrompt, /flattened neutral studio lighting/i);
+
+  // Portrait-only override excludes product clause; product-only override excludes person clause
+  const portraitOnly = compileMaterialRegenPrompt(parsed, { subjectMode: 'portrait' });
+  assert.equal(portraitOnly.includePerson, true);
+  assert.equal(portraitOnly.includeProduct, false);
+  assert.equal(portraitOnly.prompt.includes(MATERIAL_REGEN_PRODUCT_CLAUSE), false);
+
+  const productOnly = compileMaterialRegenPrompt(parsed, { subjectMode: 'product' });
+  assert.equal(productOnly.includePerson, false);
+  assert.equal(productOnly.includeProduct, true);
+  assert.equal(productOnly.prompt.includes(MATERIAL_REGEN_PERSON_CLAUSE), false);
+
+  // End-to-end 2-stage JobRunner verification
+  const tmpDir = makeTempDir('meon-skill-2stage-');
+  try {
+    const storage = new BoardStorage(tmpDir);
+    const { noisy, clean, width, height } = buildIsotropicMazePair(64, 64);
+    const srcFile = path.join(tmpDir, 'moody-gpt.png');
+    const outFile = path.join(tmpDir, 'repaired-output.png');
+    fs.writeFileSync(srcFile, encodePng(noisy, width, height));
+    fs.writeFileSync(outFile, encodePng(clean, width, height));
+    const imported = storage.importAssetFromFile(srcFile, {
+      filename: 'moody-gpt.png',
+      source: 'codex-cli',
+      bucket: 'outputs',
+    });
+
+    const formatUrl = (ref) => `http://127.0.0.1:43210/api/board/asset?file=${encodeURIComponent(ref)}`;
+    storage.saveCanvas({
+      id: 'board-2stage',
+      name: '2Stage Test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      viewport: { x: 0, y: 0, zoom: 1 },
+      nodes: [
+        {
+          id: 'sk-mat',
+          type: 'skill',
+          position: { x: 40, y: 40 },
+          data: {
+            title: '材质重生去噪',
+            skillId: 'material-regen-denoise',
+            skillName: '材质重生去噪',
+            mode: 'analyze-then-generate',
+            category: 'repair',
+            params: { subjectMode: 'auto', preferCrossModel: true },
+          },
+        },
+        {
+          id: 'g-moody',
+          type: 'generate',
+          position: { x: 400, y: 40 },
+          data: {
+            title: '氛围人像',
+            provider: 'codex-cli',
+            model: 'gpt-6.1-terra',
+            aspectRatio: 'auto',
+            extraPrompt: '',
+            versions: [
+              {
+                id: 'v-moody-1',
+                assetId: imported.assetId,
+                file: imported.file,
+                url: formatUrl(imported.assetId),
+                createdAt: new Date().toISOString(),
+                provider: 'codex-cli',
+                model: 'gpt-6.1-terra',
+                promptSnapshot: 'cyberpunk portrait',
+              },
+            ],
+            activeVersionId: 'v-moody-1',
+          },
+        },
+      ],
+      edges: [
+        { id: 'e-mat', source: 'sk-mat', sourceHandle: 'skill-out', target: 'g-moody', targetHandle: 'any-in' },
+      ],
+    });
+
+    const stagesCalled = [];
+    let stage2Payload = null;
+    const fakeCatalog = [
+      {
+        id: 'antigravity-cli',
+        name: 'Antigravity CLI',
+        shortName: 'AGY',
+        connected: true,
+        installed: true,
+        binaryPath: '/fake/agy',
+        capabilities: { imageGen: true, analysis: true, chat: true },
+        models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }],
+      },
+      {
+        id: 'codex-cli',
+        name: 'Codex CLI',
+        shortName: 'Codex',
+        connected: true,
+        installed: true,
+        binaryPath: '/fake/codex',
+        capabilities: { imageGen: true, analysis: true, chat: true },
+        models: [{ id: 'gpt-6.1-terra', label: 'GPT 6.1' }],
+      },
+    ];
+
+    const runner = new JobRunner({
+      storage,
+      broadcast: () => {},
+      formatAssetUrl: formatUrl,
+      getCatalog: () => fakeCatalog,
+      runVision: async (opts) => {
+        stagesCalled.push('stage1:vision');
+        assert.ok(opts.imagePath.endsWith(path.basename(imported.file)));
+        const parsedRes = opts.parseResult(rawJson);
+        assert.ok(parsedRes);
+        return { result: parsedRes, engine: 'AGY', providerId: 'antigravity-cli', model: 'gemini-3-pro' };
+      },
+      runProvider: async (providerId, opts) => {
+        stagesCalled.push(`stage2:img2img:${providerId}`);
+        stage2Payload = opts;
+        return { filePath: outFile, modelLabel: 'Nano Banana', rawOutput: 'OK' };
+      },
+    });
+
+    const { jobs } = await runner.runNodes(['g-moody']);
+    assert.equal(jobs.length, 1);
+
+    const deadline = Date.now() + 10_000;
+    let finalJob = storage.getJob(jobs[0].id);
+    while (
+      Date.now() < deadline &&
+      finalJob &&
+      finalJob.status !== 'succeeded' &&
+      finalJob.status !== 'failed'
+    ) {
+      await new Promise((r) => setTimeout(r, 40));
+      finalJob = storage.getJob(jobs[0].id);
+    }
+
+    assert.equal(finalJob?.status, 'succeeded', `expected succeeded, got ${finalJob?.status}: ${finalJob?.error}`);
+    // Verify Stage 1 ran before Stage 2 AND cross-model switched from codex-cli -> antigravity-cli!
+    assert.deepEqual(stagesCalled, ['stage1:vision', 'stage2:img2img:antigravity-cli']);
+    assert.ok(stage2Payload.prompt.includes(MATERIAL_REGEN_STYLE_LOCK_CLAUSE));
+    assert.ok(stage2Payload.prompt.includes(MATERIAL_REGEN_PERSON_CLAUSE));
+    assert.ok(stage2Payload.prompt.includes(MATERIAL_REGEN_PRODUCT_CLAUSE));
+    assert.equal(stage2Payload.referenceImages.length, 1);
+    assert.equal(stage2Payload.referenceImages[0].assetId, imported.assetId);
+
+    const updatedCanvas = storage.loadCanvas();
+    const gNode = updatedCanvas.nodes.find((n) => n.id === 'g-moody');
+    assert.equal(gNode.data.versions.length, 2);
+    const v2 = gNode.data.versions[1];
+    assert.equal(v2.skillMeta?.skillId, 'material-regen-denoise');
+    assert.equal(v2.skillMeta?.sourceUrl, formatUrl(imported.assetId));
+    assert.equal(v2.promptSnapshot, stage2Payload.prompt);
+    assert.equal(v2.skillMeta?.generatedPrompt, stage2Payload.prompt);
+    assert.equal(v2.skillMeta?.analysisEngine, 'AGY');
+  } finally {
     safeRmDir(tmpDir);
   }
 });

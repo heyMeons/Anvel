@@ -1,5 +1,18 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 03:40 — Meon Canvas 1.15.1：新增两阶段「材质重生去噪」Skill（锁定原图滤镜光影）+ 提示词 `@图N` 点击快切图片
+- **改动步骤**：
+  1. **两阶段识图→图生图「材质重生去噪」内置 Skill（`material-regen-denoise`）**：扩展 `server/analysis.mjs` 导出通用多 CLI 识图入口 `runVisionInstructionOnImage`（支持 AGY / Codex / Claude / Gemini 自动容错切换，Codex 侧启用低推理快速通道）；在 `server/skills.mjs` 与 `server/job-runner.mjs` 按 UU 远程传入的提示词规则实现两阶段流水线——阶段 1 先按「全场景结构与氛围参数解析 → 保风格材质重生策略 → 5 模块中文重绘提示词」识别原图并生成专属修复提示词，阶段 2 带着该新提示词与 `@图1` 执行全局图生图去噪（默认优先跨模型），并将新生成的修复提示词完整存入结果版本的 `promptSnapshot` 与 `skillMeta.generatedPrompt`（全屏预览点击提示词可随时查看复制）。
+  2. **风格、滤镜、色彩与光影绝对锁定（专清 ChatGPT 多轮噪点）**：在 `material-regen-denoise` 与 `gpt-clean-redraw` 顶层强制注入 `MATERIAL_REGEN_STYLE_LOCK_CLAUSE` 与去伪影负向约束，严禁把原图氛围滤镜、艺术媒介、色彩分级与戏剧光影洗成平淡普通棚拍，仅定向清除不和谐杂质与 ChatGPT/GPT 多轮生图特有的迷宫纹/蚯蚓纹/斜向网格/微碎亮斑噪点；节点卡片支持 `主体策略（自动 / 人物 / 产品 / 人+物）` 单行切换，按策略自动/强制注入人物肌理重构与产品精修条款。
+  3. **提示词输入框内 `@图N` 点击快速切图交互**：新增 `src/components/PromptMentionInput.tsx` 接入 `GenerateNode.tsx`，将提示词文本里的 `@图1` / `@图2` 等引用直接渲染为带迷你缩略图与箭头的行内可点击胶囊（底层仍存储纯文本 `@图N`，兼容中文输入法、复制粘贴与全部预设）；点击任意 `@图N` 胶囊即可原地弹出高对比度切换浮层（支持「仅换此项 / 替换全部 @图N」与「添加新参考图」），一键切换当前节点上下文中的不同图片，无需删字重打。
+  4. **版本递增至 `1.15.1` 并重打本机 Mac 包**：更新 `package.json` 版本号以便随时向 Windows 推送 `v1.15.1` 热更新，修复 `.nc-skill-seg` 4 按钮单行等分网格，重建签名并平滑重启本机 `Meon Canvas.app`。
+- **涉及范围**：`server/analysis.mjs`、`server/skills.mjs`、`server/job-runner.mjs`、`src/types.ts`、`src/components/PromptMentionInput.tsx`（新增）、`src/components/nodes/GenerateNode.tsx`、`src/components/SkillStoreModal.tsx`、`src/components/nodes/SkillNode.tsx`、`src/components/SettingsModal.tsx`、`src/styles/app.css`、`tests/skills.test.mjs`、`package.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `0cab914`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：
+  - `npm run build` 通过；`npm test` **45/45** 全部通过（含新增 `material-regen-denoise` 滤镜光影锁定、人物/产品条款按策略精准拼接与两阶段 `JobRunner` 端到端流水线测试）。
+  - 隔离浏览器视觉实测验收（0 控制台报错）：确认提示词内 `@图1`/`@图2` 缩略图胶囊渲染、点击弹出 `切换引用图片` 浮层、单次精准切换与追加插入、Skill 商店严格 4 项内置白名单，以及 `材质重生去噪` 卡片 `主体策略` 4 按钮单行等宽排布。
+  - `v1.15.1` 热更新包与 macOS 签名包校验及重启验收通过。
+
 ## 2026-12-27 03:06 — Skill 商店收口为纯官方内置校验白名单（移除本地目录自动检索）
 - **改动步骤**：
   1. 移除 `server/skills.mjs` 中全部本地目录扫描（`resolveSkillSearchDirs`、`scanLocalMarkdownSkills`、`parseSkillFrontmatter` 及本地 `SKILL.md` 读取逻辑），`discoverSkillCatalog()` 与 `findSkillInCatalog()` 仅返回经过校验的 3 项内置 Skill（`GPT 迷宫纹去噪`、`GPT 去噪洗图`、`Banana 偏粉校色`），并在 `server/job-runner.mjs` 强制拒绝任何非白名单 Skill 执行。

@@ -9,6 +9,21 @@ const FALLBACK_PARAM_SCHEMAS: Record<string, SkillParamSchema[]> = {
     { key: 'strength', label: '去噪强度', type: 'range', default: 60, min: 20, max: 100, step: 5 },
     { key: 'force', label: '强制处理', type: 'toggle', default: true },
   ],
+  'material-regen-denoise': [
+    {
+      key: 'subjectMode',
+      label: '主体策略',
+      type: 'select',
+      default: 'auto',
+      options: [
+        { value: 'auto', label: '自动' },
+        { value: 'portrait', label: '人物' },
+        { value: 'product', label: '产品' },
+        { value: 'both', label: '人+物' },
+      ],
+    },
+    { key: 'preferCrossModel', label: '优先跨模型', type: 'toggle', default: true },
+  ],
   'gpt-clean-redraw': [
     {
       key: 'detailLevel',
@@ -74,7 +89,12 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
     });
   };
 
-  const modeLabel = data.mode === 'local-script' ? '内置像素' : '指令洗图';
+  const modeLabel =
+    data.mode === 'local-script'
+      ? '内置像素'
+      : data.mode === 'analyze-then-generate'
+        ? '识图重绘'
+        : '指令洗图';
 
   return (
     <div className="nc-artboard-wrap nc-skill-wrap">

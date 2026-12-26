@@ -4,6 +4,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  ScanSearch,
   Search,
   Sparkles,
   Wand2,
@@ -22,6 +23,7 @@ const STORE_TABS: Array<{ id: StoreTab; label: string }> = [
 
 function renderSkillIcon(skill: SkillCatalogItem) {
   if (skill.id === 'gpt-demaze-local') return <Wand2 size={16} />;
+  if (skill.id === 'material-regen-denoise') return <ScanSearch size={16} />;
   if (skill.id === 'banana-color-fix') return <Palette size={16} />;
   return <Sparkles size={16} />;
 }
@@ -154,7 +156,17 @@ export function SkillStoreModal() {
           ) : (
             filtered.map((skill) => {
               const modeBadge =
-                skill.mode === 'local-script' ? '内置像素引擎' : '指令洗图';
+                skill.mode === 'local-script'
+                  ? '内置像素引擎'
+                  : skill.mode === 'analyze-then-generate'
+                    ? '识图+重绘'
+                    : '指令洗图';
+              const readyText =
+                skill.mode === 'local-script'
+                  ? '官方内置 · 开箱即用'
+                  : skill.mode === 'analyze-then-generate'
+                    ? '官方内置 · 两阶段重构'
+                    : '官方内置 · 已就绪';
               return (
                 <article
                   key={skill.id}
@@ -169,7 +181,7 @@ export function SkillStoreModal() {
                         <span className="mc-cap-tag">{modeBadge}</span>
                       </div>
                       <span className="mc-skill-ready-label is-ready">
-                        {skill.mode === 'local-script' ? '官方内置 · 开箱即用' : '官方内置 · 已就绪'}
+                        {readyText}
                       </span>
                     </div>
                   </div>

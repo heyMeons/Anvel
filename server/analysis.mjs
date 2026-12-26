@@ -137,10 +137,10 @@ export function parseAnalysisOutput(text) {
   return null;
 }
 
-async function runAgyAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal }) {
+async function runAgyAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal, instruction }) {
   const args = [
     '-p',
-    buildAnalysisInstruction(imagePath),
+    instruction || buildAnalysisInstruction(imagePath),
     '--dangerously-skip-permissions',
     '--disable-slash-commands',
     '--output-format',
@@ -179,11 +179,26 @@ async function runAgyAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal
   return { code, stderr, texts: [finals.join('\n'), deltas.join(''), stdout] };
 }
 
-async function runCodexAnalysis({ bin, imagePath, jobDir, model, signal }) {
+async function runCodexAnalysis({ bin, imagePath, jobDir, model, signal, instruction }) {
   const lastMsgPath = path.join(jobDir, 'last_message.txt');
-  const args = ['exec', '--ephemeral', '--skip-git-repo-check', '-s', 'read-only', '--json', '-C', jobDir, '-o', lastMsgPath];
+  const args = [
+    'exec',
+    '--ephemeral',
+    '--skip-git-repo-check',
+    '-s',
+    'read-only',
+    '-c',
+    'model_reasoning_effort="low"',
+    '-c',
+    'mcp_servers={}',
+    '--json',
+    '-C',
+    jobDir,
+    '-o',
+    lastMsgPath,
+  ];
   if (model) args.push('-m', model);
-  args.push('-i', imagePath, '--', buildAnalysisInstruction(null));
+  args.push('-i', imagePath, '--', instruction || buildAnalysisInstruction(null));
 
   const fragments = [];
   const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
@@ -203,10 +218,10 @@ async function runCodexAnalysis({ bin, imagePath, jobDir, model, signal }) {
   return { code, stderr, texts: [lastMessage, fragments.join('\n'), stdout] };
 }
 
-async function runClaudeAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal }) {
+async function runClaudeAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal, instruction }) {
   const res = await runClaudePrint({
     bin,
-    prompt: buildAnalysisInstruction(imagePath),
+    prompt: instruction || buildAnalysisInstruction(imagePath),
     cwd: jobDir,
     assetsDir,
     model,
@@ -216,10 +231,10 @@ async function runClaudeAnalysis({ bin, imagePath, jobDir, assetsDir, model, sig
   return { code: res.code, stderr: res.stderr, texts: [res.text, res.stdout] };
 }
 
-async function runGeminiAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal }) {
+async function runGeminiAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal, instruction }) {
   const res = await runGeminiPrint({
     bin,
-    prompt: buildAnalysisInstruction(imagePath),
+    prompt: instruction || buildAnalysisInstruction(imagePath),
     cwd: jobDir,
     assetsDir,
     model,
@@ -229,8 +244,14 @@ async function runGeminiAnalysis({ bin, imagePath, jobDir, assetsDir, model, sig
   return { code: res.code, stderr: res.stderr, texts: [res.text, res.stdout] };
 }
 
-export async function analyzeImageFile({
+/**
+ * Generic vision-analysis runner across connected local CLIs (AGY / Codex / Claude / Gemini)
+ * with automatic fallback and caller-supplied instruction builder + parser.
+ */
+export async function runVisionInstructionOnImage({
   imagePath,
+  buildInstruction,
+  parseResult,
   provider,
   model,
   jobDir,
@@ -244,7 +265,7 @@ export async function analyzeImageFile({
   const list = Array.isArray(catalog) ? catalog : getProviderCatalog();
   const connected = list.filter((p) => p.connected && p.installed && p.capabilities?.analysis);
   if (connected.length === 0) {
-    throw new Error('尚未接入可用于画面分析的本地 CLI，请前往设置一键接入');
+    throw new Error('尚未接入可用于画面识别的本地 CLI，请前往设置一键接入');
   }
 
   // Put requested provider first, then remaining connected CLIs as automatic fallbacks
@@ -255,8 +276,8 @@ export async function analyzeImageFile({
 
   const tryParse = (run) => {
     for (const text of run.texts || []) {
-      const dims = parseAnalysisOutput(text);
-      if (dims && dims.length > 0) return dims;
+      const parsed = parseResult(text);
+      if (parsed) return parsed;
     }
     return null;
   };
@@ -273,16 +294,49 @@ export async function analyzeImageFile({
           ? pickRecommendedModel(entry, 'analysis') || undefined
           : undefined;
 
+    const instructionForPath = buildInstruction(entry.id === 'codex-cli' ? null : imagePath);
+
     let run;
     try {
       if (entry.id === 'antigravity-cli') {
-        run = await runAgyAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
+        run = await runAgyAnalysis({
+          bin: entry.binaryPath,
+          imagePath,
+          jobDir,
+          assetsDir,
+          model: useModel,
+          signal,
+          instruction: instructionForPath,
+        });
       } else if (entry.id === 'codex-cli') {
-        run = await runCodexAnalysis({ bin: entry.binaryPath, imagePath, jobDir, model: useModel, signal });
+        run = await runCodexAnalysis({
+          bin: entry.binaryPath,
+          imagePath,
+          jobDir,
+          model: useModel,
+          signal,
+          instruction: instructionForPath,
+        });
       } else if (entry.id === 'claude-cli') {
-        run = await runClaudeAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
+        run = await runClaudeAnalysis({
+          bin: entry.binaryPath,
+          imagePath,
+          jobDir,
+          assetsDir,
+          model: useModel,
+          signal,
+          instruction: instructionForPath,
+        });
       } else if (entry.id === 'gemini-cli') {
-        run = await runGeminiAnalysis({ bin: entry.binaryPath, imagePath, jobDir, assetsDir, model: useModel, signal });
+        run = await runGeminiAnalysis({
+          bin: entry.binaryPath,
+          imagePath,
+          jobDir,
+          assetsDir,
+          model: useModel,
+          signal,
+          instruction: instructionForPath,
+        });
       } else {
         continue;
       }
@@ -293,9 +347,9 @@ export async function analyzeImageFile({
     }
 
     lastRun = run;
-    const dims = tryParse(run);
-    if (dims) {
-      return { dimensions: dims, engine: entry.shortName || entry.id, model: useModel || '' };
+    const parsed = tryParse(run);
+    if (parsed) {
+      return { result: parsed, engine: entry.shortName || entry.id, providerId: entry.id, model: useModel || '' };
     }
   }
 
@@ -305,6 +359,32 @@ export async function analyzeImageFile({
   const errTail = lastError ? ` (${lastError instanceof Error ? lastError.message : String(lastError)})` : '';
   const preview = (lastRun?.stderr || lastRun?.texts?.find(Boolean) || '').trim().slice(-300);
   throw new Error(`分析结果解析失败 (exit=${lastRun?.code ?? '?'})${preview ? `: ${preview}` : ''}${errTail}`);
+}
+
+export async function analyzeImageFile({
+  imagePath,
+  provider,
+  model,
+  jobDir,
+  assetsDir,
+  signal,
+  catalog = null,
+}) {
+  const { result, engine, model: usedModel } = await runVisionInstructionOnImage({
+    imagePath,
+    buildInstruction: buildAnalysisInstruction,
+    parseResult: (text) => {
+      const dims = parseAnalysisOutput(text);
+      return dims && dims.length > 0 ? dims : null;
+    },
+    provider,
+    model,
+    jobDir,
+    assetsDir,
+    signal,
+    catalog,
+  });
+  return { dimensions: result, engine, model: usedModel };
 }
 
 export function resolveNodeImageAsset(node) {
