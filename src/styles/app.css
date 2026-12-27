@@ -7962,6 +7962,7 @@ html[data-theme='light'] .mc-update-toast-icon.is-ready {
 .mc-skill-store-grid {
   padding: 14px 16px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
@@ -7988,10 +7989,10 @@ html[data-theme='light'] .mc-update-toast-icon.is-ready {
   border: 1px solid var(--nc-board-border);
   background: var(--nc-board-bg-subtle);
   border-radius: 14px;
-  padding: 12px 13px;
+  padding: 13px 14px;
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 10px;
   transition: border-color 140ms ease, background 140ms ease;
 }
 
@@ -8001,7 +8002,7 @@ html[data-theme='light'] .mc-update-toast-icon.is-ready {
 
 .mc-skill-card-top {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
 }
 
@@ -8021,41 +8022,50 @@ html[data-theme='light'] .mc-update-toast-icon.is-ready {
 .mc-skill-card-meta {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 2px;
   min-width: 0;
   flex: 1;
 }
 
 .mc-skill-card-name-row {
   display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
 }
 
 .mc-skill-card-name {
-  font-size: 13px;
+  font-size: 13.5px;
   font-weight: 600;
   color: var(--nc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.mc-skill-ready-label {
+.mc-skill-card-version {
   font-size: 11px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--nc-text-faint);
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.mc-skill-card-subtitle {
+  font-size: 11px;
+  line-height: 1.35;
   color: var(--nc-text-dim);
-}
-
-.mc-skill-ready-label.is-ready {
-  color: #4ade80;
-}
-
-html[data-theme='light'] .mc-skill-ready-label.is-ready {
-  color: #16a34a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .mc-skill-card-desc {
   margin: 0;
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.55;
   color: var(--nc-text-muted);
   display: -webkit-box;
   -webkit-line-clamp: 3;
@@ -8064,35 +8074,41 @@ html[data-theme='light'] .mc-skill-ready-label.is-ready {
   flex: 1;
 }
 
+.mc-skill-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
 .mc-skill-card-tags {
   display: flex;
   align-items: center;
   gap: 5px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .mc-skill-tag {
   font-size: 10.5px;
-  padding: 2px 7px;
-  border-radius: 999px;
+  line-height: 1.2;
+  padding: 3px 7px;
+  border-radius: 6px;
   border: 1px solid var(--nc-board-border);
   background: var(--nc-board-bg);
-  color: var(--nc-text-muted);
-}
-
-.mc-skill-card-actions {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  padding-top: 2px;
+  color: var(--nc-text-dim);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .mc-skill-action-btn {
-  height: 27px;
+  height: 26px;
   padding: 0 10px;
   font-size: 11.5px;
-  border-radius: 9px;
+  border-radius: 8px;
+  flex-shrink: 0;
 }
 
 .mc-skill-store-foot {

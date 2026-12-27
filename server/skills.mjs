@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getPointerFilePath } from './config-store.mjs';
 import { atomicWriteJson, readJsonSafe } from './fs-utils.mjs';
+import { runLocalSuperResolution } from './local-upscaler.mjs';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 import {
   demazeRgbaImage,
@@ -25,9 +26,24 @@ export const MATERIAL_REGEN_PERSON_CLAUSE =
 export const MATERIAL_REGEN_PRODUCT_CLAUSE =
   '产品精修，精准还原原图既定滤镜与色调下的产品真实颜色，展现产品真实材质质感，无杂质雾感。清除指纹、灰尘、划痕与瑕疵，让产品看起来崭新洁净；严格沿用原图的氛围滤镜、色彩分级与光影层次，仅清除不和谐的脏污阴影与 AI 噪点，高光自然通透，立体感强。';
 
-const AUDITED_LOCAL_SCRIPT_IDS = new Set(['gpt-demaze-local', 'banana-color-fix']);
+const AUDITED_LOCAL_SCRIPT_IDS = new Set(['gpt-demaze-local', 'banana-color-fix', 'hd-upscale']);
 const ALLOWED_CATEGORIES = new Set(['repair', 'enhance']);
 const ALLOWED_MODES = new Set(['local-script', 'prompt', 'analyze-then-generate']);
+
+function compareSkillSemver(a, b) {
+  const pa = String(a || '0.0.0')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => Number.parseInt(n, 10) || 0);
+  const pb = String(b || '0.0.0')
+    .replace(/^v/i, '')
+    .split('.')
+    .map((n) => Number.parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i += 1) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0) ? 1 : -1;
+  }
+  return 0;
+}
 
 function isFileSafe(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
@@ -96,14 +112,14 @@ function buildBuiltinCatalog() {
       name: 'GPT 迷宫纹去噪',
       shortName: 'GPT 去噪',
       description:
-        '内置零依赖像素引擎：0 变色消除 ChatGPT 迷宫纹/玻璃碎纹/棋盘网格、暗部颗粒、暗部彩噪与 8-bit 渐变色带，无损 PNG 输出，完整保留原图滤镜、黑位、五官与轮廓。',
+        '零变色消除 ChatGPT 迷宫纹、玻璃碎纹与渐变色带，纯本地像素秒级处理，原封保留滤镜、五官与轮廓。',
       category: 'repair',
       mode: 'local-script',
       source: 'builtin',
       installed: true,
       installHint: null,
       skillDir: null,
-      tags: ['零依赖内置', 'GPT 噪点', '支持前后对比'],
+      tags: ['0 变色', '极速离线'],
       paramsSchema: [
         {
           key: 'strength',
@@ -128,14 +144,14 @@ function buildBuiltinCatalog() {
       name: '材质重生去噪',
       shortName: '材质重生',
       description:
-        '三阶段识图重构+像素锁色去噪：① 识图定制专属修复提示词 → ② 图生图重构肌理 → ③ 频率分离数学锁定原图滤镜/色光/黑位并清除暗部颗粒、碎纹与渐变色带，原分辨率无损 PNG 输出。',
+        '先识图定制提示词再重构表面肌理，并用频率分离锁定原图滤镜与光影，深度清除脏感噪点与暗部颗粒。',
       category: 'repair',
       mode: 'analyze-then-generate',
       source: 'builtin',
       installed: true,
       installHint: null,
       skillDir: null,
-      tags: ['锁滤镜光影', '专清 GPT 噪点', '支持前后对比'],
+      tags: ['锁原图滤镜', '深度重绘'],
       paramsSchema: [
         {
           key: 'subjectMode',
@@ -172,7 +188,7 @@ function buildBuiltinCatalog() {
       name: '表情调节',
       shortName: '表情调节',
       description:
-        '喜怒哀乐四轴精细调节人物面部表情：拖动四个情绪轴权重自由组合微表情或强烈情绪；既可直接连到普通图片节点，也可连入「识别人物」的指定人物插槽定向修改其中某一位人物的表情（其余人物与原貌 100% 锁定不动）。',
+        '通过喜怒哀乐四轴精准调节人物表情；支持直连「识别人物」的指定插槽，单独改某一人且其余人物不动。',
       category: 'enhance',
       mode: 'prompt',
       source: 'builtin',
@@ -180,7 +196,7 @@ function buildBuiltinCatalog() {
       installHint: null,
       skillDir: null,
       supportsPersonSlot: true,
-      tags: ['喜怒哀乐四轴', '可连人物插槽', '身份零漂移'],
+      tags: ['四轴权重', '可连人物槽'],
       paramsSchema: [
         {
           key: 'joy',
@@ -228,54 +244,41 @@ function buildBuiltinCatalog() {
     },
     {
       id: 'hd-upscale',
-      version: '1.1.0',
+      version: '2.0.0',
       name: '高清修复',
       shortName: '高清修复',
       description:
-        '高保真高清修复与画质锐化增强：严格保持原图构图、人物五官、服饰细节与滤镜色彩完全一致，彻底去除模糊、噪点与压缩伪影，显著提升边缘锐度与材质微纹理。',
+        '本地 Real-ESRGAN 模型将图片真实放大至 2K 或 4K 无损输出，保留原图构图与色调，缓存后可离线运行。',
       category: 'repair',
-      mode: 'prompt',
+      mode: 'local-script',
       source: 'builtin',
       installed: true,
       installHint: null,
       skillDir: null,
-      tags: ['高保真超清', '原色锁定', '支持前后对比'],
+      tags: ['2K / 4K', '零额度'],
       paramsSchema: [
         {
-          key: 'clarity',
-          label: '锐化档位',
+          key: 'targetRes',
+          label: '目标分辨率',
           type: 'select',
-          default: 'high',
+          default: '2K',
           options: [
-            { value: 'natural', label: '自然' },
-            { value: 'high', label: '超清' },
-            { value: 'ultra', label: '极锐' },
+            { value: '2K', label: '2K (2048px)' },
+            { value: '4K', label: '4K (4096px)' },
           ],
         },
         {
-          key: 'lockColor',
-          label: '锁定原色',
-          type: 'toggle',
-          default: true,
+          key: 'model',
+          label: '超分模型',
+          type: 'select',
+          default: 'realesrgan-x4plus',
+          options: [
+            { value: 'realesrgan-x4plus', label: '通用写实' },
+            { value: 'realesrgan-x4plus-anime', label: '插画动漫' },
+            { value: 'realesr-animevideov3', label: '极速轻量' },
+          ],
         },
       ],
-      promptConfig: {
-        template:
-          '对 @图1 进行高保真高清修复与画质锐化增强，严格保持原图构图、人物五官、服饰细节、艺术画风、滤镜色调与光影关系完全一致，绝不改变原图色彩与氛围。{{option:clarity}}',
-        optionClauses: {
-          clarity: {
-            natural: '适度提升清晰度与微纹理，保留柔和自然的光学过渡，避免过度锐化。',
-            high: '显著提升边缘锐度、材质微纹理与画面通透清晰度，彻底消除模糊、噪点与压缩伪影。',
-            ultra: '极致还原高频细节、发丝纹理、织物针脚、金属棱角与通透锐度，达到商业印刷级超清画质。',
-          },
-        },
-        negativePrompt:
-          'blurry, out of focus, low resolution, jpeg compression artifacts, muddy texture, halo oversharpening, altered face, altered color grading, washed out filter',
-        preferCrossModel: false,
-        colorLockParamKey: 'lockColor',
-        colorLockStrength: 45,
-        preserveHigherRes: true,
-      },
     },
     {
       id: 'character-turnaround',
@@ -283,14 +286,14 @@ function buildBuiltinCatalog() {
       name: '角色三视图',
       shortName: '三视图',
       description:
-        '基于参考图中的角色生成标准角色设定三视图：同一张画面横向并排呈现正面、正侧面、背面三个完整全身站立视角，严格保持五官、发型、服饰配饰、配色与身材比例高度统一。',
+        '根据参考角色横向并排生成正面、侧面、背面完整全身设定图，保持五官、发型、服饰与头身比例统一。',
       category: 'enhance',
       mode: 'prompt',
       source: 'builtin',
       installed: true,
       installHint: null,
       skillDir: null,
-      tags: ['正/侧/背全身', '角色设定图', '支持前后对比'],
+      tags: ['正 / 侧 / 背', '全身设定'],
       paramsSchema: [
         {
           key: 'bgStyle',
@@ -340,14 +343,14 @@ function buildBuiltinCatalog() {
       name: '移除背景',
       shortName: '移除背景',
       description:
-        '高精度主体抠图与背景移除：严格保持原图核心主体（人物、商品或物件）的轮廓、发丝边缘、色彩光影与材质细节 100% 不变，干净剥离杂乱原背景并切换为纯白、浅灰或深灰纯色底。',
+        '精准抠出人物或商品主体，保留发丝边缘与原始质感，一键替换为纯白、浅灰或深灰纯色背景。',
       category: 'enhance',
       mode: 'prompt',
       source: 'builtin',
       installed: true,
       installHint: null,
       skillDir: null,
-      tags: ['精准抠图', '发丝边缘保留', '支持前后对比'],
+      tags: ['精准抠图', '三色纯底'],
       paramsSchema: [
         {
           key: 'bgStyle',
@@ -397,14 +400,14 @@ function buildBuiltinCatalog() {
       name: 'GPT 去噪洗图',
       shortName: '指令洗图',
       description:
-        '内置指令级洗图 Skill：按 3 档细节保留策略清理 GPT 闪光噪点、微碎颗粒与过锐化边缘，默认优先跨模型清洗避免同款噪点复发。',
+        '按 3 档细节保留策略跨模型重绘洗图，清理 GPT 闪光噪点、微碎颗粒与过锐化边缘，避免同款噪点复发。',
       category: 'enhance',
       mode: 'prompt',
       source: 'builtin',
       installed: true,
       installHint: null,
       skillDir: null,
-      tags: ['内置指令', '跨模型洗图', '支持前后对比'],
+      tags: ['3 档细节', '跨模型'],
       paramsSchema: [
         {
           key: 'detailLevel',
@@ -447,14 +450,14 @@ function buildBuiltinCatalog() {
       name: 'Banana 偏粉校色',
       shortName: '偏粉校色',
       description:
-        '内置零依赖 CIE LAB 校色引擎：修复 Nano Banana / Gemini 多轮改图累积的偏粉、偏洋红与色温漂移；自动对齐底图未改区域并还原中性色调，保留有意改色。',
+        '修复 Nano Banana 多轮改图累积的偏粉与色温漂移；自动对齐原底图还原中性色调，不影响有意改色。',
       category: 'repair',
       mode: 'local-script',
       source: 'builtin',
       installed: true,
       installHint: null,
       skillDir: null,
-      tags: ['零依赖内置', '需底图对照', '支持前后对比'],
+      tags: ['去偏粉', '需底图'],
       paramsSchema: [
         {
           key: 'colorStrength',
@@ -586,6 +589,18 @@ function sanitizeRemoteSkill(raw, builtinMap) {
     return null;
   }
 
+  const version = String(raw.version || existing?.version || '1.0.0').trim().slice(0, 32);
+
+  // Prevent stale cached/remote manifests from downgrading a newer or local-script built-in engine
+  if (existing) {
+    if (existing.mode === 'local-script' && mode !== 'local-script') {
+      return null;
+    }
+    if (compareSkillSemver(version, existing.version) < 0) {
+      return null;
+    }
+  }
+
   const name = String(raw.name || existing?.name || '').trim().slice(0, 48);
   const shortName = String(raw.shortName || name || existing?.shortName || '').trim().slice(0, 24);
   const description = String(raw.description || existing?.description || '').trim().slice(0, 420);
@@ -612,8 +627,6 @@ function sanitizeRemoteSkill(raw, builtinMap) {
         .filter(Boolean)
         .slice(0, 5)
     : existing?.tags || ['云端同步'];
-
-  const version = String(raw.version || existing?.version || '1.0.0').trim().slice(0, 32);
 
   return {
     id,
@@ -1315,6 +1328,21 @@ export async function runLocalPixelSkill(
 
   await yieldTick();
   checkAbort(signal);
+
+  if (skillSpec.skillId === 'hd-upscale') {
+    const targetRes = String(params.targetRes || '2K').toUpperCase() === '4K' ? '4K' : '2K';
+    const model = String(params.model || 'realesrgan-x4plus').trim();
+    const outPath = path.join(jobDir, 'skill-output.png');
+
+    return runLocalSuperResolution({
+      inputPath,
+      outPath,
+      targetRes,
+      model,
+      signal,
+      onProgress,
+    });
+  }
 
   if (skillSpec.skillId === 'gpt-demaze-local') {
     const strength = Math.min(100, Math.max(0, Number(params.strength ?? 60)));

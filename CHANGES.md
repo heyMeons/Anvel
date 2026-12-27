@@ -1,13 +1,13 @@
 # 变更记录 (CHANGES.md)
 
-## 2026-12-28 03:18 — Anvel 1.17.1：生图节点底部工具栏重构、模型真实分辨率能力裁剪与默认态纯图标收敛
+## 2026-12-28 03:41 — Anvel 1.17.1：本地 Real-ESRGAN 2K/4K 超分「高清修复」、Skill 商店卡片信息架构重构与生图节点工具栏精简
 - **改动步骤**：
-  1. **工具栏精简与左右分区编排（`GenerateNode.tsx`、`app.css`）**：移除底部工具栏的「配色」预设与「上传图片」按钮；左侧（`.nc-dock-tools-left`）收窄模型选框（`max-width: 94px`）并保留「风格 / 构图 / 相机」3 枚预设图标；右侧（`.nc-dock-tools-right`）自左向右依次排布「生成张数 → 画面比例 → 分辨率 → 生成/取消」。
-  2. **参数默认态纯图标收敛**：右侧「生成张数（`1张`）」「画面比例（`自动`）」「分辨率（`自动`）」在默认态下统一以不激活纯图标（`28×28`、无文字）呈现；仅在切换为非默认项（如 `2张 / 16:9 / 1K`）时展开精简文字标签与轻量玻璃描边高光，始终保持「生成」为唯一高对比 Primary CTA。
-  3. **真实 CLI 模型分辨率能力探测与动态隐藏（全链路防伪装）**：在 `src/types.ts`、`server/providers/index.mjs`、`server/dag.mjs`、`server/job-runner.mjs` 与双 CLI 适配器中打通 `resolution` 与 `supportedResolutions` 能力声明。经核验，当前订阅免额度路径的 `antigravity-cli`（`agy` 内置 `generate_image` 无 `ImageSize` 入参，实测上限 1K / `1024–1344px`）与 `codex-cli`（OAuth `image_generation` 自动归档约 1K–1.5K，不可控原生 2K/4K）均声明 `supportedResolutions: ['1K']`；前端据此自动隐藏不支持的 `2K / 4K` 选项并附诚实说明，后端同步做降级兜底；未来接入支持原生 `2K / 4K` 的模型或 Provider 时，对应档位将按能力元数据自动解锁展示。
-- **涉及范围**：`src/components/nodes/GenerateNode.tsx`、`src/store/canvas-store.ts`、`src/styles/app.css`、`src/types.ts`、`server/providers/index.mjs`、`server/dag.mjs`、`server/job-runner.mjs`、`server/providers/antigravity-cli.mjs`、`server/providers/codex-cli.mjs`、`tests/dag.test.mjs`、`package.json`、`CHANGES.md`。
-- **回档锚点**：Git 分支 `main`，基线 Commit `f96b15c`（`v1.17.0`；本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
-- **验证结果**：`npm run build` 与 `npm test` 全通过；真实 Chromium 浏览器实测默认态三项 `textContent === ""` / `is-chosen === false` / `28×28`、分辨率浮层仅显「自动 / 1K · 标准」且 `2K`/`4K` 彻底隐藏、非默认选中 `2张 / 16:9 / 1K` 严格单行零换行且留白 `53.11px`、重置归位闭环无误且零控制台报错；已重打 `v1.17.1` 热更新包与签名版 `Anvel.app` 并重启生效。
+  1. **内置「高清修复」升级为真本地 GPU 神经网络超分（2K / 4K）**：新增 [server/local-upscaler.mjs](./server/local-upscaler.mjs)，基于 MIT 开源协议的官方 `xinntao/Real-ESRGAN`（`realesrgan-ncnn-vulkan` v0.2.5.0，macOS 通用 arm64/x64 Metal + Windows x64 Vulkan 自带运行库）实现零 Python / 零外部依赖本地超分；首次使用自动流式下载并执行 SHA-256 校验与纯 Node 防越界 ZIP 解压，缓存于应用数据目录 `runtimes/` 后永久离线运行；支持 `2K (2048px)` / `4K (4096px)` 两档目标分辨率与 `通用写实 / 插画动漫 / 极速轻量` 三套模型，并配合纯 JS 可分离 Lanczos-3 超采样定标与 4K 零解码直通快路径；同步在 `server/skills.mjs` 加入版本号/模式降级保护防止旧缓存覆盖新本地引擎。
+  2. **Skill 商店卡片信息架构重构**：统一重构 [SkillStoreModal.tsx](./src/components/SkillStoreModal.tsx)、[app.css](./src/styles/app.css)、[server/skills.mjs](./server/skills.mjs) 与 [skills-registry/manifest.json](./skills-registry/manifest.json)（升至 `2026.12.28.2`）——① 全部内置 Skill 描述精炼至 42–47 字（卡片内恒为 2–3 行完整展示，零截断）；② 版本号剥离胶囊改为右上角静默等宽纯文字（`v2.0.0`）；③ 副标行严格统一为「来源 · 执行方式」二段格式（`官方 · 本地 GPU 超分 / 本地像素引擎 / 识图重绘 / 指令生成`）；④ 每卡标签从 5 枚瘦身至最多 2 枚高信噪比短词，与右侧 `+ 添加` 按钮同行排布。
+  3. **生图节点底部工具栏重构、模型真实分辨率裁剪与默认纯图标态**：移除「配色」「上传图片」，收窄模型选框（`94px`），右侧依次排布「张数 → 比例 → 分辨率 → 生成」；实测接入的 `antigravity-cli` / `codex-cli` 原生上限为 `1K` 并挂载 `supportedResolutions` 能力声明自动隐藏不支持的 `2K/4K`；默认态（`1张 / 自动 / 自动`）三项按钮收敛为 `28×28` 无文字不激活纯图标，仅切换非默认参数时亮出文字与轻量玻璃描边。
+- **涉及范围**：`server/local-upscaler.mjs`、`server/skills.mjs`、`skills-registry/manifest.json`、`server/providers/index.mjs`、`server/dag.mjs`、`server/job-runner.mjs`、`server/providers/antigravity-cli.mjs`、`server/providers/codex-cli.mjs`、`src/types.ts`、`src/store/canvas-store.ts`、`src/components/nodes/GenerateNode.tsx`、`src/components/nodes/SkillNode.tsx`、`src/components/SkillStoreModal.tsx`、`src/styles/app.css`、`tests/dag.test.mjs`、`tests/skills.test.mjs`、`package.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `f96b15c`（`v1.17.0`；本次已推送 `main` 与标签 `v1.17.1` 触发双端发布）。
+- **验证结果**：`npm run build` 与 `npm test` **53/53** 全通过（含本地超分 2K/4K 规划、Lanczos-3 定标、ZIP 越界防护、`JobRunner` 端到端及 8 项 Skill 卡片精简字数/标签数断言）；Apple M1 Pro 真机 GPU 实跑官方包下载+SHA-256 校验+`512→2048×2048` 仅 17s 并预热离线缓存；真实 Chromium 浏览器核验全部 8 卡 2 行零截断、`hd-upscale` 节点切换及工具栏默认纯图标/能力隐藏；已重打 `v1.17.1` 热更新包与签名版 `Anvel.app` 重启生效并推送发布。
 
 ## 2026-12-28 01:12 — Anvel 1.17.0：全屏预览图上画圈标注直出生图 + 全局胶囊四边等距设计规范（`DESIGN_SYSTEM.md`）+ 官方内置「移除背景」Skill
 - **改动步骤**：

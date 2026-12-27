@@ -4,6 +4,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import zlib from 'node:zlib';
 import {
   buildPersonDetectionInstruction,
   createVisionProxyImage,
@@ -14,6 +15,14 @@ import { resolveGenerateInputs, validateEdge } from '../server/dag.mjs';
 import { startDesktopServer } from '../server/desktop-server.mjs';
 import { hydrateCanvasUrls } from '../server/graph-mutations.mjs';
 import { JobRunner } from '../server/job-runner.mjs';
+import {
+  computeUpscalePlan,
+  ensureRealEsrganRuntime,
+  extractZipBufferToDir,
+  getInstalledRealEsrganRuntime,
+  resizeRgbaLanczos3,
+  runLocalSuperResolution,
+} from '../server/local-upscaler.mjs';
 import {
   decodeImageFile,
   decodePng,
@@ -456,10 +465,20 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
       assert.equal(s.source, 'builtin');
       assert.equal(s.installed, true);
       assert.equal(s.installHint, null);
+      assert.ok(
+        s.description.length <= 60,
+        `builtin skill "${s.id}" description must stay concise (<=60 chars, got ${s.description.length})`
+      );
+      assert.ok(
+        Array.isArray(s.tags) && s.tags.length <= 2,
+        `builtin skill "${s.id}" must keep at most 2 concise tags (got ${s.tags?.length})`
+      );
     }
     assert.ok(catalog.skills.some((s) => s.id === 'material-regen-denoise' && s.mode === 'analyze-then-generate'));
     assert.ok(catalog.skills.some((s) => s.id === 'expression-adjust' && s.supportsPersonSlot === true));
-    assert.ok(catalog.skills.some((s) => s.id === 'hd-upscale' && s.category === 'repair'));
+    assert.ok(
+      catalog.skills.some((s) => s.id === 'hd-upscale' && s.category === 'repair' && s.mode === 'local-script')
+    );
     assert.ok(catalog.skills.some((s) => s.id === 'character-turnaround' && s.category === 'enhance'));
     assert.ok(catalog.skills.some((s) => s.id === 'remove-background' && s.category === 'enhance'));
     assert.equal(
@@ -468,13 +487,10 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
       'must never auto-scan or inject local SKILL.md files'
     );
 
-    const hdDir = buildPromptSkillDirectives(
-      catalog.skills.find((s) => s.id === 'hd-upscale'),
-      { clarity: 'ultra', lockColor: true },
-      ''
-    );
-    assert.match(hdDir.prompt, /高清修复/);
-    assert.match(hdDir.prompt, /商业印刷级超清/);
+    const hdCatalogItem = catalog.skills.find((s) => s.id === 'hd-upscale');
+    assert.equal(hdCatalogItem.mode, 'local-script');
+    assert.ok(hdCatalogItem.paramsSchema.some((p) => p.key === 'targetRes'));
+    assert.ok(hdCatalogItem.paramsSchema.some((p) => p.key === 'model'));
 
     const turnDir = buildPromptSkillDirectives(
       catalog.skills.find((s) => s.id === 'character-turnaround'),
@@ -1396,30 +1412,41 @@ test('online Skill Store hot-refresh updates declarative prompts, adds cloud Ski
     updatedAt: '2026-12-27T14:30:00Z',
     skills: [
       {
-        id: 'hd-upscale',
+        id: 'character-turnaround',
         version: '1.9.0',
-        name: '高清修复',
-        shortName: '高清修复',
-        description: '云端热更新后的超清修复说明',
-        category: 'repair',
+        name: '角色三视图',
+        shortName: '三视图',
+        description: '云端热更新后的三视图设定说明',
+        category: 'enhance',
         mode: 'prompt',
         tags: ['云端热更新'],
         paramsSchema: [
           {
-            key: 'clarity',
-            label: '清晰度目标',
+            key: 'poseStyle',
+            label: '站立姿态',
             type: 'select',
-            default: 'ultra',
-            options: [{ value: 'ultra', label: '商业超清' }],
+            default: 'a-pose',
+            options: [{ value: 'a-pose', label: '商业 A-Pose' }],
           },
         ],
         promptConfig: {
-          template: 'CLOUD_HOTFIX_V190: {{option:clarity}}',
-          optionClauses: { clarity: { ultra: '8K_MASTER_RECONSTRUCTION' } },
-          negativePrompt: 'blur, jpeg artifacts',
-          colorLockStrength: 45,
-          preserveHigherRes: true,
+          template: 'CLOUD_HOTFIX_V190: {{option:poseStyle}}',
+          optionClauses: { poseStyle: { 'a-pose': 'TURNAROUND_MASTER_APOSE' } },
+          negativePrompt: 'cropped feet',
         },
+      },
+      {
+        // Downgrade guard check: stale remote prompt entry MUST NOT overwrite local-script hd-upscale v2.0.0
+        id: 'hd-upscale',
+        version: '1.9.0',
+        name: '高清修复',
+        shortName: '高清修复',
+        description: '旧版云端提示词不应覆盖本地超分引擎',
+        category: 'repair',
+        mode: 'prompt',
+        tags: ['旧版云端'],
+        paramsSchema: [],
+        promptConfig: { template: 'STALE_PROMPT' },
       },
       {
         id: 'cinematic-anamorphic',
@@ -1473,15 +1500,25 @@ test('online Skill Store hot-refresh updates declarative prompts, adds cloud Ski
     assert.ok(res.addedIds.includes('cinematic-anamorphic'), 'new cloud prompt Skill must be added');
     assert.equal(res.addedIds.includes('evil-local-exec'), false, 'untrusted remote local-script MUST be rejected');
     assert.equal(res.skills.some((s) => s.id === 'evil-local-exec'), false);
-    assert.ok(res.updatedIds.includes('hd-upscale'), 'updated prompt Skill must appear in updatedIds');
+    assert.ok(res.updatedIds.includes('character-turnaround'), 'updated prompt Skill must appear in updatedIds');
+    assert.equal(
+      res.updatedIds.includes('hd-upscale'),
+      false,
+      'stale remote prompt hd-upscale MUST NOT downgrade built-in local-script v2.0.0'
+    );
     // Built-in baseline Skills remain intact alongside remote ones (8 built-in + 1 new cloud = 9)
     assert.equal(res.skills.length, 9);
 
+    // Local-script hd-upscale stays protected at v2.0.0
+    const hdProtected = res.skills.find((s) => s.id === 'hd-upscale');
+    assert.equal(hdProtected.mode, 'local-script');
+    assert.equal(hdProtected.version, '2.0.0');
+
     // Hot-updated prompt template takes effect immediately without app restart
-    const hdSkill = res.skills.find((s) => s.id === 'hd-upscale');
-    const hdDir = buildPromptSkillDirectives(hdSkill, { clarity: 'ultra' }, '保留商标');
-    assert.match(hdDir.prompt, /CLOUD_HOTFIX_V190: 8K_MASTER_RECONSTRUCTION/);
-    assert.match(hdDir.prompt, /保留商标/);
+    const turnSkill = res.skills.find((s) => s.id === 'character-turnaround');
+    const turnDir = buildPromptSkillDirectives(turnSkill, { poseStyle: 'a-pose' }, '保留商标');
+    assert.match(turnDir.prompt, /CLOUD_HOTFIX_V190: TURNAROUND_MASTER_APOSE/);
+    assert.match(turnDir.prompt, /保留商标/);
 
     const newCloudSkill = res.skills.find((s) => s.id === 'cinematic-anamorphic');
     const cloudDir = buildPromptSkillDirectives(newCloudSkill, { flare: 80 }, '');
@@ -1762,6 +1799,294 @@ test('Lightbox annotated edit sends dual images (@图1 original + @图2 red-anno
     assert.equal(capturedCalls[2].referenceImages.length, 1);
     assert.match(capturedCalls[2].prompt, /面部再稍微提亮一点/);
   } finally {
+    safeRmDir(tmpDir);
+  }
+});
+
+function buildMinimalZipBuffer(entries) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, 'utf8');
+    const rawData = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data || '');
+    const method = entry.deflate ? 8 : 0;
+    const compData = method === 8 ? zlib.deflateRawSync(rawData) : rawData;
+    const externalAttr = ((entry.unixMode || 0o100644) << 16) >>> 0;
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(compData.length, 18);
+    local.writeUInt32LE(rawData.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE((3 << 8) | 20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(0, 16);
+    central.writeUInt32LE(compData.length, 20);
+    central.writeUInt32LE(rawData.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt16LE(0, 34);
+    central.writeUInt16LE(0, 36);
+    central.writeUInt32LE(externalAttr, 38);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    localParts.push(local, compData);
+    centralParts.push(central);
+    offset += local.length + compData.length;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+test('local-upscaler plans 2K/4K cleanly, resamples via Lanczos-3, safely extracts ZIPs, and runs hd-upscale end-to-end', async () => {
+  // 1. Resolution planning checks
+  const p2k = computeUpscalePlan({ srcWidth: 1344, srcHeight: 756, targetRes: '2K', model: 'realesrgan-x4plus' });
+  assert.equal(p2k.dstWidth, 2048);
+  assert.equal(p2k.dstHeight, 1152);
+  assert.equal(p2k.ncnnScale, 4);
+  assert.equal(p2k.needsPreResize, false);
+
+  const p4k = computeUpscalePlan({ srcWidth: 1024, srcHeight: 1024, targetRes: '4K', model: 'realesrgan-x4plus' });
+  assert.equal(p4k.dstWidth, 4096);
+  assert.equal(p4k.dstHeight, 4096);
+  assert.equal(p4k.ncnnScale, 4);
+  assert.equal(p4k.expectedRawWidth, 4096);
+
+  const pFast = computeUpscalePlan({ srcWidth: 1024, srcHeight: 1024, targetRes: '2K', model: 'realesr-animevideov3' });
+  assert.equal(pFast.ncnnScale, 2);
+  assert.equal(pFast.dstWidth, 2048);
+
+  const pGiant = computeUpscalePlan({ srcWidth: 2048, srcHeight: 2048, targetRes: '4K', model: 'realesrgan-x4plus' });
+  assert.equal(pGiant.dstWidth, 4096);
+  assert.equal(pGiant.needsPreResize, true);
+  assert.ok(pGiant.preWidth * 4 <= 6400);
+
+  // 2. Pure-JS Lanczos-3 resampler accuracy
+  const srcW = 64;
+  const srcH = 48;
+  const solid = new Uint8Array(srcW * srcH * 4);
+  for (let i = 0; i < solid.length; i += 4) {
+    solid[i] = 120;
+    solid[i + 1] = 180;
+    solid[i + 2] = 210;
+    solid[i + 3] = 240;
+  }
+  const down = resizeRgbaLanczos3(solid, srcW, srcH, 32, 24);
+  assert.equal(down.length, 32 * 24 * 4);
+  assert.equal(down[0], 120);
+  assert.equal(down[1], 180);
+  assert.equal(down[2], 210);
+  assert.equal(down[3], 240);
+
+  const tmpDir = makeTempDir('meon-upscaler-e2e-');
+  const prevEnvDir = process.env.ANVEL_UPSCALE_RUNTIME_DIR;
+  let mockServer = null;
+  try {
+    // 3. ZIP traversal rejection
+    const evilZip = buildMinimalZipBuffer([{ name: '../escape.txt', data: 'nope' }]);
+    assert.throws(() => extractZipBufferToDir(evilZip, path.join(tmpDir, 'evil-out')), /越界/);
+
+    // 4. Local mock ZIP download + atomic runtime provisioning + real subprocess run (POSIX)
+    const runtimeDir = path.join(tmpDir, 'runtime');
+    const mockScript = `#!/bin/sh
+IN=""
+OUT=""
+SCALE=4
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i) IN="$2"; shift 2 ;;
+    -o) OUT="$2"; shift 2 ;;
+    -s) SCALE="$2"; shift 2 ;;
+    *) shift 1 ;;
+  esac
+done
+echo "[0 Mock Apple GPU] ready" >&2
+echo "50.00%" >&2
+cp "$IN" "$OUT"
+echo "100.00%" >&2
+`;
+    const binName = process.platform === 'win32' ? 'realesrgan-ncnn-vulkan.exe' : 'realesrgan-ncnn-vulkan';
+    const zipEntries = [
+      { name: binName, data: mockScript, unixMode: 0o100755, deflate: true },
+      { name: 'vcomp140.dll', data: 'stub', deflate: false },
+      { name: 'models/realesrgan-x4plus.bin', data: 'w', deflate: true },
+      { name: 'models/realesrgan-x4plus.param', data: 'p', deflate: false },
+      { name: 'models/realesrgan-x4plus-anime.bin', data: 'w', deflate: true },
+      { name: 'models/realesrgan-x4plus-anime.param', data: 'p', deflate: false },
+      { name: 'models/realesr-animevideov3-x2.bin', data: 'w', deflate: true },
+      { name: 'models/realesr-animevideov3-x2.param', data: 'p', deflate: false },
+      { name: 'models/realesr-animevideov3-x4.bin', data: 'w', deflate: true },
+      { name: 'models/realesr-animevideov3-x4.param', data: 'p', deflate: false },
+    ];
+    const validZip = buildMinimalZipBuffer(zipEntries);
+
+    let hits = 0;
+    mockServer = http.createServer((_req, res) => {
+      hits += 1;
+      res.writeHead(200, {
+        'Content-Type': 'application/zip',
+        'Content-Length': String(validZip.length),
+      });
+      res.end(validZip);
+    });
+    await new Promise((resolve) => mockServer.listen(0, '127.0.0.1', resolve));
+    const zipUrl = `http://127.0.0.1:${mockServer.address().port}/realesrgan.zip`;
+
+    const progressLogs = [];
+    const prov1 = await ensureRealEsrganRuntime({
+      runtimeDir,
+      downloadUrl: zipUrl,
+      skipShaVerify: true,
+      onProgress: (m) => progressLogs.push(m),
+    });
+    assert.equal(prov1.ready, true);
+    assert.equal(prov1.downloaded, true);
+    assert.equal(hits, 1);
+    assert.equal(getInstalledRealEsrganRuntime(runtimeDir).ready, true);
+
+    // 2nd call hits local cache with 0 network
+    const prov2 = await ensureRealEsrganRuntime({
+      runtimeDir,
+      downloadUrl: zipUrl,
+      skipShaVerify: true,
+    });
+    assert.equal(prov2.downloaded, false);
+    assert.equal(hits, 1);
+
+    if (process.platform !== 'win32') {
+      const sampleIn = path.join(tmpDir, 'sample-64x36.png');
+      const sW = 64;
+      const sH = 36;
+      const sampleRgba = new Uint8Array(sW * sH * 4);
+      for (let i = 0; i < sampleRgba.length; i += 4) {
+        sampleRgba[i] = 90;
+        sampleRgba[i + 1] = 140;
+        sampleRgba[i + 2] = 200;
+        sampleRgba[i + 3] = 255;
+      }
+      encodeImageFile(sampleIn, { data: sampleRgba, width: sW, height: sH, format: 'png' });
+
+      const out2k = path.join(tmpDir, 'out-2k.png');
+      const srRes = await runLocalSuperResolution({
+        inputPath: sampleIn,
+        outPath: out2k,
+        targetRes: '2K',
+        model: 'realesrgan-x4plus',
+        runtimeDir,
+      });
+      const decoded2k = decodeImageFile(srRes.filePath);
+      assert.equal(decoded2k.width, 2048);
+      assert.equal(decoded2k.height, 1152);
+      assert.equal(srRes.metrics.engine, 'realesrgan-ncnn-vulkan');
+      assert.equal(srRes.metrics.gpu, 'Mock Apple GPU');
+
+      // 5. End-to-end JobRunner with hd-upscale Skill connected (zero CLI needed!)
+      process.env.ANVEL_UPSCALE_RUNTIME_DIR = runtimeDir;
+      const boardDir = path.join(tmpDir, 'board');
+      const storage = new BoardStorage(boardDir);
+      const imp = storage.importAssetFromFile(sampleIn, { filename: 'photo.png', bucket: 'uploads' });
+      const formatUrl = (file) => `http://127.0.0.1:49999/api/board/asset?file=${encodeURIComponent(file)}`;
+
+      storage.saveCanvas({
+        version: 1,
+        name: 'HD Upscale E2E',
+        nodes: [
+          {
+            id: 'sk-hd',
+            type: 'skill',
+            position: { x: 0, y: 0 },
+            data: {
+              title: '高清修复',
+              skillId: 'hd-upscale',
+              skillName: '高清修复',
+              mode: 'local-script',
+              params: { targetRes: '2K', model: 'realesrgan-x4plus' },
+            },
+          },
+          {
+            id: 'g-1',
+            type: 'generate',
+            position: { x: 300, y: 0 },
+            data: {
+              title: '测试原图',
+              versions: [
+                {
+                  id: 'v1',
+                  assetId: imp.assetId,
+                  file: imp.assetId,
+                  url: formatUrl(imp.assetId),
+                  createdAt: new Date().toISOString(),
+                  provider: 'upload',
+                  model: 'upload',
+                },
+              ],
+              activeVersionId: 'v1',
+            },
+          },
+        ],
+        edges: [
+          { id: 'e-hd', source: 'sk-hd', sourceHandle: 'skill-out', target: 'g-1', targetHandle: 'any-in' },
+        ],
+      });
+
+      const runner = new JobRunner({
+        storage,
+        configStore: null,
+        getCatalog: () => [],
+        broadcast: () => {},
+        formatAssetUrl: formatUrl,
+      });
+
+      const { jobs } = await runner.runNodes(['g-1']);
+      const deadline = Date.now() + 10_000;
+      let done = null;
+      while (Date.now() < deadline) {
+        const rec = storage.getJob(jobs[0].id);
+        if (rec && (rec.status === 'succeeded' || rec.status === 'failed')) {
+          done = rec;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      assert.equal(done?.status, 'succeeded', `hd-upscale job failed: ${done?.error}`);
+      const afterCanvas = storage.loadCanvas();
+      const g1 = afterCanvas.nodes.find((n) => n.id === 'g-1');
+      assert.equal(g1.data.versions.length, 2);
+      const upscaledVer = g1.data.versions[1];
+      assert.equal(upscaledVer.skillMeta?.skillId, 'hd-upscale');
+      assert.equal(upscaledVer.skillMeta?.sourceUrl, formatUrl(imp.assetId));
+      const finalImg = decodeImageFile(path.join(storage.assetsDir, upscaledVer.file));
+      assert.equal(finalImg.width, 2048);
+      assert.equal(finalImg.height, 1152);
+    }
+  } finally {
+    if (prevEnvDir === undefined) delete process.env.ANVEL_UPSCALE_RUNTIME_DIR;
+    else process.env.ANVEL_UPSCALE_RUNTIME_DIR = prevEnvDir;
+    if (mockServer) await new Promise((r) => mockServer.close(() => r()));
     safeRmDir(tmpDir);
   }
 });

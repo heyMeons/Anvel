@@ -33,17 +33,26 @@ const FALLBACK_PARAM_SCHEMAS: Record<string, SkillParamSchema[]> = {
   ],
   'hd-upscale': [
     {
-      key: 'clarity',
-      label: '锐化档位',
+      key: 'targetRes',
+      label: '目标分辨率',
       type: 'select',
-      default: 'high',
+      default: '2K',
       options: [
-        { value: 'natural', label: '自然' },
-        { value: 'high', label: '超清' },
-        { value: 'ultra', label: '极锐' },
+        { value: '2K', label: '2K (2048px)' },
+        { value: '4K', label: '4K (4096px)' },
       ],
     },
-    { key: 'lockColor', label: '锁定原色', type: 'toggle', default: true },
+    {
+      key: 'model',
+      label: '超分模型',
+      type: 'select',
+      default: 'realesrgan-x4plus',
+      options: [
+        { value: 'realesrgan-x4plus', label: '通用写实' },
+        { value: 'realesrgan-x4plus-anime', label: '插画动漫' },
+        { value: 'realesr-animevideov3', label: '极速轻量' },
+      ],
+    },
   ],
   'character-turnaround': [
     {
@@ -170,15 +179,16 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
     isExpressionSkill &&
     (['joy', 'anger', 'sorrow', 'delight'] as const).some((k) => Number(params[k] || 0) > 0);
 
+  const effectiveMode = catalogItem?.mode || data.mode;
   const modeLabel =
-    data.mode === 'local-script'
-      ? '内置像素'
-      : data.mode === 'analyze-then-generate'
-        ? '识图重绘'
-        : isExpressionSkill
-          ? '四轴表情'
-          : data.skillId === 'hd-upscale'
-            ? '超清修复'
+    data.skillId === 'hd-upscale'
+      ? '本地超分'
+      : effectiveMode === 'local-script'
+        ? '内置像素'
+        : effectiveMode === 'analyze-then-generate'
+          ? '识图重绘'
+          : isExpressionSkill
+            ? '四轴表情'
             : data.skillId === 'character-turnaround'
               ? '角色设定'
               : data.skillId === 'remove-background'
@@ -209,7 +219,9 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
         />
 
         <div className="nc-skill-card-body">
-          {data.description && <p className="nc-skill-desc">{data.description}</p>}
+          {(catalogItem?.description || data.description) && (
+            <p className="nc-skill-desc">{catalogItem?.description || data.description}</p>
+          )}
 
           {isExpressionSkill && exprSummary && (
             <div
@@ -282,7 +294,10 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
                 }
 
                 if (schema.type === 'select' && schema.options) {
-                  const strVal = String(rawVal ?? schema.default ?? '');
+                  const candidateVal = String(rawVal ?? schema.default ?? '');
+                  const strVal = schema.options.some((opt) => String(opt.value) === candidateVal)
+                    ? candidateVal
+                    : String(schema.default ?? schema.options[0]?.value ?? '');
                   return (
                     <div key={schema.key} className="nc-skill-param-row">
                       <span className="nc-skill-param-label">{schema.label}</span>

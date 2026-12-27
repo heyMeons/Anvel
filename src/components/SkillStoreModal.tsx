@@ -174,30 +174,17 @@ export function SkillStoreModal() {
             </div>
           ) : (
             filtered.map((skill) => {
-              const modeBadge =
-                skill.mode === 'local-script'
-                  ? '内置像素引擎'
-                  : skill.mode === 'analyze-then-generate'
-                    ? '识图+重绘'
-                    : skill.id === 'expression-adjust'
-                      ? '四轴表情'
-                      : skill.id === 'character-turnaround'
-                        ? '角色衍生'
-                        : skill.id === 'hd-upscale'
-                          ? '超清修复'
-                          : skill.source === 'remote'
-                            ? '云端扩展'
-                            : '指令洗图';
-              const readyText =
-                skill.source === 'remote'
-                  ? '云端热更新 · 无需升级客户端'
-                  : skill.id === 'expression-adjust'
-                    ? '支持单图或连入指定人物插槽'
-                    : skill.mode === 'local-script'
-                      ? '官方校验 · 离线可用'
-                      : skill.mode === 'analyze-then-generate'
-                        ? '官方校验 · 支持在线热更新'
-                        : '官方校验 · 支持在线热更新';
+              const sourcePrefix = skill.source === 'remote' ? '云端' : '官方';
+              const engineLabel =
+                skill.id === 'hd-upscale'
+                  ? '本地 GPU 超分'
+                  : skill.mode === 'local-script'
+                    ? '本地像素引擎'
+                    : skill.mode === 'analyze-then-generate'
+                      ? '识图重绘'
+                      : '指令生成';
+              const unifiedMetaLine = `${sourcePrefix} · ${engineLabel}`;
+              const displayTags = skill.tags.slice(0, 2);
               return (
                 <article
                   key={skill.id}
@@ -209,40 +196,33 @@ export function SkillStoreModal() {
                     <div className="mc-skill-card-meta">
                       <div className="mc-skill-card-name-row">
                         <span className="mc-skill-card-name">{skill.name}</span>
-                        <span className="mc-cap-tag">{modeBadge}</span>
                         {skill.version && (
-                          <span
-                            className="mc-cap-tag"
-                            style={{ fontVariantNumeric: 'tabular-nums', opacity: 0.72 }}
-                          >
+                          <span className="mc-skill-card-version" aria-label={`版本 ${skill.version}`}>
                             v{skill.version}
                           </span>
                         )}
                       </div>
-                      <span className="mc-skill-ready-label is-ready">
-                        {readyText}
-                      </span>
+                      <span className="mc-skill-card-subtitle">{unifiedMetaLine}</span>
                     </div>
                   </div>
 
                   <p className="mc-skill-card-desc">{skill.description}</p>
 
-                  <div className="mc-skill-card-tags">
-                    {skill.tags.slice(0, 3).map((tag) => (
-                      <span key={tag} className="mc-skill-tag">
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-
-                  <div className="mc-skill-card-actions">
+                  <div className="mc-skill-card-foot">
+                    <div className="mc-skill-card-tags">
+                      {displayTags.map((tag) => (
+                        <span key={tag} className="mc-skill-tag">
+                          {tag}
+                        </span>
+                      ))}
+                    </div>
                     <button
                       type="button"
                       className="nc-btn nc-btn-cta mc-skill-action-btn"
                       data-action="add-skill-node"
                       onClick={() => addSkillNodeFromCatalog(skill)}
                     >
-                      <Plus size={12} /> 添加到画布
+                      <Plus size={12} /> 添加
                     </button>
                   </div>
                 </article>
