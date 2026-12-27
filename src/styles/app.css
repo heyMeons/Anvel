@@ -6893,7 +6893,23 @@ html[data-theme='light'] .mc-update-toast-icon.is-ready {
   width: 100%;
 }
 
+.nc-mention-placeholder {
+  position: absolute;
+  inset: 0;
+  padding: 2px 2px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--nc-text-faint);
+  pointer-events: none;
+  user-select: none;
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow: hidden;
+}
+
 .nc-mention-editor {
+  position: relative;
+  z-index: 1;
   min-height: 54px;
   max-height: 150px;
   overflow-y: auto;
@@ -6902,12 +6918,6 @@ html[data-theme='light'] .mc-update-toast-icon.is-ready {
   outline: none;
   cursor: text;
   line-height: 1.65;
-}
-
-.nc-mention-editor.is-empty::before {
-  content: attr(data-placeholder);
-  color: var(--nc-text-faint);
-  pointer-events: none;
 }
 
 .nc-inline-ref-pill {

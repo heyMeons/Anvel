@@ -1,5 +1,14 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 22:13 — Anvel 1.16.1：根治图片/生图节点提示词输入框打完字光标跳回最前的 Bug
+- **改动步骤**：
+  1. **定位根本原因（3 处叠加触发）**：经浏览器事件轨迹实测确认，ReactFlow 的节点 `data` prop 比 Zustand `nodes` 晚 1 拍更新，叠加 `GenerateNode` 每次渲染生成新 `refItems` 数组导致 `PromptMentionInput` 的 `useEffect([value, refMap])` 先用旧 `value` 抹空刚打入的 DOM 再用新 `value` 以 `savedCaret = 0` 重绘；同时 `handleCompositionEnd` 同步全量 `replaceChildren`、`contentEditable` 内 `.is-empty::before` 伪元素销毁触发 Blink 布局重置，以及 `setStartAfter(contentEditable=false 徽章)` 被 Blink 向左规范化到徽章前。
+  2. **重构 `PromptMentionInput.tsx` 同步与选区机制**：拆分为「仅监听 `[value]` 的外部同步 Effect」与「仅监听 `[refMap, refSignature, activeOcc]` 的原地徽章元数据刷新 Effect」，引入本地回显队列（`pendingEchoesRef`）拦截 1 拍延迟的自身回流，彻底做到打字、中文 IME 上屏与原生回车换行零整树重绘；仅在手打 `@图N` 时原地局部替换对应文本节点并在徽章后落入 `\u200B` 护卫文本节点（配合单次 `Backspace` 清理徽章与序列化过滤），保证光标稳停徽章之后。
+  3. **外移占位层与稳定 `refItems` 引用**：将 `src/styles/app.css` 中 `.nc-mention-editor.is-empty::before` 改为外层独立绝对定位兄弟节点 `.nc-mention-placeholder`，避免空/非空切换扰动 `contentEditable` 布局；在 `src/components/nodes/GenerateNode.tsx` 使用 `useMemo` 稳定 `mentionRefItems` 引用；版本号升至 `1.16.1` 以便双端热更新自动送达。
+- **涉及范围**：`src/components/PromptMentionInput.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/styles/app.css`、`package.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `b4b5c42`（已创建 `v1.16.1` 提交与标签并推送远端）。
+- **验证结果**：`npm run build` 与 `npm test` **47/47** 全通过；真实 Chromium 浏览器 6 项全量回归（空框首字+600ms防抖连打、单次 `Enter` 换行连打、手打 `@图1` 升级徽章后继续输入、`⌘A+Backspace` 清空恢复占位符再重打、单次 `Backspace` 删徽章、外部点击风格标签注入）全部 100% 通过且零控制台报错，核验 `canvas.json` 落盘文本纯净无残留；已重打 `v1.16.1` 热更新包与签名版 `Anvel.app` 并重启生效。
+
 ## 2026-12-27 19:18 — 品牌全面焕新为 Anvel：替换新 Logo、全量更名、全彩镭射开屏动效与 README 理念重写
 - **改动步骤**：
   1. **新 Logo 源图入仓与全平台纯 JS 图标生成（`scripts/generate-icons.mjs`）**：将 2000×2000 镭射恶魔角×天使光环主图保存至 `assets/icons/logo-source.jpg`，基于仓库零依赖解码器重构 `generate-icons.mjs`，一键生成 macOS/Windows 圆角桌面图标（`icon.png` / `icon.icns` / `icon.ico`）、`128×128` 顶栏图标（`src/assets/anvel-icon-128.png`）与径向去背透明徽标（`src/assets/anvel-emblem.png`），CI 与双端打包零外部依赖。

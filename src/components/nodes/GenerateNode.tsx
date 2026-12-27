@@ -241,6 +241,22 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const activeVersion =
     versions.find((v) => v.id === data.activeVersionId) || versions[versions.length - 1] || null;
   const hasImage = Boolean(activeVersion?.url);
+  const mentionRefItems = useMemo(() => {
+    if (refItems.length > 0) return refItems;
+    if (activeVersion?.url) {
+      return [
+        {
+          index: 1,
+          nodeId: id,
+          title: data.title || '当前原图',
+          url: activeVersion.url,
+          assetId: activeVersion.assetId,
+          role: 'base',
+        },
+      ];
+    }
+    return [];
+  }, [refItems, activeVersion?.url, activeVersion?.assetId, id, data.title]);
   const activeSlots = useMemo(() => {
     if (Array.isArray(data.inputSlots) && data.inputSlots.length > 0) return data.inputSlots;
     if (data.inputSlot) return [data.inputSlot];
@@ -1173,22 +1189,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               ref={promptInputRef}
               className="nc-dock-textarea nodrag nowheel nopan nokey"
               value={extraPromptText}
-              refItems={
-                refItems.length > 0
-                  ? refItems
-                  : activeVersion?.url
-                    ? [
-                        {
-                          index: 1,
-                          nodeId: id,
-                          title: data.title || '当前原图',
-                          url: activeVersion.url,
-                          assetId: activeVersion.assetId,
-                          role: 'base',
-                        },
-                      ]
-                    : []
-              }
+              refItems={mentionRefItems}
               placeholder={
                 refItems.length > 0
                   ? '描述画面细节，点击 @图1 @图2 可快速切换引用图片...'
