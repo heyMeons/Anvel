@@ -203,7 +203,10 @@ export function probeCliVersion(bin, args = ['--version'], timeoutMs = 3_500) {
   });
 }
 
-export function findNewestImageInDir(dirPath, { afterMs = 0, recursive = false } = {}) {
+export function findNewestImageInDir(
+  dirPath,
+  { afterMs = 0, recursive = false, excludePaths = null } = {}
+) {
   if (!dirPath || !fs.existsSync(dirPath)) return null;
   let best = null;
   let bestMtime = -1;
@@ -222,6 +225,7 @@ export function findNewestImageInDir(dirPath, { afterMs = 0, recursive = false }
         continue;
       }
       if (!entry.isFile()) continue;
+      if (excludePaths && excludePaths.has(path.resolve(full))) continue;
       try {
         const st = fs.statSync(full);
         if (st.mtimeMs < afterMs) continue;
@@ -240,7 +244,7 @@ export function findNewestImageInDir(dirPath, { afterMs = 0, recursive = false }
   return best;
 }
 
-export function extractImagePathsFromText(text, { afterMs = 0 } = {}) {
+export function extractImagePathsFromText(text, { afterMs = 0, excludePaths = null } = {}) {
   if (!text) return [];
   const matches = new Set();
   // Match POSIX (/abs/path.png) and Windows (C:\abs\path.png or C:/abs/path.png)
@@ -252,6 +256,7 @@ export function extractImagePathsFromText(text, { afterMs = 0 } = {}) {
   const valid = [];
   for (const candidate of matches) {
     try {
+      if (excludePaths && excludePaths.has(path.resolve(candidate))) continue;
       if (!fs.existsSync(candidate)) continue;
       const st = fs.statSync(candidate);
       if (afterMs > 0 && st.mtimeMs < afterMs) continue;

@@ -6,6 +6,7 @@ import { resolveGenerateInputs, topoSortGenerateNodes } from './dag.mjs';
 import { hydrateCanvasUrls } from './graph-mutations.mjs';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 import {
+  compositeAnnotationStrokesRgba,
   compositeTargetedRegionsRgba,
   renderTargetedReplaceMaskRgba,
 } from './pixel-repair.mjs';
@@ -157,13 +158,20 @@ export class JobRunner {
         const versions = Array.isArray(node.data?.versions)
           ? [...node.data.versions, version]
           : [version];
+        const nextData = {
+          ...node.data,
+          versions,
+          activeVersionId: version.id,
+        };
+        // Keep legacy `image` nodes cleanly updated if edited from Lightbox
+        if (node.type === 'image') {
+          nextData.assetId = imported.assetId;
+          nextData.file = imported.file;
+          nextData.url = url;
+        }
         canvas.nodes[idx] = {
           ...node,
-          data: {
-            ...node.data,
-            versions,
-            activeVersionId: version.id,
-          },
+          data: nextData,
         };
         const saved = hydrateCanvasUrls(this.storage.saveCanvas(canvas), this.formatAssetUrl);
         this.broadcast('canvas:updated', { canvas: saved, source: 'job-runner' });
@@ -213,6 +221,286 @@ export class JobRunner {
       progress: '已取消',
       finishedAt: new Date().toISOString(),
     });
+  }
+
+  /**
+   * Direct fullscreen visual-annotation / dialogue edit on a single image node:
+   * sends original `@图1` + optional red-annotated overlay `@图2` + normalized region coordinates
+   * + user edit instruction directly to the image-gen CLI, attaches the new version to the node
+   * with Before/After comparison metadata, and (for pure erase strokes) surgically locks untouched pixels.
+   */
+  async runAnnotatedEdit({
+    nodeId,
+    sourceAssetId = null,
+    sourceVersionId = null,
+    prompt = '',
+    annotatedImageBase64 = null,
+    annotationMode = 'none',
+    annotationsMeta = null,
+    provider = null,
+    model = null,
+  }) {
+    const canvas = this.storage.loadCanvas();
+    if (!canvas) throw new Error('找不到当前画板');
+    const node = canvas.nodes.find((n) => n.id === nodeId);
+    if (!node) throw new Error(`找不到目标图片节点: ${nodeId}`);
+
+    const versions = Array.isArray(node.data?.versions) ? node.data.versions : [];
+    const matchedVersion =
+      (sourceVersionId ? versions.find((v) => v.id === sourceVersionId) : null) ||
+      (node.data?.activeVersionId ? versions.find((v) => v.id === node.data.activeVersionId) : null) ||
+      versions[versions.length - 1] ||
+      null;
+
+    const resolvedAssetId =
+      sourceAssetId || matchedVersion?.assetId || node.data?.assetId || null;
+    if (!resolvedAssetId) {
+      throw new Error('当前节点还没有可编辑的原图');
+    }
+    const sourceAsset = this.#resolveAsset(resolvedAssetId);
+    if (!sourceAsset?.filePath || !fs.existsSync(sourceAsset.filePath)) {
+      throw new Error('找不到原图文件，无法执行标注编辑');
+    }
+
+    const cleanUserPrompt = String(prompt || '').trim();
+    const hasAnnotatedImage =
+      typeof annotatedImageBase64 === 'string' && annotatedImageBase64.trim().length > 32;
+    const effectiveMode = hasAnnotatedImage
+      ? annotationMode === 'erase'
+        ? 'erase'
+        : 'annotate'
+      : 'none';
+
+    if (!cleanUserPrompt && effectiveMode !== 'erase') {
+      throw new Error('请输入修改说明，或使用「擦除」涂抹需要消除的区域');
+    }
+
+    const execSpec = this.#resolveExecutableProvider(
+      provider || node.data?.provider || null,
+      model || node.data?.model || null
+    );
+
+    const regions = Array.isArray(annotationsMeta?.regions) ? annotationsMeta.regions : [];
+    const strokes = Array.isArray(annotationsMeta?.strokes) ? annotationsMeta.strokes : [];
+    const coordSummary = regions
+      .slice(0, 8)
+      .map((r, idx) => {
+        const x1 = Math.max(0, Math.min(100, Math.round((Number(r.x) || 0) * 100)));
+        const y1 = Math.max(0, Math.min(100, Math.round((Number(r.y) || 0) * 100)));
+        const x2 = Math.max(x1, Math.min(100, Math.round(((Number(r.x) || 0) + (Number(r.w) || 0)) * 100)));
+        const y2 = Math.max(y1, Math.min(100, Math.round(((Number(r.y) || 0) + (Number(r.h) || 0)) * 100)));
+        return `区域 ${idx + 1}（x:${x1}%~${x2}%, y:${y1}%~${y2}%）`;
+      })
+      .join('、');
+
+    let compiledPrompt = '';
+    let negativePrompt = '';
+    if (effectiveMode === 'erase') {
+      const intent =
+        cleanUserPrompt ||
+        '自然无痕消除红色涂抹/圈选区域的全部目标内容（如水印、文字、杂物或多余元素），并根据周围背景的真实纹理、色彩与光影无缝自然补全';
+      compiledPrompt = [
+        `@图1 为纯净原图基准，@图2 为与 @图1 严格 1:1 对齐的局部标注指引图，其中鲜红色手绘涂抹/圈选区域精准标出了需要擦除消除的目标位置${coordSummary ? `（${coordSummary}）` : ''}。`,
+        `编辑要求：${intent}。`,
+        `硬性约束：1）仅修改 @图2 红色标注指示的目标区域，严格 1:1 保持 @图1 的原始构图、尺寸比例、色彩滤镜与所有未标注区域的细节完全不变；2）绝对禁止在最终输出图中残留任何红色涂抹、圆圈轮廓、高亮遮罩或标注痕迹。`,
+      ].join('\n');
+      negativePrompt =
+        'red pen strokes, red scribble, red highlight, annotation marks, drawing overlay, mask residue, watermark residue, altered untouched areas, reframing, cropped composition';
+    } else if (effectiveMode === 'annotate') {
+      compiledPrompt = [
+        `@图1 为纯净原图基准，@图2 为与 @图1 严格 1:1 对齐的视觉标注指引图，画面上的鲜红色手绘圈选/标记精准指明了需要修改的目标区域${coordSummary ? `（${coordSummary}）` : ''}。`,
+        `用户修改指令：${cleanUserPrompt}。`,
+        `硬性约束：1）请针对 @图2 红色标注所指区域精准落实上述修改，使新增或修改后的内容在透视、光影与材质上自然融入原画面；2）严格 1:1 保持 @图1 的原始构图、机位、整体画风及未标注区域的细节不变；3）绝对禁止在最终生成图中输出或残留任何红色标注线条、画圈轮廓、高亮涂抹或标记。`,
+      ].join('\n');
+      negativePrompt =
+        'red pen strokes, red circle, red lines, red scribble, annotation overlay, doodle marks, highlight outline, altered composition, reframing';
+    } else {
+      compiledPrompt = [
+        `请以 @图1 为纯净原图基准，严格保持原始构图、机位、主体身份与未提及区域的细节不变，精准落实以下画面修改要求：`,
+        cleanUserPrompt,
+      ].join('\n');
+      negativePrompt = 'unintended identity drift, altered framing, cropped composition';
+    }
+
+    const jobId = `job-${crypto.randomUUID().slice(0, 10)}`;
+    const jobDir = path.join(this.storage.jobsDir, jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+
+    const referenceImages = [
+      {
+        index: 1,
+        nodeId,
+        title: node.data?.title || '原图',
+        role: 'base',
+        assetId: sourceAsset.assetId,
+        filePath: sourceAsset.filePath,
+        url: sourceAsset.url,
+        mimeType: null,
+      },
+    ];
+
+    if (hasAnnotatedImage) {
+      const stripped = annotatedImageBase64.replace(/^data:image\/[a-z0-9.+-]+;base64,/i, '');
+      const buf = Buffer.from(stripped, 'base64');
+      if (buf.length < 64) {
+        throw new Error('标注指引图编码无效，请重试');
+      }
+      const guidesDir = path.join(this.storage.jobsDir, '.guides');
+      fs.mkdirSync(guidesDir, { recursive: true });
+      const guidePath = path.join(guidesDir, `${jobId}-annotated-guide.png`);
+      fs.writeFileSync(guidePath, buf);
+      referenceImages.push({
+        index: 2,
+        nodeId: `${nodeId}-annotated-guide`,
+        title: '红线标注指引图',
+        role: 'annotation-guide',
+        assetId: null,
+        filePath: guidePath,
+        url: null,
+        mimeType: 'image/png',
+      });
+    }
+
+    const modeLabel =
+      effectiveMode === 'erase' ? '涂抹擦除' : effectiveMode === 'annotate' ? '标注改图' : '对话精修';
+    const job = this.storage.createJobRecord({
+      id: jobId,
+      boardPath: this.boardPath,
+      nodeId,
+      nodeTitle: node.data?.title || '图片精修',
+      provider: execSpec.provider,
+      model: execSpec.model,
+      status: 'queued',
+      progress: `排队中（${modeLabel} · ${execSpec.providerName}）...`,
+      resolved: {
+        nodeId,
+        title: node.data?.title || '图片精修',
+        mergedPrompt: compiledPrompt,
+        negativePrompt,
+        referenceImages,
+        aspectRatio: node.data?.aspectRatio || 'auto',
+        count: 1,
+        provider: execSpec.provider,
+        model: execSpec.model,
+      },
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+
+    this.pendingJobIds.add(jobId);
+    this.broadcast('job:updated', job);
+
+    const controller = new AbortController();
+    this.activeControllers.set(jobId, controller);
+
+    void (async () => {
+      try {
+        this.#updateJob(jobId, {
+          status: 'running',
+          progress: `正在执行${modeLabel}...`,
+          startedAt: new Date().toISOString(),
+        });
+
+        const result = await this.runProvider(execSpec.provider, {
+          binaryPath: execSpec.binaryPath,
+          jobDir,
+          assetsDir: this.storage.assetsDir,
+          prompt: compiledPrompt,
+          negativePrompt,
+          aspectRatio: node.data?.aspectRatio || 'auto',
+          referenceImages,
+          model: execSpec.model,
+          signal: controller.signal,
+          onProgress: (msg) => {
+            if (!this.disposed && !controller.signal.aborted) {
+              this.#updateJob(jobId, { progress: msg });
+            }
+          },
+        });
+        if (this.disposed || controller.signal.aborted) return;
+
+        let finalFilePath = result.filePath;
+        let lockMetrics = null;
+        let summaryText =
+          cleanUserPrompt || (effectiveMode === 'erase' ? '涂抹区域无痕擦除' : modeLabel);
+
+        // For pure Erase mode, surgically lock non-erased pixels bit-for-bit back to original `@图1`
+        const canLockErase =
+          effectiveMode === 'erase' &&
+          strokes.length > 0 &&
+          strokes.every((s) => !s.mode || s.mode === 'erase');
+        if (canLockErase) {
+          try {
+            this.#updateJob(jobId, {
+              progress: '正在像素级锁定未擦除区域原貌...',
+            });
+            const origDecoded = decodeImageFile(sourceAsset.filePath);
+            const genDecoded = decodeImageFile(result.filePath);
+            const comp = compositeAnnotationStrokesRgba(origDecoded, genDecoded, strokes);
+            if (comp?.applied) {
+              const lockedPath = path.join(jobDir, 'erase-locked.png');
+              encodeImageFile(lockedPath, {
+                data: comp.data,
+                width: comp.width,
+                height: comp.height,
+                format: 'png',
+              });
+              finalFilePath = lockedPath;
+              lockMetrics = comp.metrics || null;
+              summaryText = `${summaryText} · 非擦除区像素锁定`;
+            }
+          } catch (err) {
+            if (controller.signal.aborted) throw err;
+          }
+        }
+        if (this.disposed || controller.signal.aborted) return;
+
+        const skillMeta = {
+          skillId:
+            effectiveMode === 'erase'
+              ? 'lightbox-erase'
+              : effectiveMode === 'annotate'
+                ? 'lightbox-annotate'
+                : 'lightbox-edit',
+          skillName: modeLabel,
+          skillMode: 'prompt',
+          sourceVersionId: matchedVersion?.id || null,
+          sourceAssetId: sourceAsset.assetId,
+          sourceFile: sourceAsset.file || sourceAsset.assetId,
+          sourceUrl: sourceAsset.url,
+          ...(lockMetrics ? { metrics: lockMetrics } : {}),
+        };
+
+        const attached = await this.#attachVersionToNode(job, finalFilePath, {
+          summary: summaryText,
+          modelLabel: `${modeLabel} · ${result.modelLabel || execSpec.model}`,
+          promptSnapshot: cleanUserPrompt || compiledPrompt,
+          skillMeta,
+        });
+
+        this.activeControllers.delete(jobId);
+        this.pendingJobIds.delete(jobId);
+        if (!this.disposed && !controller.signal.aborted) {
+          this.#updateJob(jobId, {
+            status: 'succeeded',
+            progress: `${modeLabel}完成`,
+            resultAssetId: attached.imported.assetId,
+            resultFile: attached.imported.file,
+            resultUrl: attached.url,
+            versionId: attached.version.id,
+            finishedAt: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        this.activeControllers.delete(jobId);
+        this.pendingJobIds.delete(jobId);
+        if (!this.disposed && !controller.signal.aborted) {
+          this.failJob(jobId, err);
+        }
+      }
+    })();
+
+    return { job };
   }
 
   async runNodes(requestedNodeIdsOrBoard, maybeNodeIds) {
@@ -646,7 +934,9 @@ export class JobRunner {
                         targetPlan.untouched,
                         { mode: targetPlan.mode || 'body' }
                       );
-                      const maskPath = path.join(shotDir, `target-mask-guide-${i}.png`);
+                      const guidesDir = path.join(this.storage.jobsDir, '.guides');
+                      fs.mkdirSync(guidesDir, { recursive: true });
+                      const maskPath = path.join(guidesDir, `${job.id}-target-mask-guide-${i}.png`);
                       encodeImageFile(maskPath, {
                         data: maskImg.data,
                         width: maskImg.width,

@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Play, RotateCcw, Smile, Sparkles, Wand2 } from 'lucide-react';
+import { Play, RotateCcw, Scissors, Smile, Sparkles, Wand2 } from 'lucide-react';
 import { formatExpressionParamsSummary } from '../../lib/image-presets';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { SkillNodeData, SkillParamSchema } from '../../types';
@@ -65,6 +65,29 @@ const FALLBACK_PARAM_SCHEMAS: Record<string, SkillParamSchema[]> = {
       options: [
         { value: 'standing', label: '自然站立' },
         { value: 'a-pose', label: 'A-Pose' },
+      ],
+    },
+  ],
+  'remove-background': [
+    {
+      key: 'bgStyle',
+      label: '目标底色',
+      type: 'select',
+      default: 'white',
+      options: [
+        { value: 'white', label: '纯白' },
+        { value: 'light-gray', label: '浅灰' },
+        { value: 'dark', label: '深灰' },
+      ],
+    },
+    {
+      key: 'keepShadow',
+      label: '阴影处理',
+      type: 'select',
+      default: 'none',
+      options: [
+        { value: 'none', label: '完全去背' },
+        { value: 'soft', label: '柔和接地影' },
       ],
     },
   ],
@@ -158,13 +181,17 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
             ? '超清修复'
             : data.skillId === 'character-turnaround'
               ? '角色设定'
-              : '指令洗图';
+              : data.skillId === 'remove-background'
+                ? '抠图去背'
+                : '指令洗图';
 
   return (
     <div className="nc-artboard-wrap nc-skill-wrap">
       <div className="nc-node-float-label">
         {isExpressionSkill ? (
           <Smile size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
+        ) : data.skillId === 'remove-background' ? (
+          <Scissors size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
         ) : (
           <Wand2 size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
         )}

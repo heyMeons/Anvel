@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "registryVersion": "2026.12.27.1",
-  "updatedAt": "2026-12-27T22:20:00+08:00",
+  "registryVersion": "2026.12.28.1",
+  "updatedAt": "2026-12-28T01:08:00+08:00",
   "skills": [
     {
       "id": "gpt-demaze-local",
@@ -212,6 +212,56 @@
           }
         },
         "negativePrompt": "cropped feet, cropped head, inconsistent outfit, different face across views, cluttered background, watermark, messy text labels, extra limbs",
+        "preferCrossModel": false,
+        "colorLockStrength": 0
+      }
+    },
+    {
+      "id": "remove-background",
+      "version": "1.0.0",
+      "name": "移除背景",
+      "shortName": "移除背景",
+      "description": "高精度主体抠图与背景移除：严格保持原图核心主体（人物、商品或物件）的轮廓、发丝边缘、色彩光影与材质细节 100% 不变，干净剥离杂乱原背景并切换为纯白、浅灰或深灰纯色底。",
+      "category": "enhance",
+      "mode": "prompt",
+      "tags": ["精准抠图", "发丝边缘保留", "支持前后对比"],
+      "paramsSchema": [
+        {
+          "key": "bgStyle",
+          "label": "目标底色",
+          "type": "select",
+          "default": "white",
+          "options": [
+            { "value": "white", "label": "纯白" },
+            { "value": "light-gray", "label": "浅灰" },
+            { "value": "dark", "label": "深灰" }
+          ]
+        },
+        {
+          "key": "keepShadow",
+          "label": "阴影处理",
+          "type": "select",
+          "default": "none",
+          "options": [
+            { "value": "none", "label": "完全去背" },
+            { "value": "soft", "label": "柔和接地影" }
+          ]
+        }
+      ],
+      "promptConfig": {
+        "template": "精准识别并完整抠出 @图1 中的核心主体（人物、商品或视觉主体），严格 100% 保持主体的位置比例、五官长相、服饰配饰、发丝毛边、表面材质与原始色彩质感完全不变，彻底移除并清空原有复杂背景，{{option:bgStyle}}，{{option:keepShadow}}，边缘干净自然无白边、无杂色溢光与残缺。",
+        "optionClauses": {
+          "bgStyle": {
+            "white": "替换为均匀干净的纯白色背景（#FFFFFF）",
+            "light-gray": "替换为柔和均匀的浅中性灰棚拍纯色背景",
+            "dark": "替换为干净均匀的深炭灰展陈纯色背景"
+          },
+          "keepShadow": {
+            "none": "彻底移除原有地面投影与环境杂影，使主体干净悬浮隔离",
+            "soft": "仅在主体底部保留极柔和自然的接地接触阴影以增强立体感"
+          }
+        },
+        "negativePrompt": "residual background clutter, jagged cutout edge, white halo fringe, missing hair strands, altered subject identity, altered clothing, altered proportions, watermark",
         "preferCrossModel": false,
         "colorLockStrength": 0
       }

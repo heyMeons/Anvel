@@ -386,8 +386,12 @@ export async function generateWithAntigravityCli({
 
   const pollTimer = setInterval(() => {
     if (earlyCapturedPath || userAborted) return;
-    const fromJobDir = findNewestImageInDir(jobDir, { afterMs, recursive: true });
-    if (fromJobDir && !excludedPaths.has(path.resolve(fromJobDir))) {
+    const fromJobDir = findNewestImageInDir(jobDir, {
+      afterMs,
+      recursive: true,
+      excludePaths: excludedPaths,
+    });
+    if (fromJobDir) {
       try {
         const st = fs.statSync(fromJobDir);
         if (st.size > 0) {
@@ -464,8 +468,12 @@ export async function generateWithAntigravityCli({
   }
 
   const { code, stdout, stderr } = spawnResult;
-  // Layer 1: file inside jobDir
-  let foundPath = findNewestImageInDir(jobDir, { afterMs, recursive: true });
+  // Layer 1: file inside jobDir (strictly excluding input reference / guide files)
+  let foundPath = findNewestImageInDir(jobDir, {
+    afterMs,
+    recursive: true,
+    excludePaths: excludedPaths,
+  });
   // Layer 2: top-level file inside this turn's own brain directory
   if (!foundPath && rootConvId && brainRoot) {
     const hit = findGeneratedImageInBrainDir(path.join(brainRoot, rootConvId), {
@@ -476,8 +484,11 @@ export async function generateWithAntigravityCli({
   }
   // Layer 3: absolute image path in stdout / parsed fragments
   if (!foundPath) {
-    const candidates = extractImagePathsFromText([stdout, combinedText].join('\n'), { afterMs });
-    foundPath = candidates.find((p) => !excludedPaths.has(path.resolve(p))) || null;
+    const candidates = extractImagePathsFromText([stdout, combinedText].join('\n'), {
+      afterMs,
+      excludePaths: excludedPaths,
+    });
+    foundPath = candidates[0] || null;
   }
 
   if (!foundPath) {

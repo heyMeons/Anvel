@@ -1,6 +1,6 @@
 {
   "name": "meon-canvas",
-  "version": "1.16.2",
+  "version": "1.17.0",
   "description": "Anvel — 纯本地桌面端节点式 AI 图像创作无限画布（复用已有 Agent 会员账号，多项目管理与跨平台自动更新）",
   "author": "Meon",
   "license": "MIT",

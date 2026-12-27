@@ -391,6 +391,21 @@ interface CanvasStoreState {
     force?: boolean
   ) => Promise<void>;
   runNodes: (nodeIds?: string[]) => Promise<void>;
+  runAnnotatedEdit: (params: {
+    nodeId: string;
+    sourceAssetId?: string | null;
+    sourceVersionId?: string | null;
+    prompt: string;
+    annotatedImageBase64?: string | null;
+    annotationMode?: 'none' | 'annotate' | 'erase';
+    annotationsMeta?: {
+      count: number;
+      regions: Array<{ x: number; y: number; w: number; h: number; mode: 'annotate' | 'erase' }>;
+      strokes: Array<{ mode: 'annotate' | 'erase'; widthNorm: number; points: Array<[number, number]> }>;
+    } | null;
+    provider?: string | null;
+    model?: string | null;
+  }) => Promise<GenerationJob | null>;
   cancelJob: (jobId: string) => Promise<void>;
   sendNodeToAgentChat: (nodeId: string) => Promise<void>;
 
@@ -2718,6 +2733,41 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       });
     } catch (err) {
       state.pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  runAnnotatedEdit: async (params) => {
+    const state = get();
+    if (!state.activeBoard) {
+      state.pushToast('error', '当前没有打开的画板');
+      return null;
+    }
+    const readyImageGen = state.providers.some(
+      (p) => p.connected && p.installed && p.capabilities.imageGen
+    );
+    if (!readyImageGen) {
+      set({ settingsOpen: true });
+      state.pushToast('info', '请先在设置中一键接入一个本地 CLI');
+      return null;
+    }
+    try {
+      await flushSaveNow(get());
+      const res = await desktopClient.request<{ job: GenerationJob }>(
+        'POST',
+        '/api/board/annotated-edit',
+        {
+          path: state.activeBoard.path,
+          ...params,
+        }
+      );
+      if (res.job) {
+        set((s) => ({ jobs: { ...s.jobs, [res.job.id]: res.job } }));
+        return res.job;
+      }
+      return null;
+    } catch (err) {
+      state.pushToast('error', err instanceof Error ? err.message : String(err));
+      return null;
     }
   },
 

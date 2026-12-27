@@ -357,7 +357,11 @@ export async function generateWithCodexCli({
         return;
       }
     }
-    const jobImg = findNewestImageInDir(jobDir, { afterMs, recursive: true });
+    const jobImg = findNewestImageInDir(jobDir, {
+      afterMs,
+      recursive: true,
+      excludePaths: excludedPaths,
+    });
     if (jobImg) {
       tryCaptureCandidate(jobImg);
     }
@@ -414,14 +418,19 @@ export async function generateWithCodexCli({
     const { code, stdout, stderr } = spawnResult;
     const lastMessage = fs.existsSync(lastMsgPath) ? fs.readFileSync(lastMsgPath, 'utf8') : '';
 
-    // Layer 1: file inside jobDir
-    let foundPath = findNewestImageInDir(jobDir, { afterMs, recursive: true });
+    // Layer 1: file inside jobDir (strictly excluding input reference / guide files)
+    let foundPath = findNewestImageInDir(jobDir, {
+      afterMs,
+      recursive: true,
+      excludePaths: excludedPaths,
+    });
 
     // Layer 2: thread-specific generated_images folder
     if (!foundPath && threadId && isSafeCodexThreadId(threadId)) {
       foundPath = findNewestImageInDir(path.join(codexGenRoot, threadId), {
         afterMs,
         recursive: true,
+        excludePaths: excludedPaths,
       });
     }
 
@@ -430,14 +439,17 @@ export async function generateWithCodexCli({
     if (!foundPath) {
       const candidates = extractImagePathsFromText([lastMessage, stdout, ...textFragments].join('\n'), {
         afterMs,
+        excludePaths: excludedPaths,
       });
-      foundPath =
-        candidates.find((p) => !excludedPaths.has(path.resolve(p)) && !claimedCodexImages.has(p)) ||
-        null;
+      foundPath = candidates.find((p) => !claimedCodexImages.has(p)) || null;
     }
     if (!foundPath && activeCodexJobs === 1) {
-      const candidate = findNewestImageInDir(codexGenRoot, { afterMs, recursive: true });
-      if (candidate && !excludedPaths.has(path.resolve(candidate)) && !claimedCodexImages.has(candidate)) {
+      const candidate = findNewestImageInDir(codexGenRoot, {
+        afterMs,
+        recursive: true,
+        excludePaths: excludedPaths,
+      });
+      if (candidate && !claimedCodexImages.has(candidate)) {
         foundPath = candidate;
       }
     }

@@ -21,6 +21,7 @@ import {
   encodePng,
 } from '../server/pixel-codec.mjs';
 import {
+  compositeAnnotationStrokesRgba,
   compositeTargetedRegionsRgba,
   demazeRgbaImage,
   fixBananaColorDriftRgba,
@@ -450,7 +451,7 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
     process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'skills');
 
     const catalog = discoverSkillCatalog({ cachePath: path.join(tmpDir, 'empty-cache.json') });
-    assert.equal(catalog.skills.length, 7, 'must expose ONLY the 7 curated built-in skills');
+    assert.equal(catalog.skills.length, 8, 'must expose ONLY the 8 curated built-in skills');
     for (const s of catalog.skills) {
       assert.equal(s.source, 'builtin');
       assert.equal(s.installed, true);
@@ -460,6 +461,7 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
     assert.ok(catalog.skills.some((s) => s.id === 'expression-adjust' && s.supportsPersonSlot === true));
     assert.ok(catalog.skills.some((s) => s.id === 'hd-upscale' && s.category === 'repair'));
     assert.ok(catalog.skills.some((s) => s.id === 'character-turnaround' && s.category === 'enhance'));
+    assert.ok(catalog.skills.some((s) => s.id === 'remove-background' && s.category === 'enhance'));
     assert.equal(
       catalog.skills.some((s) => s.id.startsWith('local:') || s.name === 'Demo Film Polish'),
       false,
@@ -482,6 +484,15 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
     assert.match(turnDir.prompt, /三视图/);
     assert.match(turnDir.prompt, /A-Pose/);
     assert.match(turnDir.prompt, /纯白色/);
+
+    const rmBgDir = buildPromptSkillDirectives(
+      catalog.skills.find((s) => s.id === 'remove-background'),
+      { bgStyle: 'dark', keepShadow: 'soft' },
+      ''
+    );
+    assert.match(rmBgDir.prompt, /抠出 @图1/);
+    assert.match(rmBgDir.prompt, /深炭灰/);
+    assert.match(rmBgDir.prompt, /接地接触阴影/);
   } finally {
     if (prevEnv === undefined) delete process.env.MEON_SKILLS_DIR;
     else process.env.MEON_SKILLS_DIR = prevEnv;
@@ -1463,8 +1474,8 @@ test('online Skill Store hot-refresh updates declarative prompts, adds cloud Ski
     assert.equal(res.addedIds.includes('evil-local-exec'), false, 'untrusted remote local-script MUST be rejected');
     assert.equal(res.skills.some((s) => s.id === 'evil-local-exec'), false);
     assert.ok(res.updatedIds.includes('hd-upscale'), 'updated prompt Skill must appear in updatedIds');
-    // Built-in baseline Skills remain intact alongside remote ones (7 built-in + 1 new cloud = 8)
-    assert.equal(res.skills.length, 8);
+    // Built-in baseline Skills remain intact alongside remote ones (8 built-in + 1 new cloud = 9)
+    assert.equal(res.skills.length, 9);
 
     // Hot-updated prompt template takes effect immediately without app restart
     const hdSkill = res.skills.find((s) => s.id === 'hd-upscale');
@@ -1487,14 +1498,15 @@ test('online Skill Store hot-refresh updates declarative prompts, adds cloud Ski
     failServer = true;
     const offlineRes = await refreshSkillCatalogFromRemote({ registryUrl, cachePath });
     assert.equal(offlineRes.ok, false);
-    assert.equal(offlineRes.skills.length, 8);
+    assert.equal(offlineRes.skills.length, 9);
 
     // Also validate our real repo-root `skills-registry/manifest.json` JSON syntax & completeness
     const repoManifestPath = path.resolve(process.cwd(), 'skills-registry/manifest.json');
     const repoManifest = JSON.parse(fs.readFileSync(repoManifestPath, 'utf8'));
     assert.equal(repoManifest.schemaVersion, 1);
-    assert.equal(repoManifest.skills.length, 7);
+    assert.equal(repoManifest.skills.length, 8);
     assert.ok(repoManifest.skills.some((s) => s.id === 'expression-adjust' && s.supportsPersonSlot === true));
+    assert.ok(repoManifest.skills.some((s) => s.id === 'remove-background' && s.category === 'enhance'));
 
     // HTTP endpoint regression check: GET /api/skills and POST /api/skills/refresh via desktop-server
     failServer = false;
@@ -1532,6 +1544,224 @@ test('online Skill Store hot-refresh updates declarative prompts, adds cloud Ski
   } finally {
     resetSkillRegistryCacheForTests();
     await new Promise((resolve) => server.close(resolve));
+    safeRmDir(tmpDir);
+  }
+});
+
+test('Lightbox annotated edit sends dual images (@图1 original + @图2 red-annotated guide), enforces erase pixel-lock, and attaches Before/After version', async () => {
+  const tmpDir = makeTempDir('meon-annotated-edit-');
+  try {
+    const storage = new BoardStorage(tmpDir);
+    const W = 320;
+    const H = 240;
+    const orig = new Uint8Array(W * H * 4);
+    const erasedGen = new Uint8Array(W * H * 4);
+
+    for (let y = 0; y < H; y += 1) {
+      for (let x = 0; x < W; x += 1) {
+        const p = (y * W + x) * 4;
+        const bgR = Math.round(40 + (x / W) * 60 + 10 * Math.sin(x / 14));
+        const bgG = Math.round(52 + (y / H) * 55 + 8 * Math.cos(y / 12));
+        const bgB = Math.round(70 + ((x + y) / (W + H)) * 40);
+        // Bottom-right watermark box (x: 220..305, y: 190..228)
+        const inWatermark = x >= 220 && x <= 305 && y >= 190 && y <= 228;
+        // Top-left hero portrait patch (x: 30..110, y: 30..110)
+        const inHero = x >= 30 && x <= 110 && y >= 30 && y <= 110;
+
+        orig[p] = inWatermark ? 250 : inHero ? 210 : bgR;
+        orig[p + 1] = inWatermark ? 250 : inHero ? 168 : bgG;
+        orig[p + 2] = inWatermark ? 250 : inHero ? 142 : bgB;
+        orig[p + 3] = 255;
+
+        // Mock generator removes watermark cleanly, BUT accidentally shifts hero patch green!
+        erasedGen[p] = inWatermark ? bgR : inHero ? 40 : bgR;
+        erasedGen[p + 1] = inWatermark ? bgG : inHero ? 220 : bgG;
+        erasedGen[p + 2] = inWatermark ? bgB : inHero ? 90 : bgB;
+        erasedGen[p + 3] = 255;
+      }
+    }
+
+    // 1. Direct unit test of compositeAnnotationStrokesRgba
+    const eraseStroke = {
+      mode: 'erase',
+      widthNorm: 0.08,
+      points: [
+        [225 / W, 208 / H],
+        [265 / W, 208 / H],
+        [300 / W, 208 / H],
+      ],
+    };
+    const comp = compositeAnnotationStrokesRgba(
+      { data: orig, width: W, height: H },
+      { data: erasedGen, width: W, height: H },
+      [eraseStroke]
+    );
+    assert.equal(comp.applied, true);
+    assert.equal(comp.metrics.action, 'erase-region-lock');
+    // Watermark center MUST be erased (changed strongly from white 250)
+    const wmDiff = measureBoxMaxDiff(orig, comp.data, W, H, { x: 235 / W, y: 198 / H, w: 50 / W, h: 20 / H }, 2);
+    assert.ok(wmDiff.meanDiff > 100, `watermark must be erased, got meanDiff=${wmDiff.meanDiff}`);
+    // Top-left hero portrait MUST remain 100% pixel-exact (maxDiff === 0)
+    const heroDiff = measureBoxMaxDiff(orig, comp.data, W, H, { x: 30 / W, y: 30 / H, w: 80 / W, h: 80 / H }, 4);
+    assert.equal(heroDiff.maxDiff, 0, `untouched hero MUST stay pixel-exact, got maxDiff=${heroDiff.maxDiff}`);
+
+    // 2. End-to-end JobRunner.runAnnotatedEdit (annotate + erase + plain dialogue)
+    const origPath = path.join(tmpDir, 'photo.png');
+    const genOutPath = path.join(tmpDir, 'gen-out.png');
+    const origPng = encodePng(orig, W, H);
+    fs.writeFileSync(origPath, origPng);
+    fs.writeFileSync(genOutPath, encodePng(erasedGen, W, H));
+    const guideDataUrl = `data:image/png;base64,${origPng.toString('base64')}`;
+
+    const impOrig = storage.importAssetFromFile(origPath, {
+      filename: 'photo.png',
+      source: 'upload',
+      bucket: 'inputs',
+    });
+    const formatUrl = (ref) => `http://127.0.0.1:43210/api/board/asset?file=${encodeURIComponent(ref)}`;
+    storage.saveCanvas({
+      id: 'board-annot',
+      name: 'Annotated Edit Test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      viewport: { x: 0, y: 0, zoom: 1 },
+      nodes: [
+        {
+          id: 'g-photo',
+          type: 'generate',
+          position: { x: 80, y: 80 },
+          data: {
+            title: '精修照片',
+            provider: 'antigravity-cli',
+            model: 'gemini-3-pro',
+            aspectRatio: 'auto',
+            extraPrompt: '',
+            versions: [
+              {
+                id: 'v-init',
+                assetId: impOrig.assetId,
+                file: impOrig.file,
+                url: formatUrl(impOrig.assetId),
+                createdAt: new Date().toISOString(),
+                provider: 'upload',
+                model: 'upload',
+              },
+            ],
+            activeVersionId: 'v-init',
+          },
+        },
+      ],
+      edges: [],
+    });
+
+    const capturedCalls = [];
+    const runner = new JobRunner({
+      storage,
+      broadcast: () => {},
+      formatAssetUrl: formatUrl,
+      getCatalog: () => [
+        {
+          id: 'antigravity-cli',
+          name: 'Antigravity CLI',
+          shortName: 'AGY',
+          connected: true,
+          installed: true,
+          binaryPath: '/fake/agy',
+          capabilities: { imageGen: true, analysis: true, chat: true },
+          models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }],
+        },
+      ],
+      runProvider: async (_providerId, opts) => {
+        capturedCalls.push(opts);
+        return { filePath: genOutPath, modelLabel: 'Gemini 3 Pro', rawOutput: 'OK' };
+      },
+    });
+
+    const waitForJob = async (jobId) => {
+      const deadline = Date.now() + 10_000;
+      while (Date.now() < deadline) {
+        const rec = storage.getJob(jobId);
+        if (rec && (rec.status === 'succeeded' || rec.status === 'failed')) return rec;
+        await new Promise((r) => setTimeout(r, 30));
+      }
+      return storage.getJob(jobId);
+    };
+
+    // Case A: Circle annotate + text ("去掉画圈区域的水印") -> sends 2 images (@图1 original + @图2 guide)
+    const { job: annotJob } = await runner.runAnnotatedEdit({
+      nodeId: 'g-photo',
+      sourceAssetId: impOrig.assetId,
+      sourceVersionId: 'v-init',
+      prompt: '去掉画圈区域的微博水印',
+      annotatedImageBase64: guideDataUrl,
+      annotationMode: 'annotate',
+      annotationsMeta: {
+        count: 1,
+        regions: [{ x: 0.68, y: 0.78, w: 0.28, h: 0.18, mode: 'annotate' }],
+        strokes: [{ mode: 'annotate', widthNorm: 0.015, points: [[0.7, 0.8], [0.94, 0.94]] }],
+      },
+    });
+    const annotDone = await waitForJob(annotJob.id);
+    assert.equal(annotDone?.status, 'succeeded', `annotate job failed: ${annotDone?.error}`);
+    assert.equal(capturedCalls[0].referenceImages.length, 2);
+    assert.equal(capturedCalls[0].referenceImages[0].role, 'base');
+    assert.equal(capturedCalls[0].referenceImages[1].role, 'annotation-guide');
+    assert.ok(fs.existsSync(capturedCalls[0].referenceImages[1].filePath));
+    assert.match(capturedCalls[0].prompt, /@图1.*@图2/s);
+    assert.match(capturedCalls[0].prompt, /去掉画圈区域的微博水印/);
+    assert.match(capturedCalls[0].prompt, /x:68%~96%/);
+    assert.match(capturedCalls[0].negativePrompt, /red pen strokes/);
+
+    // Case B: Erase mode with EMPTY prompt -> auto-fills erase prompt + pixel-locks untouched top-left hero!
+    const { job: eraseJob } = await runner.runAnnotatedEdit({
+      nodeId: 'g-photo',
+      sourceAssetId: impOrig.assetId,
+      sourceVersionId: 'v-init',
+      prompt: '',
+      annotatedImageBase64: guideDataUrl,
+      annotationMode: 'erase',
+      annotationsMeta: {
+        count: 1,
+        regions: [{ x: 0.68, y: 0.78, w: 0.28, h: 0.18, mode: 'erase' }],
+        strokes: [eraseStroke],
+      },
+    });
+    const eraseDone = await waitForJob(eraseJob.id);
+    assert.equal(eraseDone?.status, 'succeeded', `erase job failed: ${eraseDone?.error}`);
+    assert.equal(capturedCalls[1].referenceImages.length, 2);
+    assert.match(capturedCalls[1].prompt, /无痕消除/);
+
+    const canvasAfter = storage.loadCanvas();
+    const gPhoto = canvasAfter.nodes.find((n) => n.id === 'g-photo');
+    assert.equal(gPhoto.data.versions.length, 3);
+    const vAnnot = gPhoto.data.versions[1];
+    const vErase = gPhoto.data.versions[2];
+    assert.equal(vAnnot.skillMeta?.skillId, 'lightbox-annotate');
+    assert.equal(vAnnot.skillMeta?.sourceUrl, formatUrl(impOrig.assetId));
+    assert.equal(vErase.skillMeta?.skillId, 'lightbox-erase');
+    assert.equal(vErase.skillMeta?.metrics?.action, 'erase-region-lock');
+
+    const eraseSaved = decodeImageFile(path.join(storage.assetsDir, vErase.file));
+    assert.equal(
+      measureBoxMaxDiff(orig, eraseSaved.data, W, H, { x: 30 / W, y: 30 / H, w: 80 / W, h: 80 / H }, 4).maxDiff,
+      0,
+      'saved erase output must pixel-lock untouched hero region'
+    );
+
+    // Case C: Plain dialogue edit (no annotation) -> sends ONLY @图1
+    const { job: plainJob } = await runner.runAnnotatedEdit({
+      nodeId: 'g-photo',
+      sourceAssetId: impOrig.assetId,
+      sourceVersionId: 'v-init',
+      prompt: '面部再稍微提亮一点，保留原图白皙的肤色，但不要过曝',
+      annotatedImageBase64: null,
+      annotationMode: 'none',
+    });
+    const plainDone = await waitForJob(plainJob.id);
+    assert.equal(plainDone?.status, 'succeeded');
+    assert.equal(capturedCalls[2].referenceImages.length, 1);
+    assert.match(capturedCalls[2].prompt, /面部再稍微提亮一点/);
+  } finally {
     safeRmDir(tmpDir);
   }
 });

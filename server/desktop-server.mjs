@@ -962,6 +962,25 @@ export async function startDesktopServer({
         return;
       }
 
+      // ---- Direct Lightbox Visual-Annotation / Dialogue Edit ----
+      if (pathname === '/api/board/annotated-edit' && req.method === 'POST') {
+        const body = await readJsonBody(req, 26 * 1024 * 1024);
+        ensureActiveBoard(body.path || null);
+        const result = await jobRunner.runAnnotatedEdit({
+          nodeId: body.nodeId,
+          sourceAssetId: body.sourceAssetId || null,
+          sourceVersionId: body.sourceVersionId || null,
+          prompt: body.prompt || '',
+          annotatedImageBase64: body.annotatedImageBase64 || null,
+          annotationMode: body.annotationMode || 'none',
+          annotationsMeta: body.annotationsMeta || null,
+          provider: body.provider || null,
+          model: body.model || null,
+        });
+        sendJson(req, res, 200, result);
+        return;
+      }
+
       // ---- Execution & Chat APIs ----
       if (req.method === 'POST' && pathname.startsWith('/api/')) {
         const body = await readJsonBody(req);

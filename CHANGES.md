@@ -1,5 +1,15 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-28 01:12 — Anvel 1.17.0：全屏预览图上画圈标注直出生图 + 全局胶囊四边等距设计规范（`DESIGN_SYSTEM.md`）+ 官方内置「移除背景」Skill
+- **改动步骤**：
+  1. **全屏预览升级为图上画圈标注 + 单行精修工作台**：重构 `src/components/LightboxModal.tsx` 并新增 `src/lib/annotation-canvas.ts`，将原跳转式 Agent 入口替换为沉浸式双层悬浮控台——上层为精简胶囊工具栏（「标注」自由画圈/笔触粗细/撤销/清空 + 右侧缩放百分比 `- 100% +`），下层为 `44px` 单行精修输入框（左：内联红点标注徽章 + 单行输入；右：CLI/模型切换 + 圆形发送/停止按钮）。画布叠加层与图片共享归一化 `[0..1]` 坐标系，缩放至任意倍率仍 `< 0.001px` 贴合；支持不关闭预览实时挂载新版本并自动展开中轴线前后对比。
+  2. **双图视觉标注直出生图后端与指引图输出防误捕**：在 `server/job-runner.mjs`、`server/pixel-repair.mjs` 与 `server/desktop-server.mjs` 新增 `POST /api/board/annotated-edit` 与 `runAnnotatedEdit`（发送 `@图1` 纯净原图 + `@图2` 红线标注指引图 + 归一化区域坐标 + 强防红线残留负向词，支持无标注纯对话精修及 `compositeAnnotationStrokesRgba` 像素级擦除保护）；同步将所有输入指引图（`annotated-guide.png`、`target-mask-guide-*.png`）移至 `jobs/.guides/` 并在 `server/providers/{utils,antigravity-cli,codex-cli}.mjs` 全链路扫描中透传 `excludePaths`，根绝 CLI 误把输入指引图截获为输出图的隐患。
+  3. **建立全局胶囊四边等距设计规范并全仓拉齐**：新建根目录 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) 并在 `AGENTS.md` 强制关联，定义 `--nc-capsule-inset: 4px` / `--nc-capsule-inset-sm: 3px` 与高度公式 `H = H_item + 2*inset + 2*border`；全量排查并统一 `.nc-lb-tool-capsule`、`.nc-lb-top-actions`、`.nc-lightbox-info-pill`、`.nc-lb-composer`、`.mc-image-action-bar`、`.nc-bottom-dock`、`.nc-hud-top-left/right`、`.nc-bottom-left`、`.nc-corner-group`、`.mc-shell-inline-controls` 与 `.nc-media-hover-pill` 四边等距；将 `.nc-lightbox-stage` 改为相对 `.mc-shell-body` 的 `position: absolute; inset: 0`，使预览顶栏左右边距 `16px === 16px` 严格对称并自然避让 macOS 红绿灯。
+  4. **新增官方内置「移除背景」Skill（`remove-background`）**：在 `server/skills.mjs`、`skills-registry/manifest.json`（升至 `2026.12.28.1`）、`SkillNode.tsx` 与 `SkillStoreModal.tsx` 新增「移除背景」Skill（支持纯白/浅灰/深灰底色与完全去背/柔和接地影选项，官方内置 Skill 扩展至 8 项）。
+- **涉及范围**：`DESIGN_SYSTEM.md`、`AGENTS.md`、`skills-registry/manifest.json`、`server/pixel-repair.mjs`、`server/job-runner.mjs`、`server/desktop-server.mjs`、`server/skills.mjs`、`server/providers/utils.mjs`、`server/providers/antigravity-cli.mjs`、`server/providers/codex-cli.mjs`、`src/lib/annotation-canvas.ts`、`src/store/canvas-store.ts`、`src/components/LightboxModal.tsx`、`src/components/SkillStoreModal.tsx`、`src/components/nodes/SkillNode.tsx`、`src/styles/app.css`、`tests/skills.test.mjs`、`package.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `29768d2`（`v1.16.2`；本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 与 `npm test` **51/51** 全通过；真实 Chromium 浏览器完成红圈标注→双图发送→`v3 ✦` 自动切换与 75% 中轴线前后对比（右侧干净无红圈无水印）、6 类胶囊四边内边距精确 `4.0px`（`5px` 含 1px 描边，误差 `0.0px`）、顶栏左右边距精确 `16px === 16px` 及 Skill 商店 8 项含「移除背景」实机验收；已重打 `v1.17.0` 热更新包与签名版 `Anvel.app` 并重启生效。
+
 ## 2026-12-27 22:42 — Anvel 1.16.2：多人单插槽定向保护（零串改）+ Skill 商店在线热刷新 + 喜怒哀乐四轴「表情调节」Skill + 工具栏更名「识别人物」
 - **改动步骤**：
   1. **多人合影局部替换/调表情三层精准锁定防串改**：在 `src/lib/image-presets.ts` 强化定向提示词（精确列出人物总数、目标坐标与其余未连入人物逐一禁止修改清单），并把工具栏与节点预设名由「替换人物」统一更名为「识别人物」；在 `server/dag.mjs` 导出 `targetedCharacterReplace`（支持人形 `body` / 表情 `face` 模式）；在 `server/pixel-repair.mjs` 与 `server/job-runner.mjs` 新增生图前黑白定位蒙版参考图（`@图N`）+ 生图后纯 JS 像素级回贴保护（`compositeTargetedRegionsRgba`：Voronoi 边界划分、未选人脸硬屏蔽、NCC 构图对齐校验与羽化边缘曝光匹配，未连入人物区域 100% 比特级锁定为 `@图1` 原像素）；同步在 `src/store/canvas-store.ts` 补齐断线/删点/改参时自动刷新提示词。

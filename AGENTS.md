@@ -47,6 +47,9 @@
 
 ## UI 与几何设计规范（强制遵守）
 
+> 完整设计体系见根目录 **[DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md)**，以下为高频核心红线摘要：
+
+- **悬浮胶囊工具栏四边等距铁律（Uniform Capsule Inset Rule）**：所有圆角悬浮胶囊工具栏一律使用单值四边等距内边距（标准 `--nc-capsule-inset: 4px`，紧凑 `--nc-capsule-inset-sm: 3px`），严禁左右内边距大于上下内边距（如 `4px 6px` / `4px 5px`）；容器高度遵循 `H_item + 2*inset + 2*border`（或 `height: auto`），确保内部所有按钮 Hover/Active 背景到外框上下左右四边留白 100% 一致（详见 [DESIGN_SYSTEM.md](./DESIGN_SYSTEM.md) 第 1 节）。
 - **衔接容器切直角铁律（Joined Container Flush Seam）**：当卡片、画板或容器在下方（或上方、左右任意一侧）拼接附属插槽、折叠面板或子抽屉时，**相接一侧的外壳容器、内层媒体舞台、图片、空态区及所有遮罩层（如 `.nc-busy-overlay` 加载遮罩、Dropzone、错误遮罩）必须同步将贴合侧圆角清零（`0px`）**；内层遮罩优先使用 `border-radius: inherit` 且不得叠加重复内边框，严禁在直缝上方露出圆弧拐角或双层边。
 - **输入框与选择框垂直居中**：所有单行输入框、下拉选择框与组合控件内的文字与图标必须光学垂直居中（优先用 Flex 自定义控件如 `BrandSelect`，避免 Chromium 原生 `<select>` 偏顶）。
 - **模型品牌矢量图标**：全站所有选择或展示模型/CLI 的入口均须在左侧前置对应品牌矢量图标（`ModelBrandIcon`）。

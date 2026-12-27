@@ -1,22 +1,46 @@
-import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import {
+  ArrowUp,
+  ChevronDown,
   Columns2,
   Copy,
   Download,
   FileText,
   Loader2,
-  MessageSquare,
   Minus,
   MoveHorizontal,
+  PenLine,
   Plus,
   RotateCcw,
+  Square,
+  Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
+import {
+  ANNOTATION_BRUSH_PRESETS,
+  compactStrokesForPayload,
+  composeAnnotatedGuidePng,
+  renderAnnotationStrokesToCtx,
+  type AnnotationBrushSizeKey,
+  type AnnotationStroke,
+} from '../lib/annotation-canvas';
 import { desktopClient } from '../lib/desktop-client';
-import { useCanvasStore } from '../store/canvas-store';
+import { resolveDefaultProvider, useCanvasStore } from '../store/canvas-store';
+import type { GeneratedVersion } from '../types';
 
 const MIN_SCALE = 0.25;
 const MAX_SCALE = 8;
+
+type LightboxToolMode = 'view' | 'annotate';
 
 function clampScale(val: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, val));
@@ -36,20 +60,44 @@ function buildExportFilename(title?: string | null, url?: string | null): string
   return `${cleaned}.${urlExt || 'png'}`;
 }
 
+function isInputFocused(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  if (!el) return false;
+  return (
+    el.tagName === 'TEXTAREA' ||
+    el.tagName === 'INPUT' ||
+    el.tagName === 'SELECT' ||
+    Boolean(el.isContentEditable)
+  );
+}
+
 export function LightboxModal() {
   const lightbox = useCanvasStore((s) => s.lightbox);
   const closeLightbox = useCanvasStore((s) => s.closeLightbox);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
-  const sendNodeToAgentChat = useCanvasStore((s) => s.sendNodeToAgentChat);
+  const runAnnotatedEdit = useCanvasStore((s) => s.runAnnotatedEdit);
+  const cancelJob = useCanvasStore((s) => s.cancelJob);
+  const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
   const pushToast = useCanvasStore((s) => s.pushToast);
+  const providers = useCanvasStore((s) => s.providers);
+  const config = useCanvasStore((s) => s.config);
+  const jobs = useCanvasStore((s) => s.jobs);
+
+  // Read live node versions from store so edits executed inside Lightbox immediately reflect new versions!
+  const liveNode = useCanvasStore((s) =>
+    s.lightbox ? s.nodes.find((n) => n.id === s.lightbox?.nodeId) || null : null
+  );
 
   const stageRef = useRef<HTMLDivElement | null>(null);
-  const compareFrameRef = useRef<HTMLDivElement | null>(null);
+  const mediaFrameRef = useRef<HTMLDivElement | null>(null);
+  const annotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
   const [selectedVerId, setSelectedVerId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
 
-  // Before/After split-axis comparison state (auto-enabled for Skill-generated versions)
+  // Before/After split-axis comparison state (auto-enabled for Skill / annotation-edited versions)
   const [compareEnabled, setCompareEnabled] = useState(true);
   const [splitPct, setSplitPct] = useState(50);
   const [isScrubbingAxis, setIsScrubbingAxis] = useState(false);
@@ -59,6 +107,21 @@ export function LightboxModal() {
   const [offset, setOffset] = useState({ x: 0, y: 0 });
   const [isDragging, setIsDragging] = useState(false);
   const [smoothTransform, setSmoothTransform] = useState(false);
+  const [spacePressed, setSpacePressed] = useState(false);
+
+  // Visual annotation & inline studio composer state
+  const [tool, setTool] = useState<LightboxToolMode>('view');
+  const [brushSize, setBrushSize] = useState<AnnotationBrushSizeKey>('md');
+  const [strokes, setStrokes] = useState<AnnotationStroke[]>([]);
+  const [activeStroke, setActiveStroke] = useState<AnnotationStroke | null>(null);
+  const [promptText, setPromptText] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const [activeEditJobId, setActiveEditJobId] = useState<string | null>(null);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [modelMenuOpen, setModelMenuOpen] = useState(false);
+  const [selectedProviderId, setSelectedProviderId] = useState<string>('');
+  const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const [canvasPixelSize, setCanvasPixelSize] = useState({ w: 0, h: 0 });
 
   const transformRef = useRef({ scale: 1, x: 0, y: 0 });
   transformRef.current = { scale, x: offset.x, y: offset.y };
@@ -73,7 +136,13 @@ export function LightboxModal() {
     startedOnBackdrop: boolean;
   } | null>(null);
 
+  const drawRef = useRef<{
+    pointerId: number;
+    stroke: AnnotationStroke;
+  } | null>(null);
+
   const axisDragRef = useRef<number | null>(null);
+  const lastHandledJobRef = useRef<string | null>(null);
 
   const resetView = useCallback((animate = false) => {
     setSmoothTransform(animate);
@@ -107,19 +176,72 @@ export function LightboxModal() {
     []
   );
 
-  // Reset version selection, prompt popover, compare state, and pan/zoom whenever lightbox target changes
+  // Connected image-generation providers & resolved model selection
+  const imageGenProviders = useMemo(
+    () => providers.filter((p) => p.connected && p.installed && p.capabilities.imageGen),
+    [providers]
+  );
+
+  const defaultGen = useMemo(
+    () =>
+      resolveDefaultProvider(
+        providers,
+        'imageGen',
+        (liveNode?.type === 'generate' ? liveNode.data.provider : null) || config?.defaultProvider,
+        (liveNode?.type === 'generate' ? liveNode.data.model : null) || config?.defaultModel
+      ),
+    [providers, liveNode, config?.defaultProvider, config?.defaultModel]
+  );
+
+  const effectiveProviderId = selectedProviderId || defaultGen.provider || '';
+  const effectiveModelId = selectedModelId || defaultGen.model || '';
+
+  const effectiveModelLabel = useMemo(() => {
+    const prov = imageGenProviders.find((p) => p.id === effectiveProviderId);
+    if (!prov) return imageGenProviders.length > 0 ? imageGenProviders[0].shortName : '未接入 CLI';
+    const mod = prov.models.find((m) => m.id === effectiveModelId);
+    return mod?.label || effectiveModelId || prov.shortName;
+  }, [imageGenProviders, effectiveProviderId, effectiveModelId]);
+
+  // Reset state whenever opening a different node/image in Lightbox
   useEffect(() => {
     setSelectedVerId(null);
     setPromptOpen(false);
     setCompareEnabled(true);
     setSplitPct(50);
+    setTool('view');
+    setStrokes([]);
+    setActiveStroke(null);
+    setPromptText('');
+    setSubmitting(false);
+    setActiveEditJobId(null);
+    setModelMenuOpen(false);
+    setSelectedProviderId('');
+    setSelectedModelId('');
+    lastHandledJobRef.current = null;
     resetView();
-  }, [lightbox?.nodeId, lightbox?.activeVersionId, lightbox?.singleUrl, resetView]);
+  }, [lightbox?.nodeId, lightbox?.singleUrl, resetView]);
 
-  const versions = lightbox?.versions || [];
-  const activeId = selectedVerId || lightbox?.activeVersionId || versions[versions.length - 1]?.id;
-  const activeVersion = versions.find((v) => v.id === activeId) || versions[versions.length - 1] || null;
-  const displayUrl = activeVersion?.url || lightbox?.singleUrl;
+  // Live versions list (prefers store liveNode so new versions appear without closing Lightbox)
+  const versions: GeneratedVersion[] = useMemo(() => {
+    if (liveNode && liveNode.type === 'generate' && Array.isArray(liveNode.data.versions)) {
+      return liveNode.data.versions;
+    }
+    return lightbox?.versions || [];
+  }, [liveNode, lightbox?.versions]);
+
+  const liveActiveId =
+    liveNode && liveNode.type === 'generate'
+      ? liveNode.data.activeVersionId
+      : lightbox?.activeVersionId;
+
+  const activeId = selectedVerId || liveActiveId || versions[versions.length - 1]?.id;
+  const activeVersion =
+    versions.find((v) => v.id === activeId) || versions[versions.length - 1] || null;
+  const displayUrl =
+    activeVersion?.url ||
+    (liveNode && liveNode.type === 'image' ? liveNode.data.url : null) ||
+    lightbox?.singleUrl;
 
   const skillMeta = activeVersion?.skillMeta || null;
   const beforeUrl =
@@ -127,15 +249,128 @@ export function LightboxModal() {
       ? skillMeta.sourceUrl
       : null;
   const hasCompare = Boolean(beforeUrl && displayUrl);
-  const showSplitCompare = hasCompare && compareEnabled;
+  const isDrawingTool = tool === 'annotate';
+  // Temporarily hide split-compare while actively drawing or holding unsent strokes so user sees target cleanly
+  const showSplitCompare = hasCompare && compareEnabled && !isDrawingTool && strokes.length === 0;
 
-  // Whenever switching versions inside lightbox, reset split line to center & re-enable compare for Skill results
+  // Watch live job status for this Lightbox edit (or any running job on this node)
+  const activeJob = useMemo(() => {
+    if (activeEditJobId && jobs[activeEditJobId]) {
+      return jobs[activeEditJobId];
+    }
+    if (!lightbox?.nodeId) return null;
+    const nodeJobs = Object.values(jobs).filter(
+      (j) => j.nodeId === lightbox.nodeId && (j.status === 'queued' || j.status === 'running')
+    );
+    return nodeJobs[nodeJobs.length - 1] || null;
+  }, [activeEditJobId, jobs, lightbox?.nodeId]);
+
+  const isBusy = Boolean(
+    submitting || (activeJob && (activeJob.status === 'queued' || activeJob.status === 'running'))
+  );
+
+  // Elapsed timer while generating inside Lightbox
   useEffect(() => {
+    if (!isBusy) {
+      setElapsedSec(0);
+      return;
+    }
+    const startMs = activeJob?.startedAt
+      ? new Date(activeJob.startedAt).getTime()
+      : activeJob?.createdAt
+        ? new Date(activeJob.createdAt).getTime()
+        : Date.now();
+    const tick = () => setElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
+    tick();
+    const timer = window.setInterval(tick, 500);
+    return () => window.clearInterval(timer);
+  }, [isBusy, activeJob?.id, activeJob?.startedAt, activeJob?.createdAt]);
+
+  // React to completion / failure of the Lightbox edit job
+  useEffect(() => {
+    if (!activeEditJobId) return;
+    const job = jobs[activeEditJobId];
+    if (!job || lastHandledJobRef.current === `${job.id}:${job.status}`) return;
+
+    if (job.status === 'succeeded') {
+      lastHandledJobRef.current = `${job.id}:${job.status}`;
+      setActiveEditJobId(null);
+      setSubmitting(false);
+      setStrokes([]);
+      setActiveStroke(null);
+      setTool('view');
+      setPromptText('');
+      if (job.versionId) {
+        setSelectedVerId(job.versionId);
+      }
+      setCompareEnabled(true);
+      setSplitPct(50);
+      pushToast('success', '精修完成，可左右拖动中轴线对比改前与改后');
+    } else if (job.status === 'failed') {
+      lastHandledJobRef.current = `${job.id}:${job.status}`;
+      setActiveEditJobId(null);
+      setSubmitting(false);
+      // Keep strokes + promptText intact so user never loses their drawing!
+      pushToast('error', job.error || '标注精修失败，已保留标注与描述以便重试');
+    } else if (job.status === 'cancelled') {
+      lastHandledJobRef.current = `${job.id}:${job.status}`;
+      setActiveEditJobId(null);
+      setSubmitting(false);
+    }
+  }, [activeEditJobId, jobs, pushToast]);
+
+  // Whenever switching versions inside lightbox, reset split line to center & clear stale strokes
+  useEffect(() => {
+    setStrokes([]);
+    setActiveStroke(null);
     if (hasCompare) {
       setCompareEnabled(true);
       setSplitPct(50);
     }
   }, [activeVersion?.id, hasCompare]);
+
+  // Keep annotation canvas pixel buffer synced to media frame natural display box
+  useEffect(() => {
+    if (!lightbox) return;
+    const frame = mediaFrameRef.current;
+    if (!frame) return;
+
+    const syncSize = () => {
+      const w = Math.max(1, Math.round(frame.offsetWidth));
+      const h = Math.max(1, Math.round(frame.offsetHeight));
+      setCanvasPixelSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+
+    syncSize();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(syncSize);
+      ro.observe(frame);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [lightbox, displayUrl, showSplitCompare]);
+
+  // Repaint annotation canvas whenever strokes, activeStroke, or frame dimensions change
+  useEffect(() => {
+    const canvas = annotCanvasRef.current;
+    if (!canvas || canvasPixelSize.w <= 0 || canvasPixelSize.h <= 0) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetW = Math.round(canvasPixelSize.w * dpr);
+    const targetH = Math.round(canvasPixelSize.h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, targetW, targetH);
+    const allStrokes = activeStroke ? [...strokes, activeStroke] : strokes;
+    if (allStrokes.length > 0) {
+      renderAnnotationStrokesToCtx(ctx, allStrokes, targetW, targetH);
+    }
+  }, [strokes, activeStroke, canvasPixelSize]);
+
+  // Single-line composer input needs no vertical auto-resize effect
 
   // Non-passive wheel listener for smooth pointer-anchored zoom (blocks background ReactFlow scroll)
   useEffect(() => {
@@ -144,7 +379,11 @@ export function LightboxModal() {
     if (!el) return;
 
     const onWheel = (e: WheelEvent) => {
-      if ((e.target as HTMLElement | null)?.closest('.nc-lightbox-prompt-pop')) {
+      if (
+        (e.target as HTMLElement | null)?.closest(
+          '.nc-lightbox-prompt-pop, .nc-lb-composer, .nc-lb-model-menu'
+        )
+      ) {
         return;
       }
       e.preventDefault();
@@ -158,21 +397,45 @@ export function LightboxModal() {
     return () => el.removeEventListener('wheel', onWheel);
   }, [lightbox, zoomAtPoint]);
 
-  // Keyboard shortcuts: Esc close, +/- zoom, 0 reset, [/] nudge split axis, Left/Right version switch
+  // Keyboard shortcuts (strictly skips editing controls so typing is never intercepted!)
   useEffect(() => {
     if (!lightbox) return;
+
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (useCanvasStore.getState().settingsOpen) return;
+      const inInput = isInputFocused(e.target);
+
+      if (e.code === 'Space' && !inInput) {
+        e.preventDefault();
+        setSpacePressed(true);
+        return;
+      }
+
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (promptOpen) {
+        if (modelMenuOpen) {
+          setModelMenuOpen(false);
+        } else if (promptOpen) {
           setPromptOpen(false);
+        } else if (inInput) {
+          (e.target as HTMLElement).blur();
+        } else if (tool !== 'view') {
+          setTool('view');
         } else {
           closeLightbox();
         }
         return;
       }
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !inInput && strokes.length > 0) {
+        e.preventDefault();
+        setStrokes((prev) => prev.slice(0, -1));
+        return;
+      }
+
+      if (inInput) return;
+
       if (e.key === '+' || e.key === '=') {
         e.preventDefault();
         zoomAtPoint(transformRef.current.scale * 1.25, undefined, undefined, true);
@@ -207,11 +470,29 @@ export function LightboxModal() {
         }
       }
     };
+
+    const onKeyUp = (e: globalThis.KeyboardEvent) => {
+      if (e.code === 'Space') {
+        setSpacePressed(false);
+      }
+    };
+
+    const onBlur = () => setSpacePressed(false);
+
     window.addEventListener('keydown', onKeyDown, true);
-    return () => window.removeEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('keyup', onKeyUp, true);
+      window.removeEventListener('blur', onBlur);
+    };
   }, [
     lightbox,
+    modelMenuOpen,
     promptOpen,
+    tool,
+    strokes.length,
     showSplitCompare,
     closeLightbox,
     zoomAtPoint,
@@ -223,8 +504,12 @@ export function LightboxModal() {
 
   if (!lightbox) return null;
 
+  const hasStrokes = strokes.length > 0;
+  const annotationSummaryMode: 'none' | 'annotate' = hasStrokes ? 'annotate' : 'none';
+  const canSend = !isBusy && Boolean(displayUrl) && promptText.trim().length > 0;
+
   const updateSplitFromClientX = (clientX: number) => {
-    const frame = compareFrameRef.current;
+    const frame = mediaFrameRef.current;
     if (!frame) return;
     const rect = frame.getBoundingClientRect();
     if (rect.width <= 0) return;
@@ -260,6 +545,76 @@ export function LightboxModal() {
     setIsScrubbingAxis(false);
   };
 
+  const getNormalizedPoint = (clientX: number, clientY: number): [number, number] | null => {
+    const canvas = annotCanvasRef.current;
+    if (!canvas) return null;
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return null;
+    const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+    return [nx, ny];
+  };
+
+  const handleAnnotPointerDown = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    if (!isDrawingTool || spacePressed || e.button !== 0 || isBusy) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const pt = getNormalizedPoint(e.clientX, e.clientY);
+    if (!pt) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const preset = ANNOTATION_BRUSH_PRESETS[brushSize];
+    const stroke: AnnotationStroke = {
+      id: `st-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      mode: 'annotate',
+      widthNorm: preset.annotateNorm,
+      points: [pt],
+    };
+    drawRef.current = { pointerId: e.pointerId, stroke };
+    setActiveStroke(stroke);
+  };
+
+  const handleAnnotPointerMove = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const active = drawRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    const nativeEv = e.nativeEvent as PointerEvent;
+    const samples =
+      typeof nativeEv.getCoalescedEvents === 'function'
+        ? nativeEv.getCoalescedEvents()
+        : [nativeEv];
+    const list = samples.length > 0 ? samples : [nativeEv];
+    let added = false;
+    for (const ev of list) {
+      const pt = getNormalizedPoint(ev.clientX, ev.clientY);
+      if (!pt) continue;
+      const prev = active.stroke.points[active.stroke.points.length - 1];
+      if (!prev || Math.hypot(pt[0] - prev[0], pt[1] - prev[1]) >= 0.002) {
+        active.stroke.points.push(pt);
+        added = true;
+      }
+    }
+    if (added) {
+      setActiveStroke({ ...active.stroke, points: [...active.stroke.points] });
+    }
+  };
+
+  const handleAnnotPointerUp = (e: ReactPointerEvent<HTMLCanvasElement>) => {
+    const active = drawRef.current;
+    if (!active || active.pointerId !== e.pointerId) return;
+    e.stopPropagation();
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // ignore
+    }
+    const finished = active.stroke;
+    drawRef.current = null;
+    setActiveStroke(null);
+    if (finished.points.length >= 1) {
+      setStrokes((prev) => [...prev, finished]);
+    }
+  };
+
   const handleCopyPrompt = async () => {
     if (!activeVersion?.promptSnapshot) return;
     try {
@@ -289,13 +644,96 @@ export function LightboxModal() {
     }
   };
 
+  const handleSendEdit = async () => {
+    if (!canSend || !displayUrl) return;
+    if (imageGenProviders.length === 0) {
+      setSettingsOpen(true);
+      pushToast('info', '请先在设置中一键接入一个支持生图的本地 CLI');
+      return;
+    }
+
+    setSubmitting(true);
+    setModelMenuOpen(false);
+    try {
+      let annotatedImageBase64: string | null = null;
+      let annotationsMeta: {
+        count: number;
+        regions: Array<{ x: number; y: number; w: number; h: number; mode: 'annotate' | 'erase' }>;
+        strokes: Array<{ mode: 'annotate' | 'erase'; widthNorm: number; points: Array<[number, number]> }>;
+      } | null = null;
+
+      if (strokes.length > 0) {
+        const composed = await composeAnnotatedGuidePng(displayUrl, strokes);
+        annotatedImageBase64 = composed.dataUrl;
+        annotationsMeta = {
+          count: strokes.length,
+          regions: composed.regions,
+          strokes: compactStrokesForPayload(strokes),
+        };
+      }
+
+      const sourceAssetId =
+        activeVersion?.assetId ||
+        (liveNode && liveNode.type === 'image' ? liveNode.data.assetId : null) ||
+        null;
+
+      const job = await runAnnotatedEdit({
+        nodeId: lightbox.nodeId,
+        sourceAssetId,
+        sourceVersionId: activeVersion?.id || null,
+        prompt: promptText.trim(),
+        annotatedImageBase64,
+        annotationMode: annotationSummaryMode,
+        annotationsMeta,
+        provider: effectiveProviderId || null,
+        model: effectiveModelId || null,
+      });
+
+      if (job) {
+        setActiveEditJobId(job.id);
+      } else {
+        setSubmitting(false);
+      }
+    } catch (err) {
+      setSubmitting(false);
+      pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCancelEdit = () => {
+    if (activeJob?.id) {
+      void cancelJob(activeJob.id);
+    }
+    setSubmitting(false);
+    setActiveEditJobId(null);
+  };
+
+  const handleComposerKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      void handleSendEdit();
+    }
+  };
+
   const handlePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 && e.button !== 1) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('.nc-lightbox-hud') || target?.closest('.nc-compare-axis')) return;
+    if (modelMenuOpen) setModelMenuOpen(false);
+
+    // If drawing tool is active on image and Space/middle-click is not held, canvas handles drawing
+    if (isDrawingTool && !spacePressed && e.button === 0 && target?.closest('.nc-lb-annot-canvas')) {
+      return;
+    }
+
     e.currentTarget.setPointerCapture(e.pointerId);
     const cur = transformRef.current;
-    const onImageArea = Boolean(target?.tagName === 'IMG' || target?.closest('.nc-lightbox-compare-frame'));
+    const onImageArea = Boolean(
+      target?.tagName === 'IMG' ||
+        target?.closest('.nc-lightbox-media-frame') ||
+        target?.closest('.nc-lb-annot-canvas')
+    );
     dragRef.current = {
       pointerId: e.pointerId,
       startX: e.clientX,
@@ -336,13 +774,14 @@ export function LightboxModal() {
     if (!drag.moved && drag.startedOnBackdrop) {
       if (promptOpen) {
         setPromptOpen(false);
-      } else {
+      } else if (!isDrawingTool && strokes.length === 0 && !isBusy) {
         closeLightbox();
       }
     }
   };
 
   const handleImageDoubleClick = (e: React.MouseEvent<HTMLElement>) => {
+    if (isDrawingTool) return;
     e.stopPropagation();
     if (
       Math.abs(transformRef.current.scale - 1) > 0.08 ||
@@ -355,14 +794,31 @@ export function LightboxModal() {
     }
   };
 
+  const toggleAnnotate = () => {
+    setTool((cur) => {
+      const target = cur === 'annotate' ? 'view' : 'annotate';
+      if (target !== 'view') {
+        setPromptOpen(false);
+      }
+      return target;
+    });
+  };
+
   const zoomPercent = Math.round(scale * 100);
   const isTransformed = zoomPercent !== 100 || Math.abs(offset.x) > 2 || Math.abs(offset.y) > 2;
   const inverseHandleScale = Math.min(2.2, Math.max(0.45, 1 / Math.max(0.25, scale)));
 
+  const composerPlaceholder =
+    tool === 'annotate' || hasStrokes
+      ? '说明对标注区域的操作，如：去掉画圈区域的内容 / 擦除水印…'
+      : '输入修改需求，如：面部再稍微提亮一点，保留原图肤色…';
+
   return (
     <div
       ref={stageRef}
-      className={`nc-lightbox-stage ${isDragging ? 'is-dragging' : ''} ${isScrubbingAxis ? 'is-scrubbing' : ''}`}
+      className={`nc-lightbox-stage ${isDragging ? 'is-dragging' : ''} ${
+        isScrubbingAxis ? 'is-scrubbing' : ''
+      } ${isDrawingTool && !spacePressed ? 'is-annotating' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label={lightbox.title || '图片全屏预览'}
@@ -371,188 +827,302 @@ export function LightboxModal() {
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
     >
-      {/* Fullscreen interactive image canvas (single or split-axis Before/After comparison) */}
+      {/* Fullscreen interactive image canvas + 1:1 aligned annotation canvas */}
       <div className="nc-lightbox-viewport">
         {displayUrl ? (
-          showSplitCompare && beforeUrl ? (
-            <div
-              ref={compareFrameRef}
-              className={`nc-lightbox-compare-frame ${smoothTransform && !isDragging ? 'is-smooth' : ''}`}
-              style={{
-                transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
-              }}
-              onDoubleClick={handleImageDoubleClick}
-              data-compare-active="true"
-            >
-              {/* Right / Base Layer: After (Skill generated result) */}
-              <img
-                src={displayUrl}
-                alt={`${lightbox.title || '图片'}（Skill 生成后）`}
-                className="nc-lightbox-img nc-compare-img-after"
-                draggable={false}
-              />
-
-              {/* Left / Clipped Layer: Before (Original source image) */}
-              <img
-                src={beforeUrl}
-                alt={`${lightbox.title || '图片'}（生成前原图）`}
-                className="nc-compare-img-before"
-                draggable={false}
-                style={{
-                  clipPath: `inset(0 ${100 - splitPct}% 0 0)`,
-                }}
-              />
-
-              {/* Corner labels (gracefully fade when divider nears edges) */}
-              <span
-                className="nc-compare-label nc-compare-label-left nc-glass"
-                style={{
-                  opacity: splitPct > 12 ? 1 : 0,
-                  transform: `scale(${inverseHandleScale})`,
-                  transformOrigin: 'top left',
-                }}
-              >
-                生成前 · 原图
-              </span>
-              <span
-                className="nc-compare-label nc-compare-label-right nc-glass"
-                style={{
-                  opacity: splitPct < 88 ? 1 : 0,
-                  transform: `scale(${inverseHandleScale})`,
-                  transformOrigin: 'top right',
-                }}
-              >
-                生成后 · {skillMeta?.skillName || 'Skill'}
-              </span>
-
-              {/* Draggable Vertical Split Axis */}
-              <div
-                className={`nc-compare-axis ${isScrubbingAxis ? 'is-active' : ''}`}
-                style={{ left: `${splitPct}%` }}
-                role="slider"
-                aria-label="左右拖动对比生成前后效果"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={Math.round(splitPct)}
-                tabIndex={0}
-                onPointerDown={handleAxisPointerDown}
-                onPointerMove={handleAxisPointerMove}
-                onPointerUp={handleAxisPointerUp}
-                onPointerCancel={handleAxisPointerUp}
-                onDoubleClick={(e) => {
-                  e.stopPropagation();
-                  setSplitPct(50);
-                }}
-              >
-                <div className="nc-compare-line" />
-                <div
-                  className="nc-compare-knob nc-glass"
+          <div
+            ref={mediaFrameRef}
+            className={`nc-lightbox-media-frame ${
+              showSplitCompare ? 'nc-lightbox-compare-frame' : ''
+            } ${smoothTransform && !isDragging ? 'is-smooth' : ''}`}
+            style={{
+              transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
+            }}
+            onDoubleClick={handleImageDoubleClick}
+            data-compare-active={showSplitCompare ? 'true' : undefined}
+          >
+            {showSplitCompare && beforeUrl ? (
+              <>
+                <img
+                  src={displayUrl}
+                  alt={`${lightbox.title || '图片'}（编辑后）`}
+                  className="nc-lightbox-img nc-compare-img-after"
+                  draggable={false}
+                />
+                <img
+                  src={beforeUrl}
+                  alt={`${lightbox.title || '图片'}（编辑前原图）`}
+                  className="nc-compare-img-before"
+                  draggable={false}
                   style={{
-                    transform: `translate(-50%, -50%) scale(${inverseHandleScale})`,
+                    clipPath: `inset(0 ${100 - splitPct}% 0 0)`,
+                  }}
+                />
+                <span
+                  className="nc-compare-label nc-compare-label-left nc-glass"
+                  style={{
+                    opacity: splitPct > 12 ? 1 : 0,
+                    transform: `scale(${inverseHandleScale})`,
+                    transformOrigin: 'top left',
                   }}
                 >
-                  <MoveHorizontal size={14} strokeWidth={2.1} />
+                  修改前 · 原图
+                </span>
+                <span
+                  className="nc-compare-label nc-compare-label-right nc-glass"
+                  style={{
+                    opacity: splitPct < 88 ? 1 : 0,
+                    transform: `scale(${inverseHandleScale})`,
+                    transformOrigin: 'top right',
+                  }}
+                >
+                  修改后 · {skillMeta?.skillName || '精修'}
+                </span>
+                <div
+                  className={`nc-compare-axis ${isScrubbingAxis ? 'is-active' : ''}`}
+                  style={{ left: `${splitPct}%` }}
+                  role="slider"
+                  aria-label="左右拖动对比修改前后效果"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={Math.round(splitPct)}
+                  tabIndex={0}
+                  onPointerDown={handleAxisPointerDown}
+                  onPointerMove={handleAxisPointerMove}
+                  onPointerUp={handleAxisPointerUp}
+                  onPointerCancel={handleAxisPointerUp}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    setSplitPct(50);
+                  }}
+                >
+                  <div className="nc-compare-line" />
+                  <div
+                    className="nc-compare-knob nc-glass"
+                    style={{
+                      transform: `translate(-50%, -50%) scale(${inverseHandleScale})`,
+                    }}
+                  >
+                    <MoveHorizontal size={14} strokeWidth={2.1} />
+                  </div>
+                </div>
+              </>
+            ) : (
+              <img
+                src={displayUrl}
+                alt={lightbox.title || '图片预览'}
+                className="nc-lightbox-img"
+                draggable={false}
+                onLoad={() => {
+                  const frame = mediaFrameRef.current;
+                  if (frame) {
+                    setCanvasPixelSize({
+                      w: Math.max(1, Math.round(frame.offsetWidth)),
+                      h: Math.max(1, Math.round(frame.offsetHeight)),
+                    });
+                  }
+                }}
+              />
+            )}
+
+            {/* 1:1 Image-Aligned Annotation Canvas Overlay */}
+            <canvas
+              ref={annotCanvasRef}
+              className={`nc-lb-annot-canvas ${
+                isDrawingTool && !spacePressed && !isBusy ? 'is-interactive' : ''
+              }`}
+              data-testid="lightbox-annotation-canvas"
+              onPointerDown={handleAnnotPointerDown}
+              onPointerMove={handleAnnotPointerMove}
+              onPointerUp={handleAnnotPointerUp}
+              onPointerCancel={handleAnnotPointerUp}
+            />
+
+            {/* Live generating veil directly on the image frame */}
+            {isBusy && (
+              <div className="nc-lb-generating-veil" role="status" aria-live="polite">
+                <div
+                  className="nc-lb-generating-pill nc-glass"
+                  style={{ transform: `scale(${inverseHandleScale})` }}
+                >
+                  <Loader2 size={15} className="nc-spin" />
+                  <span>{hasStrokes ? '正在按标注生成' : '图片生成中'}</span>
+                  <span className="nc-lb-generating-timer">{elapsedSec}s</span>
                 </div>
               </div>
-            </div>
-          ) : (
-            <img
-              src={displayUrl}
-              alt={lightbox.title || '图片预览'}
-              className={`nc-lightbox-img ${smoothTransform && !isDragging ? 'is-smooth' : ''}`}
-              draggable={false}
-              style={{
-                transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale(${scale})`,
-              }}
-              onDoubleClick={handleImageDoubleClick}
-            />
-          )
+            )}
+          </div>
         ) : (
           <div className="nc-muted">暂无图片</div>
         )}
       </div>
 
-      {/* Top centered card-glass title & model pill (clears macOS traffic lights cleanly) */}
-      <div className="nc-lightbox-hud nc-lightbox-top-center">
+      {/* Unified single-row top bar: symmetric left/right alignment matching main canvas HUD */}
+      <div className="nc-lightbox-hud nc-lightbox-top-bar">
         <div className="nc-lightbox-info-pill nc-glass">
           <span className="nc-lightbox-title">{lightbox.title || '图片预览'}</span>
-          {activeVersion && (
+
+          {versions.length > 1 && (
             <>
               <span className="nc-lightbox-sep" aria-hidden="true" />
-              <span className="nc-lightbox-meta">
-                {skillMeta
-                  ? `Skill · ${skillMeta.skillName}`
-                  : `${activeVersion.provider} · ${activeVersion.model}`}
-              </span>
+              <div className="nc-lb-inline-versions" role="tablist" aria-label="图片版本">
+                {versions.map((v, idx) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={activeVersion?.id === v.id}
+                    className={`nc-lightbox-ver-pill ${activeVersion?.id === v.id ? 'is-active' : ''}`}
+                    onClick={() => {
+                      setSelectedVerId(v.id);
+                      updateNodeData(lightbox.nodeId, { activeVersionId: v.id });
+                      resetView();
+                    }}
+                  >
+                    v{idx + 1}
+                    {v.skillMeta ? ' ✦' : ''}
+                  </button>
+                ))}
+              </div>
             </>
           )}
-          {showSplitCompare && activeVersion?.summary && (
-            <>
-              <span className="nc-lightbox-sep" aria-hidden="true" />
-              <span className="nc-lightbox-meta" title={activeVersion.summary}>
-                {activeVersion.summary.slice(0, 48)}
-              </span>
-            </>
+        </div>
+
+        <div className="nc-lb-top-right-wrap">
+          <div className="nc-lb-top-actions nc-glass">
+            {hasCompare && (
+              <button
+                type="button"
+                className={`nc-lightbox-pill-btn ${showSplitCompare ? 'is-active' : ''}`}
+                data-action="toggle-compare"
+                onClick={() => {
+                  if (isDrawingTool) setTool('view');
+                  setCompareEnabled((v) => !v);
+                }}
+                title="切换左右中轴线前后对比（快捷键 [ / ] 微调）"
+              >
+                <Columns2 size={13} /> {showSplitCompare ? '对比中' : '前后对比'}
+              </button>
+            )}
+            {activeVersion?.promptSnapshot && (
+              <button
+                type="button"
+                className={`nc-lightbox-pill-btn ${promptOpen ? 'is-active' : ''}`}
+                onClick={() => setPromptOpen((v) => !v)}
+                title="查看本次生图提示词"
+              >
+                <FileText size={13} /> 提示词
+              </button>
+            )}
+            {displayUrl && (
+              <button
+                type="button"
+                className="nc-lightbox-pill-btn"
+                disabled={saving}
+                onClick={() => void handleSaveImage()}
+                title="保存原图到本地"
+              >
+                {saving ? <Loader2 size={13} className="nc-spin" /> : <Download size={13} />}
+                {saving ? '保存中…' : '下载'}
+              </button>
+            )}
+            <span className="nc-lightbox-sep" aria-hidden="true" />
+            <button
+              type="button"
+              className="nc-lightbox-icon-btn"
+              onClick={closeLightbox}
+              aria-label="关闭全屏预览"
+              title="关闭 (Esc)"
+            >
+              <X size={14} />
+            </button>
+          </div>
+
+          {promptOpen && activeVersion?.promptSnapshot && (
+            <div className="nc-lightbox-prompt-pop nc-lb-prompt-top-pop nc-glass">
+              <div className="nc-lightbox-prompt-head">
+                <span>生图提示词</span>
+                <button
+                  type="button"
+                  className="nc-lightbox-pill-btn"
+                  onClick={() => void handleCopyPrompt()}
+                >
+                  <Copy size={11} /> 复制
+                </button>
+              </div>
+              <div className="nc-lightbox-prompt-body">{activeVersion.promptSnapshot}</div>
+            </div>
           )}
         </div>
       </div>
 
-      {/* Top-right card-glass close pill */}
-      <div className="nc-lightbox-hud nc-lightbox-top-right">
-        <button
-          type="button"
-          className="nc-lightbox-close-pill nc-glass"
-          onClick={closeLightbox}
-          aria-label="关闭全屏预览"
-          title="关闭 (Esc)"
-        >
-          <X size={15} />
-        </button>
-      </div>
+      {/* Bottom Floating Studio Dock: Tool Capsule (Annotate + Zoom) + Rounded Direct-Edit Composer */}
+      <div className="nc-lightbox-hud nc-lightbox-bottom nc-lb-studio-bottom">
+        {/* Tier 1: Uniform-Inset Tool Capsule (Annotate + Zoom Controls) */}
+        <div className="nc-lb-tool-capsule nc-glass" role="toolbar" aria-label="图片标注与缩放工具">
+          <button
+            type="button"
+            className={`nc-lb-tool-btn ${tool === 'annotate' ? 'is-active' : ''}`}
+            data-action="toggle-annotate"
+            aria-pressed={tool === 'annotate'}
+            onClick={toggleAnnotate}
+            title="在图片上画圈或任意标注，再通过下方对话框说明修改或擦除需求"
+          >
+            <PenLine size={13.5} />
+            <span>标注</span>
+          </button>
 
-      {/* Bottom floating card-glass controls & optional version strip / prompt preview */}
-      <div className="nc-lightbox-hud nc-lightbox-bottom">
-        {promptOpen && activeVersion?.promptSnapshot && (
-          <div className="nc-lightbox-prompt-pop nc-glass">
-            <div className="nc-lightbox-prompt-head">
-              <span>生图提示词</span>
+          {(isDrawingTool || hasStrokes) && (
+            <>
+              <span className="nc-lightbox-sep" aria-hidden="true" />
+              <div className="nc-lb-brush-sizes" role="group" aria-label="笔刷粗细">
+                {(['sm', 'md', 'lg'] as AnnotationBrushSizeKey[]).map((key) => (
+                  <button
+                    key={key}
+                    type="button"
+                    className={`nc-lb-size-btn ${brushSize === key ? 'is-active' : ''}`}
+                    data-brush-size={key}
+                    onClick={() => setBrushSize(key)}
+                    title={`笔触：${ANNOTATION_BRUSH_PRESETS[key].label}`}
+                  >
+                    <span
+                      className="nc-lb-size-dot"
+                      style={{
+                        width: ANNOTATION_BRUSH_PRESETS[key].dotPx,
+                        height: ANNOTATION_BRUSH_PRESETS[key].dotPx,
+                      }}
+                    />
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
-                className="nc-lightbox-pill-btn"
-                onClick={() => void handleCopyPrompt()}
+                className="nc-lightbox-icon-btn"
+                data-action="undo-annotation"
+                disabled={!hasStrokes || isBusy}
+                onClick={() => setStrokes((prev) => prev.slice(0, -1))}
+                title="撤销上一笔 (⌘Z)"
+                aria-label="撤销上一笔"
               >
-                <Copy size={11} /> 复制
+                <Undo2 size={13} />
               </button>
-            </div>
-            <div className="nc-lightbox-prompt-body">{activeVersion.promptSnapshot}</div>
-          </div>
-        )}
-
-        {versions.length > 1 && (
-          <div className="nc-lightbox-versions nc-glass" role="tablist" aria-label="图片版本">
-            {versions.map((v, idx) => (
               <button
-                key={v.id}
                 type="button"
-                role="tab"
-                aria-selected={activeVersion?.id === v.id}
-                className={`nc-lightbox-ver-pill ${activeVersion?.id === v.id ? 'is-active' : ''}`}
-                onClick={() => {
-                  setSelectedVerId(v.id);
-                  updateNodeData(lightbox.nodeId, { activeVersionId: v.id });
-                  resetView();
-                }}
+                className="nc-lightbox-icon-btn"
+                data-action="clear-annotation"
+                disabled={!hasStrokes || isBusy}
+                onClick={() => setStrokes([])}
+                title="清空全部标注"
+                aria-label="清空全部标注"
               >
-                v{idx + 1}
-                {v.skillMeta ? ' ✦' : ''}
+                <Trash2 size={13} />
               </button>
-            ))}
-          </div>
-        )}
+            </>
+          )}
 
-        <div className="nc-lightbox-dock-bar nc-glass">
-          {/* Zoom controls */}
-          <div className="nc-lightbox-zoom-group">
+          <span className="nc-lightbox-sep" aria-hidden="true" />
+
+          <div className="nc-lightbox-zoom-group" role="group" aria-label="缩放控制">
             <button
               type="button"
               className="nc-lightbox-icon-btn"
@@ -595,65 +1165,122 @@ export function LightboxModal() {
               </button>
             )}
           </div>
+        </div>
 
-          <span className="nc-lightbox-sep" aria-hidden="true" />
-
-          {/* Split-Axis Comparison Toggle (shown whenever active version was generated by a Skill) */}
-          {hasCompare && (
-            <button
-              type="button"
-              className={`nc-lightbox-pill-btn ${compareEnabled ? 'is-active' : ''}`}
-              data-action="toggle-compare"
-              onClick={() => setCompareEnabled((v) => !v)}
-              title="切换左右中轴线前后对比（快捷键 [ / ] 微调）"
-            >
-              <Columns2 size={13} /> {compareEnabled ? '对比中' : '前后对比'}
-            </button>
-          )}
-
-          {/* Original action buttons in card-glass pill aesthetic */}
-          {activeVersion?.promptSnapshot && (
-            <>
+        {/* Tier 2: Compact Single-Row Capsule Composer (Left: Input · Right: Model + Send) */}
+        <div className={`nc-lb-composer nc-glass ${isDrawingTool ? 'is-annotating' : ''}`}>
+          {hasStrokes && (
+            <span className="nc-lb-annot-chip" data-testid="lightbox-annotation-badge">
+              <span className="nc-lb-annot-dot" aria-hidden="true" />
+              <span>已标注 {strokes.length} 笔</span>
               <button
                 type="button"
-                className={`nc-lightbox-pill-btn ${promptOpen ? 'is-active' : ''}`}
-                onClick={() => setPromptOpen((v) => !v)}
-                title="查看本次生图提示词"
+                className="nc-lb-annot-chip-clear"
+                onClick={() => setStrokes([])}
+                aria-label="移除标注"
+                title="清除标注"
               >
-                <FileText size={13} /> 提示词
+                <X size={11} />
               </button>
+            </span>
+          )}
+
+          <input
+            ref={inputRef}
+            type="text"
+            className="nc-lb-composer-input"
+            data-testid="lightbox-composer-input"
+            value={promptText}
+            disabled={isBusy}
+            placeholder={isBusy ? `${activeJob?.progress || '正在生图…'} (${elapsedSec}s)` : composerPlaceholder}
+            onChange={(e) => setPromptText(e.target.value)}
+            onKeyDown={handleComposerKeyDown}
+          />
+
+          <div className="nc-lb-composer-right">
+            {/* Model Selector */}
+            <div className="nc-lb-model-wrap">
               <button
                 type="button"
-                className="nc-lightbox-pill-btn"
-                onClick={() => void handleCopyPrompt()}
+                className="nc-lb-model-btn"
+                data-action="lightbox-model-btn"
+                disabled={isBusy}
+                onClick={() => {
+                  if (imageGenProviders.length === 0) {
+                    setSettingsOpen(true);
+                    return;
+                  }
+                  setModelMenuOpen((v) => !v);
+                }}
+                title="切换生图模型"
               >
-                <Copy size={13} /> 复制提示词
+                <span>{effectiveModelLabel}</span>
+                <ChevronDown size={12} />
               </button>
-            </>
-          )}
 
-          {displayUrl && (
-            <button
-              type="button"
-              className="nc-lightbox-pill-btn"
-              disabled={saving}
-              onClick={() => void handleSaveImage()}
-            >
-              {saving ? <Loader2 size={13} className="nc-spin" /> : <Download size={13} />}
-              {saving ? '保存中…' : '下载图片'}
-            </button>
-          )}
+              {modelMenuOpen && imageGenProviders.length > 0 && (
+                <div className="nc-lb-model-menu nc-glass" role="menu">
+                  {imageGenProviders.map((prov) => (
+                    <div key={prov.id} className="nc-lb-model-group">
+                      <div className="nc-lb-model-group-title">{prov.name}</div>
+                      {(prov.models.length > 0
+                        ? prov.models
+                        : [{ id: '', label: prov.shortName }]
+                      ).map((mod) => {
+                        const isCurrent =
+                          prov.id === effectiveProviderId && mod.id === effectiveModelId;
+                        return (
+                          <button
+                            key={`${prov.id}:${mod.id}`}
+                            type="button"
+                            role="menuitem"
+                            className={`nc-lb-model-option ${isCurrent ? 'is-active' : ''}`}
+                            onClick={() => {
+                              setSelectedProviderId(prov.id);
+                              setSelectedModelId(mod.id);
+                              setModelMenuOpen(false);
+                            }}
+                          >
+                            <span>{mod.label || mod.id}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
-          <button
-            type="button"
-            className="nc-lightbox-pill-btn is-primary"
-            onClick={() => {
-              void sendNodeToAgentChat(lightbox.nodeId);
-              closeLightbox();
-            }}
-          >
-            <MessageSquare size={13} /> Agent
-          </button>
+            {/* Primary Send / Stop Circular Button */}
+            {isBusy ? (
+              <button
+                type="button"
+                className="nc-lb-send-btn is-stop"
+                data-action="lightbox-stop-edit"
+                onClick={handleCancelEdit}
+                aria-label="停止生成"
+                title="停止生成"
+              >
+                <Square size={12} fill="currentColor" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="nc-lb-send-btn"
+                data-action="lightbox-send-edit"
+                disabled={!canSend}
+                onClick={() => void handleSendEdit()}
+                aria-label="发送标注精修"
+                title={
+                  hasStrokes
+                    ? '发送原图 + 标注图执行生图 (Enter)'
+                    : '发送精修指令 (Enter)'
+                }
+              >
+                <ArrowUp size={16} strokeWidth={2.3} />
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

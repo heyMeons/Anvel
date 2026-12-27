@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   ScanSearch,
+  Scissors,
   Search,
   Smile,
   Sparkles,
@@ -30,6 +31,7 @@ function renderSkillIcon(skill: SkillCatalogItem) {
   if (skill.id === 'expression-adjust') return <Smile size={16} />;
   if (skill.id === 'hd-upscale') return <Sparkles size={16} />;
   if (skill.id === 'character-turnaround') return <Columns3 size={16} />;
+  if (skill.id === 'remove-background') return <Scissors size={16} />;
   if (skill.id === 'banana-color-fix') return <Palette size={16} />;
   return <Sparkles size={16} />;
 }

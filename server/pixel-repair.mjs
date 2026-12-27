@@ -1703,3 +1703,216 @@ export function compositeTargetedRegionsRgba(
     },
   };
 }
+
+/**
+ * Rasterize normalized freehand strokes (`{ widthNorm, points: [[nx, ny], ...] }`) into a
+ * dilated + smoothly feathered Float32 alpha mask [0..1] for surgical erase-region pixel locking.
+ */
+export function buildAnnotationStrokeAlphaMask(
+  width,
+  height,
+  strokes = [],
+  { dilatePx = null, featherPx = null } = {}
+) {
+  const N = width * height;
+  const raw = new Float32Array(N);
+  const minDim = Math.min(width, height);
+  const pad = Number.isFinite(Number(dilatePx))
+    ? Math.max(2, Math.round(Number(dilatePx)))
+    : Math.max(14, Math.min(44, Math.round(minDim * 0.024)));
+  const feather = Number.isFinite(Number(featherPx))
+    ? Math.max(2, Math.round(Number(featherPx)))
+    : Math.max(8, Math.min(28, Math.round(minDim * 0.015)));
+
+  const paintCapsule = (x0, y0, x1, y1, radius) => {
+    const r = Math.max(2, radius);
+    const r2 = r * r;
+    const minX = Math.max(0, Math.floor(Math.min(x0, x1) - r));
+    const maxX = Math.min(width - 1, Math.ceil(Math.max(x0, x1) + r));
+    const minY = Math.max(0, Math.floor(Math.min(y0, y1) - r));
+    const maxY = Math.min(height - 1, Math.ceil(Math.max(y0, y1) + r));
+    const dx = x1 - x0;
+    const dy = y1 - y0;
+    const lenSq = dx * dx + dy * dy;
+
+    for (let y = minY; y <= maxY; y += 1) {
+      const row = y * width;
+      for (let x = minX; x <= maxX; x += 1) {
+        if (raw[row + x] >= 1) continue;
+        let t = 0;
+        if (lenSq > 1e-6) {
+          t = Math.max(0, Math.min(1, ((x - x0) * dx + (y - y0) * dy) / lenSq));
+        }
+        const px = x0 + t * dx;
+        const py = y0 + t * dy;
+        const distSq = (x - px) * (x - px) + (y - py) * (y - py);
+        if (distSq <= r2) {
+          raw[row + x] = 1;
+        }
+      }
+    }
+  };
+
+  for (const stroke of strokes || []) {
+    const pts = Array.isArray(stroke?.points) ? stroke.points : [];
+    if (pts.length === 0) continue;
+    const widthNorm = Math.max(0.004, Math.min(0.2, Number(stroke?.widthNorm) || 0.032));
+    const radius = Math.max(4, Math.round(widthNorm * minDim * 0.5)) + pad;
+    if (pts.length === 1) {
+      const px = Math.max(0, Math.min(width - 1, Number(pts[0][0]) * width));
+      const py = Math.max(0, Math.min(height - 1, Number(pts[0][1]) * height));
+      paintCapsule(px, py, px, py, radius);
+      continue;
+    }
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const x0 = Math.max(0, Math.min(width - 1, Number(pts[i][0]) * width));
+      const y0 = Math.max(0, Math.min(height - 1, Number(pts[i][1]) * height));
+      const x1 = Math.max(0, Math.min(width - 1, Number(pts[i + 1][0]) * width));
+      const y1 = Math.max(0, Math.min(height - 1, Number(pts[i + 1][1]) * height));
+      paintCapsule(x0, y0, x1, y1, radius);
+    }
+  }
+
+  // Smoothly feather outward edge while preserving full 1.0 opacity over the painted core
+  const blurred = smoothField(raw, width, height, feather);
+  const alpha = new Float32Array(N);
+  for (let i = 0; i < N; i += 1) {
+    if (raw[i] >= 0.999) {
+      alpha[i] = 1;
+    } else {
+      const v = blurred[i];
+      alpha[i] = v <= 0.005 ? 0 : Math.min(1, v * 1.35);
+    }
+  }
+  return alpha;
+}
+
+/**
+ * Surgical pixel-lock compositing for Lightbox Erase mode:
+ * keeps regenerated pixels inside the dilated+feathered erased strokes while locking
+ * every untouched background pixel bit-for-bit back to original `@图1`.
+ */
+export function compositeAnnotationStrokesRgba(
+  origImg,
+  genImg,
+  strokes = [],
+  { minFramingNcc = 0.45 } = {}
+) {
+  const t0 = Date.now();
+  const W = origImg.width;
+  const H = origImg.height;
+  const N = W * H;
+
+  const genFloat = resampleCatmullRomRgba(genImg.data, genImg.width, genImg.height, W, H);
+  const alpha = buildAnnotationStrokeAlphaMask(W, H, strokes);
+
+  let paintedPixels = 0;
+  for (let i = 0; i < N; i += 1) {
+    if (alpha[i] > 0.01) paintedPixels += 1;
+  }
+  // Skip compositing if no strokes or strokes cover > 80% of the whole frame
+  if (paintedPixels === 0 || paintedPixels > N * 0.8) {
+    const passthrough = new Uint8Array(N * 4);
+    for (let i = 0; i < N * 4; i += 1) passthrough[i] = clampByte(genFloat[i]);
+    return {
+      data: passthrough,
+      width: W,
+      height: H,
+      applied: false,
+      metrics: {
+        action: 'skip-mask-coverage',
+        applied: false,
+        coverage_pct: Number(((paintedPixels / Math.max(1, N)) * 100).toFixed(1)),
+        seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
+      },
+    };
+  }
+
+  const align = estimateUntouchedFramingAlignment(origImg.data, genFloat, W, H, alpha);
+  if (align.ncc < minFramingNcc) {
+    const passthrough = new Uint8Array(N * 4);
+    for (let i = 0; i < N * 4; i += 1) passthrough[i] = clampByte(genFloat[i]);
+    return {
+      data: passthrough,
+      width: W,
+      height: H,
+      applied: false,
+      metrics: {
+        action: 'skip-framing-mismatch',
+        applied: false,
+        framing_ncc: align.ncc,
+        seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
+      },
+    };
+  }
+
+  const dRs = [];
+  const dGs = [];
+  const dBs = [];
+  const stride = Math.max(1, Math.floor(Math.sqrt(N / 40000)));
+  for (let y = 0; y < H; y += stride) {
+    const gy = Math.max(0, Math.min(H - 1, y + align.shiftY));
+    for (let x = 0; x < W; x += stride) {
+      const i = y * W + x;
+      const a = alpha[i];
+      if (a <= 0.08 || a >= 0.7) continue;
+      const gx = Math.max(0, Math.min(W - 1, x + align.shiftX));
+      const op = i * 4;
+      const gp = (gy * W + gx) * 4;
+      dRs.push(origImg.data[op] - genFloat[gp]);
+      dGs.push(origImg.data[op + 1] - genFloat[gp + 1]);
+      dBs.push(origImg.data[op + 2] - genFloat[gp + 2]);
+    }
+  }
+  const clampBias = (v, lim) => Math.max(-lim, Math.min(lim, v));
+  const biasR = dRs.length >= 20 ? clampBias(medianOf(dRs), 14) : 0;
+  const biasG = dGs.length >= 20 ? clampBias(medianOf(dGs), 14) : 0;
+  const biasB = dBs.length >= 20 ? clampBias(medianOf(dBs), 14) : 0;
+
+  const out = new Uint8Array(N * 4);
+  for (let y = 0; y < H; y += 1) {
+    const gy = Math.max(0, Math.min(H - 1, y + align.shiftY));
+    const row = y * W;
+    const gRow = gy * W;
+    for (let x = 0; x < W; x += 1) {
+      const i = row + x;
+      const op = i * 4;
+      const a = alpha[i];
+      if (a <= 0.001) {
+        out[op] = origImg.data[op];
+        out[op + 1] = origImg.data[op + 1];
+        out[op + 2] = origImg.data[op + 2];
+        out[op + 3] = origImg.data[op + 3];
+        continue;
+      }
+      const gx = Math.max(0, Math.min(W - 1, x + align.shiftX));
+      const gp = (gRow + gx) * 4;
+      const rimWeight = a < 0.85 ? 1 - a * 0.65 : 0.35;
+      const gr = genFloat[gp] + biasR * rimWeight;
+      const gg = genFloat[gp + 1] + biasG * rimWeight;
+      const gb = genFloat[gp + 2] + biasB * rimWeight;
+      const inv = 1 - a;
+      out[op] = clampByte(gr * a + origImg.data[op] * inv);
+      out[op + 1] = clampByte(gg * a + origImg.data[op + 1] * inv);
+      out[op + 2] = clampByte(gb * a + origImg.data[op + 2] * inv);
+      out[op + 3] = origImg.data[op + 3];
+    }
+  }
+
+  return {
+    data: out,
+    width: W,
+    height: H,
+    applied: true,
+    metrics: {
+      action: 'erase-region-lock',
+      applied: true,
+      stroke_count: strokes.length,
+      coverage_pct: Number(((paintedPixels / Math.max(1, N)) * 100).toFixed(1)),
+      framing_ncc: align.ncc,
+      shift_px: `${align.shiftX},${align.shiftY}`,
+      restored_size: `${W}x${H}`,
+      seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
+    },
+  };
+}
