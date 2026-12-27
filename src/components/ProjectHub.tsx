@@ -30,7 +30,7 @@ import {
   type ArtPreset,
   type FolderFile,
 } from './GlassFolderCard';
-import { MeonMark } from './MeonMark';
+import { AnvelMark } from './MeonMark';
 
 const FOLDER_ART_CYCLE_LIGHT: readonly (ArtPreset | 'none')[] = [
   'aurora',
@@ -525,8 +525,8 @@ export function ProjectHub() {
       <header className="mc-hub-header">
         <div className="mc-hub-brand-group">
           <div className="mc-hub-brand">
-            <MeonMark size={20} />
-            <span>Meon Canvas</span>
+            <AnvelMark size={22} />
+            <span>Anvel</span>
           </div>
 
           <nav className="mc-breadcrumbs" aria-label="目录层级">
@@ -1059,7 +1059,7 @@ export function ProjectHub() {
                       </>
                     ) : (
                       <>
-                        确定从 Meon Canvas 项目列表中移除「{targetEntry.name}」吗？原文件夹（
+                        确定从 Anvel 项目列表中移除「{targetEntry.name}」吗？原文件夹（
                         {targetEntry.dirPath}）会保留在磁盘中，随时可重新导入。
                       </>
                     )}

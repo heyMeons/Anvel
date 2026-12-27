@@ -489,7 +489,7 @@ export function Toolbar() {
               <>
                 <div className="mc-modal-desc">
                   {isActiveRoot && !deleteFromDisk
-                    ? `确定从 Meon Canvas 项目列表中移除「${activeBoardName}」吗？本地原文件夹将被保留，随时可重新导入。`
+                    ? `确定从 Anvel 项目列表中移除「${activeBoardName}」吗？本地原文件夹将被保留，随时可重新导入。`
                     : `确定永久删除画板「${activeBoardName}」及其本地文件夹吗？删除后将返回上级目录且无法恢复。`}
                 </div>
                 {isActiveRoot && (

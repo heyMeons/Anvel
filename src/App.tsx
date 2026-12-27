@@ -53,15 +53,15 @@ export function App() {
   const windowTitle = useMemo(() => {
     if (view === 'canvas') {
       const boardTitle = activeBoard?.name || canvasName;
-      return boardTitle && boardTitle !== 'Meon Canvas'
-        ? `${boardTitle} — Meon Canvas`
-        : 'Meon Canvas';
+      return boardTitle && boardTitle !== 'Anvel' && boardTitle !== 'Meon Canvas'
+        ? `${boardTitle} — Anvel`
+        : 'Anvel';
     }
     if (view === 'projects' && breadcrumbs.length > 1) {
       const currentFolder = breadcrumbs[breadcrumbs.length - 1]?.name;
-      if (currentFolder) return `${currentFolder} — Meon Canvas`;
+      if (currentFolder) return `${currentFolder} — Anvel`;
     }
-    return 'Meon Canvas';
+    return 'Anvel';
   }, [view, activeBoard?.name, canvasName, breadcrumbs]);
 
   useEffect(() => {
@@ -80,7 +80,7 @@ export function App() {
       <div className="nc-shell">
         {showMacTitlebar && (
           <div className="mc-window-titlebar" aria-hidden="true">
-            <span className="mc-window-titlebar-text">Meon Canvas</span>
+            <span className="mc-window-titlebar-text">Anvel</span>
           </div>
         )}
         <div className="mc-shell-body mc-boot-loading">

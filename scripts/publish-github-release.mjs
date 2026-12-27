@@ -73,7 +73,7 @@ function main() {
   }
 
   const releaseNotesBody = [
-    `## Meon Canvas ${tag}`,
+    `## Anvel ${tag}`,
     '',
     ...built.latestManifest.notes.map((line) => `- ${line}`),
     '',
@@ -117,7 +117,7 @@ function main() {
         '--repo',
         built.repo,
         '--title',
-        `Meon Canvas ${tag}`,
+        `Anvel ${tag}`,
         '--notes',
         releaseNotesBody,
       ],

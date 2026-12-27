@@ -28,9 +28,9 @@ function clampPct(val: number): number {
 
 function buildExportFilename(title?: string | null, url?: string | null): string {
   const cleaned =
-    (title || 'meon-canvas')
+    (title || 'anvel')
       .replace(/[\\/:*?"<>|]+/g, '_')
-      .trim() || 'meon-canvas';
+      .trim() || 'anvel';
   if (/\.(png|jpe?g|webp|gif)$/i.test(cleaned)) return cleaned;
   const urlExt = url?.match(/\.(png|jpe?g|webp|gif)(?:$|[?#])/i)?.[1]?.toLowerCase();
   return `${cleaned}.${urlExt || 'png'}`;

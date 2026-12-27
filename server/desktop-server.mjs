@@ -1105,7 +1105,7 @@ if (isDirectMain) {
       process.parentPort.postMessage(readyPayload);
     }
     console.log(`__MEON_SERVER_READY__:${JSON.stringify(readyPayload)}`);
-    console.log(`[Meon Canvas] Local server listening at ${instance.origin}`);
+    console.log(`[Anvel] Local server listening at ${instance.origin}`);
 
     const shutdown = async () => {
       try {
@@ -1126,7 +1126,7 @@ if (isDirectMain) {
   } catch (err) {
     const permMsg = isReadablePermissionError(err);
     const msg = permMsg || (err instanceof Error ? err.message : String(err));
-    console.error(`[Meon Canvas] 本地服务启动失败: ${msg}`);
+    console.error(`[Anvel] 本地服务启动失败: ${msg}`);
     process.exit(1);
   }
 }

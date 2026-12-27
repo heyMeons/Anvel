@@ -916,7 +916,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   httpOrigin: '',
   token: '',
   activeCanvasId: null,
-  canvasName: 'Meon Canvas',
+  canvasName: 'Anvel',
   nodes: [],
   edges: [],
   dismissedFiles: [],
@@ -1686,7 +1686,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           return;
         }
         nextPath = await desktopClient.pickDirectory({
-          title: '选择 Meon Canvas 项目存储根目录',
+          title: '选择 Anvel 项目存储根目录',
           defaultPath: get().workspaceDir || undefined,
         });
       }

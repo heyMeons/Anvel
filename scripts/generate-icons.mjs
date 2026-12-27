@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 /**
- * Generate Meon Canvas minimal geometric node-"M" app icons:
- * - assets/icons/icon.svg
- * - assets/icons/icon.png (1024x1024)
- * - assets/icons/icon.ico (16/32/48/64/128/256 PNG-in-ICO)
+ * Generate Anvel app icons & UI brand marks from assets/icons/logo-source.jpg:
+ * - assets/icons/icon.png (1024x1024 macOS/Windows squircle app icon)
+ * - assets/icons/icon.ico (16/32/48/64/128/256 PNG-in-ICO for Windows)
  * - assets/icons/icon.icns (via iconutil on macOS, pure JS fallback otherwise)
- * Zero external npm dependencies.
+ * - src/assets/anvel-icon-128.png (128x128 crisp squircle UI badge)
+ * - src/assets/anvel-emblem.png (512x512 alpha-matted iridescent emblem for Oil Intro)
+ *
+ * Pure Node.js + repo's zero-dep pixel codec (works identically on macOS, Windows, and Linux CI).
  */
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -13,56 +15,25 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import zlib from 'node:zlib';
+import { decodeImageBuffer } from '../server/pixel-codec.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const OUT_DIR = path.join(ROOT, 'assets', 'icons');
+const SRC_ASSETS_DIR = path.join(ROOT, 'src', 'assets');
+const SOURCE_PATH = path.join(OUT_DIR, 'logo-source.jpg');
+
 fs.mkdirSync(OUT_DIR, { recursive: true });
+fs.mkdirSync(SRC_ASSETS_DIR, { recursive: true });
 
-// Node geometry in normalized [0..1024] space
-const NODES = [
-  { x: 288, y: 716 }, // bottom-left
-  { x: 288, y: 316 }, // top-left
-  { x: 512, y: 540 }, // center valley
-  { x: 736, y: 316 }, // top-right
-  { x: 736, y: 716 }, // bottom-right
-];
-const SEGMENTS = [
-  [NODES[0], NODES[1]],
-  [NODES[1], NODES[2]],
-  [NODES[2], NODES[3]],
-  [NODES[3], NODES[4]],
-];
-const STROKE_RADIUS = 30;
-const NODE_OUTER_RADIUS = 56;
-const NODE_INNER_RADIUS = 24;
+if (!fs.existsSync(SOURCE_PATH)) {
+  throw new Error(`Missing master logo artwork: ${SOURCE_PATH}`);
+}
 
-const SVG_CONTENT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1b1f2b" />
-      <stop offset="55%" stop-color="#131620" />
-      <stop offset="100%" stop-color="#0d0f16" />
-    </linearGradient>
-    <radialGradient id="topGlow" cx="50%" cy="18%" r="60%">
-      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.09" />
-      <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
-    </radialGradient>
-  </defs>
-  <rect x="64" y="64" width="896" height="896" rx="200" ry="200" fill="url(#bg)" />
-  <rect x="64" y="64" width="896" height="896" rx="200" ry="200" fill="url(#topGlow)" />
-  <rect x="68" y="68" width="888" height="888" rx="196" ry="196" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="8" />
-  <g stroke="#f4f6fa" stroke-width="60" stroke-linecap="round" stroke-linejoin="round" fill="none">
-    <path d="M288 716 L288 316 L512 540 L736 316 L736 716" />
-  </g>
-  <g>
-    ${NODES.map(
-      (n) =>
-        `<circle cx="${n.x}" cy="${n.y}" r="${NODE_OUTER_RADIUS}" fill="#f4f6fa" /><circle cx="${n.x}" cy="${n.y}" r="${NODE_INNER_RADIUS}" fill="#141722" />`
-    ).join('\n    ')}
-  </g>
-</svg>
-`;
+const sourceDecoded = decodeImageBuffer(fs.readFileSync(SOURCE_PATH));
+const SRC_W = sourceDecoded.width;
+const SRC_H = sourceDecoded.height;
+const SRC_DATA = sourceDecoded.data;
 
 function clamp01(v) {
   return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -83,16 +54,6 @@ function sdRoundedBox(px, py, cx, cy, hw, hh, r) {
   return outside + inside - r;
 }
 
-function sdSegment(px, py, ax, ay, bx, by) {
-  const pax = px - ax;
-  const pay = py - ay;
-  const bax = bx - ax;
-  const bay = by - ay;
-  const denom = bax * bax + bay * bay;
-  const h = denom > 0 ? clamp01((pax * bax + pay * bay) / denom) : 0;
-  return Math.hypot(pax - bax * h, pay - bay * h);
-}
-
 function blendOver(dst, sr, sg, sb, sa) {
   const a = clamp01(sa);
   if (a <= 0) return;
@@ -109,107 +70,124 @@ function blendOver(dst, sr, sg, sb, sa) {
 }
 
 /**
- * Pure SDF rasterizer with smooth anti-aliased edges (no external libs).
+ * Area-averaged bilinear sampling from source RGBA buffer over box [x0..x1, y0..y1].
  */
-function renderIconRgba(size) {
+function sampleBox(data, w, h, x0, y0, x1, y1, out) {
+  const ix0 = Math.max(0, Math.floor(x0));
+  const iy0 = Math.max(0, Math.floor(y0));
+  const ix1 = Math.min(w - 1, Math.ceil(x1) - 1);
+  const iy1 = Math.min(h - 1, Math.ceil(y1) - 1);
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  let a = 0;
+  let wSum = 0;
+
+  for (let y = iy0; y <= iy1; y += 1) {
+    const wy = Math.max(0, Math.min(y + 1, y1) - Math.max(y, y0));
+    if (wy <= 0) continue;
+    for (let x = ix0; x <= ix1; x += 1) {
+      const wx = Math.max(0, Math.min(x + 1, x1) - Math.max(x, x0));
+      const wt = wx * wy;
+      if (wt <= 0) continue;
+      const idx = (y * w + x) * 4;
+      const pa = data[idx + 3] / 255;
+      r += data[idx] * pa * wt;
+      g += data[idx + 1] * pa * wt;
+      b += data[idx + 2] * pa * wt;
+      a += pa * wt;
+      wSum += wt;
+    }
+  }
+
+  if (wSum <= 0 || a <= 1e-6) {
+    out[0] = out[1] = out[2] = out[3] = 0;
+    return;
+  }
+  out[0] = r / a;
+  out[1] = g / a;
+  out[2] = b / a;
+  out[3] = a / wSum;
+}
+
+/**
+ * Downsample RGBA image cleanly with premultiplied area averaging.
+ */
+function downsampleRgba(src, srcW, srcH, dstW, dstH) {
+  const dst = Buffer.alloc(dstW * dstH * 4);
+  const sx = srcW / dstW;
+  const sy = srcH / dstH;
+  const tmp = [0, 0, 0, 0];
+  for (let y = 0; y < dstH; y += 1) {
+    const y0 = y * sy;
+    const y1 = (y + 1) * sy;
+    for (let x = 0; x < dstW; x += 1) {
+      sampleBox(src, srcW, srcH, x * sx, y0, (x + 1) * sx, y1, tmp);
+      const idx = (y * dstW + x) * 4;
+      dst[idx] = Math.round(Math.min(255, Math.max(0, tmp[0])));
+      dst[idx + 1] = Math.round(Math.min(255, Math.max(0, tmp[1])));
+      dst[idx + 2] = Math.round(Math.min(255, Math.max(0, tmp[2])));
+      dst[idx + 3] = Math.round(Math.min(255, Math.max(0, tmp[3] * 255)));
+    }
+  }
+  return dst;
+}
+
+/**
+ * Render 1024x1024 macOS/Windows squircle app icon directly from logo-source.jpg.
+ * Gently zooms crop (88% of source span) so the holographic horns+halo sit bold & centered
+ * with generous breathing room inside the Apple-standard 896x896 (rx=200) squircle.
+ */
+function renderAppIcon1024() {
+  const size = 1024;
   const buf = Buffer.alloc(size * size * 4);
-  const scale = 1024 / size;
-  const aa = Math.max(1.0, scale * 0.75);
+  const aa = 1.05;
+
+  // Map squircle inner rect [64..960] -> centered crop of source image
+  const cropSpan = Math.min(SRC_W, SRC_H) * 0.88;
+  const cropX0 = (SRC_W - cropSpan) * 0.5;
+  const cropY0 = (SRC_H - cropSpan) * 0.5;
+  const srcPerDst = cropSpan / 896;
 
   const pxOut = [0, 0, 0, 0];
+  const sample = [0, 0, 0, 0];
 
   for (let y = 0; y < size; y += 1) {
-    const wy = (y + 0.5) * scale;
+    const wy = y + 0.5;
     for (let x = 0; x < size; x += 1) {
-      const wx = (x + 0.5) * scale;
+      const wx = x + 0.5;
       pxOut[0] = 0;
       pxOut[1] = 0;
       pxOut[2] = 0;
       pxOut[3] = 0;
 
-      // Subtle drop shadow for small floating presence
+      // Subtle floating shadow matching macOS Dock elevation
       const shadowDist = sdRoundedBox(wx, wy - 10, 512, 512, 448, 448, 200);
       if (shadowDist < 36) {
         const sAlpha = (1 - smoothstep(-8, 36, shadowDist)) * 0.28;
         blendOver(pxOut, 0, 0, 0, sAlpha);
       }
 
-      // Main squircle background
+      // Main squircle container
       const bgDist = sdRoundedBox(wx, wy, 512, 512, 448, 448, 200);
       const bgCov = 1 - smoothstep(-aa, aa, bgDist);
       if (bgCov > 0.001) {
-        const gradT = clamp01((wx + wy) / 2048);
-        // #1b1f2b (27,31,43) -> #0d0f16 (13,15,22)
-        let r = 27 + (13 - 27) * gradT;
-        let g = 31 + (15 - 31) * gradT;
-        let b = 43 + (22 - 43) * gradT;
+        const sx0 = cropX0 + (x - 64) * srcPerDst;
+        const sy0 = cropY0 + (y - 64) * srcPerDst;
+        sampleBox(SRC_DATA, SRC_W, SRC_H, sx0, sy0, sx0 + srcPerDst, sy0 + srcPerDst, sample);
+        let r = sample[0];
+        let g = sample[1];
+        let b = sample[2];
 
-        // Subtle radial highlight near top center
-        const glowD = Math.hypot(wx - 512, (wy - 210) * 1.15) / 620;
-        const glow = (1 - clamp01(glowD)) ** 2 * 0.1;
-        r += (255 - r) * glow;
-        g += (255 - g) * glow;
-        b += (255 - b) * glow;
-
-        // Smooth vertical inner rim highlight (no hard seam at mid-height)
-        const rimDist = Math.abs(bgDist + 4) - 4;
-        const rimStrength = 0.06 + 0.15 * (1 - clamp01((wy - 64) / 896));
+        // Subtle glass top-to-bottom inner rim highlight
+        const rimDist = Math.abs(bgDist + 3.5) - 3.5;
+        const rimStrength = 0.05 + 0.14 * (1 - clamp01((wy - 64) / 896));
         const rimCov = (1 - smoothstep(-aa, aa, rimDist)) * rimStrength;
         r += (255 - r) * rimCov;
         g += (255 - g) * rimCov;
         b += (255 - b) * rimCov;
 
         blendOver(pxOut, r, g, b, bgCov);
-      }
-
-      // Glyph: connected M skeleton
-      let minSeg = 1e9;
-      for (const [a, b] of SEGMENTS) {
-        const d = sdSegment(wx, wy, a.x, a.y, b.x, b.y);
-        if (d < minSeg) minSeg = d;
-      }
-      const strokeDist = minSeg - STROKE_RADIUS;
-      const strokeCov = 1 - smoothstep(-aa, aa, strokeDist);
-
-      // Glyph: nodes (outer white ring + dark inner hole)
-      let outerMin = 1e9;
-      let innerMin = 1e9;
-      for (const n of NODES) {
-        const d = Math.hypot(wx - n.x, wy - n.y);
-        if (d - NODE_OUTER_RADIUS < outerMin) outerMin = d - NODE_OUTER_RADIUS;
-        if (d - NODE_INNER_RADIUS < innerMin) innerMin = d - NODE_INNER_RADIUS;
-      }
-      const outerCov = 1 - smoothstep(-aa, aa, outerMin);
-      const innerCov = 1 - smoothstep(-aa, aa, innerMin);
-
-      // Soft shadow beneath glyph
-      if (minSeg < 72 || outerMin < 40) {
-        let sMin = 1e9;
-        for (const [a, b] of SEGMENTS) {
-          const d = sdSegment(wx, wy - 12, a.x, a.y, b.x, b.y) - STROKE_RADIUS;
-          if (d < sMin) sMin = d;
-        }
-        for (const n of NODES) {
-          const d = Math.hypot(wx - n.x, wy - 12 - n.y) - NODE_OUTER_RADIUS;
-          if (d < sMin) sMin = d;
-        }
-        const gs = (1 - smoothstep(-6, 34, sMin)) * 0.34;
-        blendOver(pxOut, 4, 5, 10, gs * bgCov);
-      }
-
-      // Draw glyph white
-      const whiteCov = Math.max(strokeCov, outerCov);
-      if (whiteCov > 0.001) {
-        const vShift = clamp01((wy - 260) / 520);
-        const wr = 248 - 10 * vShift;
-        const wg = 250 - 10 * vShift;
-        const wb = 253 - 6 * vShift;
-        blendOver(pxOut, wr, wg, wb, whiteCov);
-      }
-
-      // Punch node inner wells with subtle obsidian tone (plus crisp edge)
-      if (innerCov > 0.001) {
-        blendOver(pxOut, 18, 22, 34, innerCov);
       }
 
       const idx = (y * size + x) * 4;
@@ -219,8 +197,114 @@ function renderIconRgba(size) {
       buf[idx + 3] = Math.round(Math.min(255, Math.max(0, pxOut[3] * 255)));
     }
   }
-
   return buf;
+}
+
+/**
+ * Extract crisp alpha-matted iridescent Anvel emblem (512x512, transparent background)
+ * by estimating the smooth radial dark backdrop profile and applying soft chroma-preserving
+ * unpremultiplication on edges so the halo+horns float seamlessly on dark canvas & Oil Intro.
+ */
+function renderTransparentEmblem512() {
+  const cx = SRC_W * 0.5;
+  const cy = SRC_H * 0.5;
+  const maxR = Math.ceil(Math.hypot(cx, cy));
+  const bins = 64;
+  const binR = Array.from({ length: bins }, () => []);
+  const binG = Array.from({ length: bins }, () => []);
+  const binB = Array.from({ length: bins }, () => []);
+
+  // Sample radial background color using low-percentile pixels (background dominates each annulus)
+  const stride = 6;
+  for (let y = 0; y < SRC_H; y += stride) {
+    for (let x = 0; x < SRC_W; x += stride) {
+      const idx = (y * SRC_W + x) * 4;
+      const r = SRC_DATA[idx];
+      const g = SRC_DATA[idx + 1];
+      const b = SRC_DATA[idx + 2];
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      if (lum > 72) continue; // ignore foreground metal
+      const dist = Math.hypot(x - cx, y - cy);
+      const bi = Math.min(bins - 1, Math.floor((dist / maxR) * bins));
+      binR[bi].push(r);
+      binG[bi].push(g);
+      binB[bi].push(b);
+    }
+  }
+
+  const median = (arr, fallback) => {
+    if (!arr.length) return fallback;
+    arr.sort((a, b) => a - b);
+    return arr[Math.floor(arr.length * 0.5)];
+  };
+
+  const bgProfR = new Float32Array(bins);
+  const bgProfG = new Float32Array(bins);
+  const bgProfB = new Float32Array(bins);
+  let lastR = 36;
+  let lastG = 42;
+  let lastB = 64;
+  for (let i = 0; i < bins; i += 1) {
+    bgProfR[i] = lastR = median(binR[i], lastR);
+    bgProfG[i] = lastG = median(binG[i], lastG);
+    bgProfB[i] = lastB = median(binB[i], lastB);
+  }
+
+  const getBg = (x, y) => {
+    const dist = Math.hypot(x - cx, y - cy);
+    const f = Math.min(bins - 1.001, (dist / maxR) * bins);
+    const i0 = Math.floor(f);
+    const i1 = Math.min(bins - 1, i0 + 1);
+    const t = f - i0;
+    return [
+      bgProfR[i0] + (bgProfR[i1] - bgProfR[i0]) * t,
+      bgProfG[i0] + (bgProfG[i1] - bgProfG[i0]) * t,
+      bgProfB[i0] + (bgProfB[i1] - bgProfB[i0]) * t,
+    ];
+  };
+
+  // Crop tightly around emblem with balanced square padding: emblem is x[275..1724], y[505..1496]
+  const cropSpan = 1600;
+  const x0 = Math.round((SRC_W - cropSpan) * 0.5);
+  const y0 = Math.round((SRC_H - cropSpan) * 0.5);
+
+  // Build full-res cropped RGBA with clean alpha matte
+  const matte = Buffer.alloc(cropSpan * cropSpan * 4);
+  for (let ly = 0; ly < cropSpan; ly += 1) {
+    const sy = y0 + ly;
+    for (let lx = 0; lx < cropSpan; lx += 1) {
+      const sx = x0 + lx;
+      const sIdx = (sy * SRC_W + sx) * 4;
+      const r = SRC_DATA[sIdx];
+      const g = SRC_DATA[sIdx + 1];
+      const b = SRC_DATA[sIdx + 2];
+      const [br, bg, bb] = getBg(sx, sy);
+
+      const dr = Math.max(0, r - br);
+      const dg = Math.max(0, g - bg);
+      const db = Math.max(0, b - bb);
+      const delta = Math.hypot(dr, dg, db);
+
+      // Background noise sits at delta < 16; crisp beveled emblem edges ramp cleanly 18..58
+      const alpha = smoothstep(18, 56, delta);
+      const dIdx = (ly * cropSpan + lx) * 4;
+      if (alpha <= 0.002) {
+        matte[dIdx] = matte[dIdx + 1] = matte[dIdx + 2] = matte[dIdx + 3] = 0;
+      } else {
+        // Color decontamination on semi-transparent fringe: fg = (px - (1-a)*bg) / a
+        const invA = 1 / Math.max(alpha, 0.15);
+        const fr = (r - (1 - alpha) * br) * invA;
+        const fg = (g - (1 - alpha) * bg) * invA;
+        const fb = (b - (1 - alpha) * bb) * invA;
+        matte[dIdx] = Math.round(Math.min(255, Math.max(0, fr)));
+        matte[dIdx + 1] = Math.round(Math.min(255, Math.max(0, fg)));
+        matte[dIdx + 2] = Math.round(Math.min(255, Math.max(0, fb)));
+        matte[dIdx + 3] = Math.round(Math.min(255, Math.max(0, alpha * 255)));
+      }
+    }
+  }
+
+  return downsampleRgba(matte, cropSpan, cropSpan, 512, 512);
 }
 
 const CRC_TABLE = (() => {
@@ -259,24 +343,29 @@ function encodePng(width, height, rgba) {
   ihdr.writeUInt32BE(height, 4);
   ihdr[8] = 8; // bit depth
   ihdr[9] = 6; // RGBA
-  ihdr[10] = 0; // compression
-  ihdr[11] = 0; // filter
-  ihdr[12] = 0; // interlace
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
 
   const stride = width * 4;
   const raw = Buffer.alloc((stride + 1) * height);
   for (let y = 0; y < height; y += 1) {
-    raw[y * (stride + 1)] = 0; // filter type None
+    raw[y * (stride + 1)] = 0;
     rgba.copy(raw, y * (stride + 1) + 1, y * stride, (y + 1) * stride);
   }
   const compressed = zlib.deflateSync(raw, { level: 9 });
-  return Buffer.concat([signature, pngChunk('IHDR', ihdr), pngChunk('IDAT', compressed), pngChunk('IEND', Buffer.alloc(0))]);
+  return Buffer.concat([
+    signature,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', compressed),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
 }
 
 function encodeIco(entries) {
   const header = Buffer.alloc(6);
-  header.writeUInt16LE(0, 0); // reserved
-  header.writeUInt16LE(1, 2); // type 1 = ICO
+  header.writeUInt16LE(0, 0);
+  header.writeUInt16LE(1, 2);
   header.writeUInt16LE(entries.length, 4);
 
   let offset = 6 + entries.length * 16;
@@ -289,8 +378,8 @@ function encodeIco(entries) {
     dir[1] = size >= 256 ? 0 : size;
     dir[2] = 0;
     dir[3] = 0;
-    dir.writeUInt16LE(1, 4); // planes
-    dir.writeUInt16LE(32, 6); // bpp
+    dir.writeUInt16LE(1, 4);
+    dir.writeUInt16LE(32, 6);
     dir.writeUInt32LE(png.length, 8);
     dir.writeUInt32LE(offset, 12);
     dirBuffers.push(dir);
@@ -327,18 +416,16 @@ function encodeIcnsFallback(pngMap) {
   return Buffer.concat([top, body]);
 }
 
-// Write SVG
-const svgPath = path.join(OUT_DIR, 'icon.svg');
-fs.writeFileSync(svgPath, SVG_CONTENT, 'utf8');
-
-// Render PNG sizes
+// 1. Render 1024x1024 squircle app icon + downsampled pyramid
+const icon1024Rgba = renderAppIcon1024();
 const sizes = [16, 32, 48, 64, 128, 256, 512, 1024];
 const pngMap = new Map();
 for (const size of sizes) {
-  pngMap.set(size, encodePng(size, size, renderIconRgba(size)));
+  const rgba = size === 1024 ? icon1024Rgba : downsampleRgba(icon1024Rgba, 1024, 1024, size, size);
+  pngMap.set(size, encodePng(size, size, rgba));
 }
 
-// Write 1024px PNG
+// Write 1024px app icon PNG
 const pngPath = path.join(OUT_DIR, 'icon.png');
 fs.writeFileSync(pngPath, pngMap.get(1024));
 
@@ -353,7 +440,7 @@ fs.writeFileSync(
 // Write ICNS (macOS)
 const icnsPath = path.join(OUT_DIR, 'icon.icns');
 if (process.platform === 'darwin') {
-  const iconsetDir = path.join(os.tmpdir(), `MeonCanvas-${process.pid}-${Date.now()}.iconset`);
+  const iconsetDir = path.join(os.tmpdir(), `AnvelIcon-${process.pid}-${Date.now()}.iconset`);
   fs.rmSync(iconsetDir, { recursive: true, force: true });
   fs.mkdirSync(iconsetDir, { recursive: true });
   const pairs = [
@@ -382,9 +469,23 @@ if (process.platform === 'darwin') {
   fs.writeFileSync(icnsPath, encodeIcnsFallback(pngMap));
 }
 
+// 2. Write UI brand assets for Vite single-file bundling
+const uiIconPath = path.join(SRC_ASSETS_DIR, 'anvel-icon-128.png');
+fs.writeFileSync(uiIconPath, pngMap.get(128));
+
+const emblemRgba = renderTransparentEmblem512();
+const emblemPath = path.join(SRC_ASSETS_DIR, 'anvel-emblem.png');
+fs.writeFileSync(emblemPath, encodePng(512, 512, emblemRgba));
+
+// Remove legacy geometric M icon.svg if present
+const legacySvg = path.join(OUT_DIR, 'icon.svg');
+if (fs.existsSync(legacySvg)) {
+  fs.rmSync(legacySvg, { force: true });
+}
+
 console.log(
-  `Generated icons in ${OUT_DIR}:\n` +
-    ['icon.svg', 'icon.png', 'icon.ico', 'icon.icns']
-      .map((f) => `  - ${f} (${fs.statSync(path.join(OUT_DIR, f)).size} bytes)`)
+  `Generated Anvel icons & UI brand assets:\n` +
+    [pngPath, icoPath, icnsPath, uiIconPath, emblemPath]
+      .map((f) => `  - ${path.relative(ROOT, f)} (${fs.statSync(f).size} bytes)`)
       .join('\n')
 );

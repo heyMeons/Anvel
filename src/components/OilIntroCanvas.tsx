@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { MeonMark } from './MeonMark';
+import anvelEmblemUrl from '../assets/anvel-emblem.png';
+import { AnvelMark } from './MeonMark';
 
 interface OilIntroCanvasProps {
   theme: 'dark' | 'light';
@@ -637,92 +638,72 @@ function evalOilDrop(t: number, iconHalf: number, wordHalfW: number): OilFrameSt
 }
 
 /**
- * Draw crisp pure-alpha Meon Canvas M-node emblem centered at (cx, cy) inside `size` px.
- * Inner ring holes are punched out with `destination-out` so the shader shades the silhouette cleanly.
+ * Draw the iridescent Anvel halo+horns emblem centered at (cx, cy) inside `size` px.
+ * Preserves full holographic RGB colors when `emblemImg` is loaded; falls back to an
+ * optical halo+horns silhouette if the image hasn't finished decoding yet.
  */
-function drawMeonEmblem(ctx: CanvasRenderingContext2D, cx: number, cy: number, size: number) {
-  const off = document.createElement('canvas');
-  const pad = Math.ceil(size * 0.25);
-  const dim = Math.max(8, Math.ceil(size + pad * 2));
-  off.width = dim;
-  off.height = dim;
-  const octx = off.getContext('2d');
-  if (!octx) return;
-
-  // Map SVG core bounds [210..814] (span 604) centered at (512, 516) into `size`
-  const scale = size / 604;
-  octx.save();
-  octx.translate(dim * 0.5, dim * 0.5);
-  octx.scale(scale, scale);
-  octx.translate(-512, -516);
-
-  // Main M wireframe
-  octx.strokeStyle = '#ffffff';
-  octx.lineWidth = 74;
-  octx.lineCap = 'round';
-  octx.lineJoin = 'round';
-  octx.beginPath();
-  octx.moveTo(288, 716);
-  octx.lineTo(288, 316);
-  octx.lineTo(512, 540);
-  octx.lineTo(736, 316);
-  octx.lineTo(736, 716);
-  octx.stroke();
-
-  // Outer node discs
-  const pts: Array<[number, number]> = [
-    [288, 716],
-    [288, 316],
-    [512, 540],
-    [736, 316],
-    [736, 716],
-  ];
-  octx.fillStyle = '#ffffff';
-  for (const [px, py] of pts) {
-    octx.beginPath();
-    octx.arc(px, py, 68, 0, Math.PI * 2);
-    octx.fill();
+function drawAnvelEmblem(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  emblemImg: HTMLImageElement | null
+) {
+  if (emblemImg && emblemImg.complete && emblemImg.naturalWidth > 0) {
+    ctx.save();
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(emblemImg, cx - size * 0.5, cy - size * 0.5, size, size);
+    ctx.restore();
+    return;
   }
 
-  // Punch crisp hollow inner circles
-  octx.globalCompositeOperation = 'destination-out';
-  for (const [px, py] of pts) {
-    octx.beginPath();
-    octx.arc(px, py, 27, 0, Math.PI * 2);
-    octx.fill();
-  }
-  octx.restore();
-
-  ctx.drawImage(off, cx - dim * 0.5, cy - dim * 0.5);
+  // Minimal fallback ring while image decodes
+  ctx.save();
+  ctx.strokeStyle = '#d8d4ff';
+  ctx.lineWidth = Math.max(2, size * 0.06);
+  ctx.beginPath();
+  ctx.ellipse(cx, cy + size * 0.08, size * 0.36, size * 0.16, 0, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.restore();
 }
 
-function buildContentTextures(width: number, height: number, dpr: number) {
+function buildContentTextures(
+  width: number,
+  height: number,
+  dpr: number,
+  theme: 'dark' | 'light',
+  emblemImg: HTMLImageElement | null
+) {
   const cx = width * 0.5;
   const cy = height * 0.44;
   const baseUnit = Math.min(width / 1.55, height * 0.92);
   const iconHalf = Math.min(0.32 * baseUnit, 128 * dpr);
-  const markSizeA = iconHalf * 0.94;
+  // Emblem occupies ~90% width x ~62% height of its 512x512 square canvas
+  const markSizeA = iconHalf * 1.44;
 
-  // Texture A: standalone icon mark
+  // Texture A: standalone iridescent Anvel emblem
   const canvasA = document.createElement('canvas');
   canvasA.width = width;
   canvasA.height = height;
   const ctxA = canvasA.getContext('2d');
   if (ctxA) {
-    drawMeonEmblem(ctxA, cx, cy, markSizeA);
+    drawAnvelEmblem(ctxA, cx, cy, markSizeA, emblemImg);
   }
 
-  // Texture B: horizontal lockup [MeonMark] Meon Canvas
+  // Texture B: horizontal lockup [Anvel Emblem] Anvel
   const canvasB = document.createElement('canvas');
   canvasB.width = width;
   canvasB.height = height;
   const ctxB = canvasB.getContext('2d');
 
-  let wordHalfW = width * 0.25;
+  let wordHalfW = width * 0.22;
   if (ctxB) {
-    const label = 'Meon Canvas';
-    let fontSize = Math.min(Math.max(42 * dpr, 0.145 * baseUnit), 84 * dpr);
-    const fontFamily = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif';
+    const label = 'Anvel';
+    const textColor = theme === 'light' ? '#0b0c11' : '#f2f5fa';
+    let fontSize = Math.min(Math.max(46 * dpr, 0.155 * baseUnit), 88 * dpr);
+    const fontFamily =
+      '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif';
 
     const measureLockup = (fs: number) => {
       ctxB.font = `700 ${fs}px ${fontFamily}`;
@@ -733,23 +714,23 @@ function buildContentTextures(width: number, height: number, dpr: number) {
         textW += ctxB.measureText(chars[i]).width;
         if (i < chars.length - 1) textW += tracking;
       }
-      const emblemSize = fs * 0.86;
-      const gap = fs * 0.28;
+      const emblemSize = fs * 1.24;
+      const gap = fs * 0.22;
       return { textW, emblemSize, gap, totalW: emblemSize + gap + textW, tracking };
     };
 
     let m = measureLockup(fontSize);
-    const maxTotalW = Math.min(width * 0.72, 620 * dpr);
+    const maxTotalW = Math.min(width * 0.72, 560 * dpr);
     if (m.totalW > maxTotalW) {
       fontSize *= maxTotalW / m.totalW;
       m = measureLockup(fontSize);
     }
 
     const startX = cx - m.totalW * 0.5;
-    drawMeonEmblem(ctxB, startX + m.emblemSize * 0.5, cy, m.emblemSize);
+    drawAnvelEmblem(ctxB, startX + m.emblemSize * 0.5, cy - fontSize * 0.02, m.emblemSize, emblemImg);
 
     ctxB.font = `700 ${fontSize}px ${fontFamily}`;
-    ctxB.fillStyle = '#ffffff';
+    ctxB.fillStyle = textColor;
     ctxB.textBaseline = 'middle';
     ctxB.textAlign = 'left';
     let cursorX = startX + m.emblemSize + m.gap;
@@ -759,7 +740,7 @@ function buildContentTextures(width: number, height: number, dpr: number) {
       cursorX += ctxB.measureText(chars[i]).width + m.tracking;
     }
 
-    wordHalfW = Math.max(m.totalW * 0.52, iconHalf * 1.2);
+    wordHalfW = Math.max(m.totalW * 0.54, iconHalf * 1.25);
   }
 
   return { canvasA, canvasB, cx, cy, iconHalf, wordHalfW };
@@ -957,6 +938,10 @@ export function OilIntroCanvas({ theme, onSettled }: OilIntroCanvasProps) {
     let rafId = 0;
     let destroyed = false;
 
+    const emblemImg = new Image();
+    emblemImg.decoding = 'async';
+    emblemImg.src = anvelEmblemUrl;
+
     const syncSizeAndTextures = () => {
       const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -966,7 +951,7 @@ export function OilIntroCanvas({ theme, onSettled }: OilIntroCanvasProps) {
         canvas.width = w;
         canvas.height = h;
       }
-      const built = buildContentTextures(w, h, dpr);
+      const built = buildContentTextures(w, h, dpr, themeRef.current, emblemImg);
       metrics = { cx: built.cx, cy: built.cy, iconHalf: built.iconHalf, wordHalfW: built.wordHalfW, dpr };
       uploadTexture(gl, texA, built.canvasA);
       uploadTexture(gl, texB, built.canvasB);
@@ -1049,7 +1034,7 @@ export function OilIntroCanvas({ theme, onSettled }: OilIntroCanvasProps) {
       gl.uniform1f(U.uLight, t * OIL_CFG.lightTurn * 0.25);
       gl.uniform1f(U.uFade, st.fade);
       gl.uniform1f(U.uDark, pal.darkFlag);
-      gl.uniform1f(U.uKeep, 0);
+      gl.uniform1f(U.uKeep, 1);
       gl.uniform1f(U.uPuff, OIL_CFG.puff);
       gl.uniform1f(U.uBlur, OIL_CFG.softness * (metrics.dpr > 1.5 ? 1 : 0.6));
       gl.uniform1f(U.uGrain, 0);
@@ -1063,7 +1048,19 @@ export function OilIntroCanvas({ theme, onSettled }: OilIntroCanvasProps) {
     };
 
     syncSizeAndTextures();
-    redrawRef.current = () => renderAt(currentT);
+    redrawRef.current = () => {
+      syncSizeAndTextures();
+      renderAt(currentT);
+    };
+
+    const onEmblemReady = () => {
+      if (destroyed) return;
+      syncSizeAndTextures();
+      renderAt(currentT);
+    };
+    if (!emblemImg.complete) {
+      emblemImg.addEventListener('load', onEmblemReady, { once: true });
+    }
 
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
@@ -1144,9 +1141,9 @@ export function OilIntroCanvas({ theme, onSettled }: OilIntroCanvasProps) {
 
   if (fallback) {
     return (
-      <div className="mc-launcher-fallback-lockup" aria-label="Meon Canvas">
-        <MeonMark size={48} />
-        <span>Meon Canvas</span>
+      <div className="mc-launcher-fallback-lockup" aria-label="Anvel">
+        <AnvelMark size={54} variant="emblem" />
+        <span>Anvel</span>
       </div>
     );
   }
@@ -1156,7 +1153,7 @@ export function OilIntroCanvas({ theme, onSettled }: OilIntroCanvasProps) {
       ref={canvasRef}
       className="mc-launcher-oil-canvas"
       role="img"
-      aria-label="Meon Canvas"
+      aria-label="Anvel"
     />
   );
 }

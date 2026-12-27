@@ -124,7 +124,7 @@ class DesktopClient {
     if (isNetwork) {
       if (!this.isElectron) {
         return new Error(
-          '当前为网页预览模式，无法拉起后台进程，请打开 Meon Canvas 桌面端或先运行 npm run server'
+          '当前为网页预览模式，无法拉起后台进程，请打开 Anvel 桌面端或先运行 npm run server'
         );
       }
       return new Error('无法连接到本地服务，请尝试重启服务');
@@ -152,7 +152,7 @@ class DesktopClient {
     const boot = window.__MEON_CANVAS_BOOT__;
     if (!boot) {
       throw new Error(
-        '当前为网页预览模式，无法拉起后台进程，请打开 Meon Canvas 桌面端或先运行 npm run server'
+        '当前为网页预览模式，无法拉起后台进程，请打开 Anvel 桌面端或先运行 npm run server'
       );
     }
     const res = await this.safeFetch(`${boot.httpOrigin}/api/health`);
@@ -242,7 +242,7 @@ class DesktopClient {
     url: string,
     suggestedName?: string
   ): Promise<{ saved: boolean; canceled?: boolean; filePath?: string; error?: string }> {
-    const safeName = (suggestedName || 'meon-canvas.png').trim() || 'meon-canvas.png';
+    const safeName = (suggestedName || 'anvel.png').trim() || 'anvel.png';
     if (window.meonDesktop?.saveImage) {
       return window.meonDesktop.saveImage(url, safeName);
     }

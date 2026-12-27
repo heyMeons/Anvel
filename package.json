@@ -1,7 +1,7 @@
 {
   "name": "meon-canvas",
   "version": "1.16.0",
-  "description": "Meon Canvas — 纯本地桌面端节点式无限画布（支持多项目管理与本地 Agent CLI 自动接入）",
+  "description": "Anvel — 纯本地桌面端节点式 AI 图像创作无限画布（复用已有 Agent 会员账号，多项目管理与跨平台自动更新）",
   "author": "Meon",
   "license": "MIT",
   "homepage": "https://github.com/heyMeons/meon-canvas",
@@ -54,8 +54,8 @@
   },
   "build": {
     "appId": "com.meon.canvas",
-    "productName": "Meon Canvas",
-    "copyright": "Copyright © 2026 Meon",
+    "productName": "Anvel",
+    "copyright": "Copyright © 2026 Anvel",
     "directories": {
       "output": "release",
       "buildResources": "assets/icons"
@@ -77,7 +77,7 @@
       "icon": "assets/icons/icon.icns",
       "identity": "-",
       "extendInfo": {
-        "NSDocumentsFolderUsageDescription": "Meon Canvas 需要在「文稿」目录中创建并读写你的本地项目与画布文件。"
+        "NSDocumentsFolderUsageDescription": "Anvel 需要在「文稿」目录中创建并读写你的本地项目与画布文件。"
       },
       "target": [
         "dmg",
@@ -86,7 +86,7 @@
       "darkModeSupport": true
     },
     "dmg": {
-      "title": "Meon Canvas",
+      "title": "Anvel",
       "icon": "assets/icons/icon.icns"
     },
     "win": {
@@ -115,7 +115,7 @@
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
-      "shortcutName": "Meon Canvas"
+      "shortcutName": "Anvel"
     }
   }
 }

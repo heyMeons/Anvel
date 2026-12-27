@@ -768,15 +768,15 @@ function setupMinimalMenu() {
   if (process.platform === 'darwin') {
     const template = [
       {
-        label: 'Meon Canvas',
+        label: 'Anvel',
         submenu: [
-          { role: 'about', label: '关于 Meon Canvas' },
+          { role: 'about', label: '关于 Anvel' },
           { type: 'separator' },
-          { role: 'hide', label: '隐藏 Meon Canvas' },
+          { role: 'hide', label: '隐藏 Anvel' },
           { role: 'hideOthers', label: '隐藏其他' },
           { role: 'unhide', label: '全部显示' },
           { type: 'separator' },
-          { role: 'quit', label: '退出 Meon Canvas' },
+          { role: 'quit', label: '退出 Anvel' },
         ],
       },
       {
@@ -816,7 +816,7 @@ function createMainWindow() {
     height: 860,
     minWidth: 960,
     minHeight: 640,
-    title: 'Meon Canvas',
+    title: 'Anvel',
     backgroundColor: bg,
     show: false,
     icon: fs.existsSync(ICON_PNG) ? ICON_PNG : undefined,
@@ -1079,7 +1079,7 @@ async function handleMacWindowClose(win) {
         type: 'info',
         title: '当前有任务正在运行',
         message: '关闭窗口后，后台本地服务将继续执行当前任务',
-        detail: `${status.lines.join('\n')}\n\n• 已修改的画板节点已自动保存到本地文件夹。\n• 点击程序坞 Meon Canvas 图标可随时回到窗口查看产出结果。\n• 若选择完全退出软件（⌘Q），未完成的任务将被中断。`,
+        detail: `${status.lines.join('\n')}\n\n• 已修改的画板节点已自动保存到本地文件夹。\n• 点击程序坞 Anvel 图标可随时回到窗口查看产出结果。\n• 若选择完全退出软件（⌘Q），未完成的任务将被中断。`,
         buttons: ['保持窗口打开', '关闭窗口（后台继续运行）'],
         defaultId: 0,
         cancelId: 0,
@@ -1115,7 +1115,7 @@ async function handleQuitRequest() {
 
       const res = await dialog.showMessageBox(win || undefined, {
         type: 'warning',
-        title: '确认退出 Meon Canvas',
+        title: '确认退出 Anvel',
         message:
           status.totalActive > 0
             ? '当前仍有任务正在执行，退出软件将中断任务'
@@ -1215,7 +1215,7 @@ function registerIpcHandlers() {
   ipcMain.handle('meon:dev:set-source-dir', async (_event, dirPath) => {
     const cleaned = typeof dirPath === 'string' && dirPath.trim() ? path.resolve(dirPath.trim()) : null;
     if (cleaned && !isValidDevSourceDir(cleaned)) {
-      throw new Error('所选目录缺少 server/desktop-server.mjs，请选择有效的 Meon Canvas 源码根目录');
+      throw new Error('所选目录缺少 server/desktop-server.mjs，请选择有效的 Anvel 源码根目录');
     }
     const cfgPath = getWorkspaceConfigPath();
     const existing = readJsonSafe(cfgPath) || { version: 1, workspaceDir: resolveWorkspaceDir() };

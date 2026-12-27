@@ -184,7 +184,7 @@ export function buildUpdateBundle({
     version,
     minShellVersion: shellVersion,
     publishedAt: builtAt,
-    notes: parsedNotes.length > 0 ? parsedNotes : [`Meon Canvas v${version} 更新`],
+    notes: parsedNotes.length > 0 ? parsedNotes : [`Anvel v${version} 更新`],
     releasePageUrl:
       releasePageUrl ||
       (resolvedRepo ? `https://github.com/${resolvedRepo}/releases/latest` : null),

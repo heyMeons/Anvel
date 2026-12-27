@@ -226,7 +226,7 @@ export class AgentChatRunner {
     const graphSummary = summarizeCanvasGraph(canvas, this.storage, this.formatAssetUrl, this.boardPath);
     const bridgeCmd = resolveBridgeCommand();
     const lines = [
-      '你是嵌入在 Meon Canvas（纯本地桌面端文件夹画板）右侧面板里的 AI 视觉与创作协作者。请使用简洁清晰的中文回复用户。',
+      '你是嵌入在 Anvel（纯本地桌面端节点式无限画布）右侧面板里的 AI 视觉与创作协作者。请使用简洁清晰的中文回复用户。',
       '',
       `当前画板文件夹：${this.storage.dataDir}（相对路径: ${this.boardPath || canvas.name}；uploads/ 存上传图，outputs/ 存产出图，canvas.json 存节点与提示词）`,
       '',

@@ -1,5 +1,15 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 19:18 — 品牌全面焕新为 Anvel：替换新 Logo、全量更名、全彩镭射开屏动效与 README 理念重写
+- **改动步骤**：
+  1. **新 Logo 源图入仓与全平台纯 JS 图标生成（`scripts/generate-icons.mjs`）**：将 2000×2000 镭射恶魔角×天使光环主图保存至 `assets/icons/logo-source.jpg`，基于仓库零依赖解码器重构 `generate-icons.mjs`，一键生成 macOS/Windows 圆角桌面图标（`icon.png` / `icon.icns` / `icon.ico`）、`128×128` 顶栏图标（`src/assets/anvel-icon-128.png`）与径向去背透明徽标（`src/assets/anvel-emblem.png`），CI 与双端打包零外部依赖。
+  2. **品牌组件与 WebGL2 液态开屏全彩升级**：更新 `src/components/MeonMark.tsx`（新增 `AnvelMark` 导出并保留 `MeonMark` 兼容别名）与 `src/components/OilIntroCanvas.tsx`（启用 `uKeep = 1` 保留徽标完整全彩镭射质感、字标改为 `Anvel`、深浅色自动切换字色）；`src/main.tsx` 动态注入内联 favicon，确保 `dist/app.html` 维持 100% 纯单文件离线构建。
+  3. **全量产品名改为 Anvel（保持存储与更新向后兼容）**：统一更新 `package.json`（`productName` / DMG / NSIS / 权限文案）、`app.html`、`desktop/main.mjs`（菜单/窗口标题/退出提示）、`src/App.tsx`、`ProjectHub.tsx`、`Toolbar.tsx`、`canvas-store.ts`、`desktop-client.ts`、`LightboxModal.tsx`、`server/agent-chat.mjs`、`server/desktop-server.mjs` 及发布脚本/CI 工作流名；自主假设：保留既有 `com.meon.canvas`、`~/Documents/MeonCanvas`、`heyMeons/meon-canvas` 更新源与 `meon-canvas-bundle-*.tar.gz` 命名，防止老用户升级丢失本地项目列表或热更新断链。
+  4. **重写 GitHub `README.md`**：顶部居中嵌入新 Logo，系统梳理「打破额度门槛复用已有 Agent 会员降本」「无限画布上下文隔离提速」「所见即所得视觉 Mix 创作感」三大产品初衷，并将 `Anvel`（`Angel + Devil → An + v + el`）的构词空间嵌套、尖角×光环视觉同构与天使秩序×恶魔突破的对立共生逻辑完整映射到无限画布理念中。
+- **涉及范围**：`assets/icons/logo-source.jpg`、`assets/icons/icon.{png,icns,ico}`（移除旧 `icon.svg`）、`src/assets/anvel-{icon-128,emblem}.png`、`scripts/generate-icons.mjs`、`src/components/MeonMark.tsx`、`src/components/OilIntroCanvas.tsx`、`src/main.tsx`、`app.html`、`package.json`、`src/App.tsx`、`src/components/ProjectHub.tsx`、`src/components/Toolbar.tsx`、`src/store/canvas-store.ts`、`src/lib/desktop-client.ts`、`src/components/LightboxModal.tsx`、`desktop/main.mjs`、`server/agent-chat.mjs`、`server/desktop-server.mjs`、`scripts/build-update-bundle.mjs`、`scripts/publish-github-release.mjs`、`.github/workflows/build-release.yml`、`README.md`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `f66a7b5`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run icons`、`npm run build`（单文件 `dist/app.html` 零外链散落）与 `npm test` **47/47** 全通过；隔离服务实机截图验收深浅色开屏全彩徽标+字标、项目中心顶栏 `Anvel` 与标题均无报错；`npm run dist:update` 与 `npm run dist:mac` + `codesign --verify --deep --strict "release/mac-arm64/Anvel.app"` 全部通过并已重启切换为新版 `Anvel.app`。
+
 ## 2026-12-27 16:35 — 人物数量与位置识别提速 6–14 倍（512px 代理缩图 + 自动降档 `-low` + 优先 Codex `-i` 直传 + 流式早截断 + 同图缓存）
 - **改动步骤**：
   1. **纯 JS 512px 视觉代理缩图（`server/analysis.mjs` `createVisionProxyImage`）**：识别前在本地用纯 JS 将多兆 2K/4K 原图缩成 512px 轻量 JPG（约 35KB，耗时 ~0.08s），归一化比例坐标 `0..1` 100% 等价，彻底消除大图读取与视觉编码延迟。
