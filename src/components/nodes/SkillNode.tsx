@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Play, Sparkles, Wand2 } from 'lucide-react';
+import { Play, RotateCcw, Smile, Sparkles, Wand2 } from 'lucide-react';
+import { formatExpressionParamsSummary } from '../../lib/image-presets';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { SkillNodeData, SkillParamSchema } from '../../types';
 
@@ -23,6 +24,12 @@ const FALLBACK_PARAM_SCHEMAS: Record<string, SkillParamSchema[]> = {
       ],
     },
     { key: 'preferCrossModel', label: '优先跨模型', type: 'toggle', default: true },
+  ],
+  'expression-adjust': [
+    { key: 'joy', label: '喜 · 欢喜', type: 'range', default: 40, min: 0, max: 100, step: 5 },
+    { key: 'anger', label: '怒 · 愤怒', type: 'range', default: 0, min: 0, max: 100, step: 5 },
+    { key: 'sorrow', label: '哀 · 哀伤', type: 'range', default: 0, min: 0, max: 100, step: 5 },
+    { key: 'delight', label: '乐 · 开怀', type: 'range', default: 0, min: 0, max: 100, step: 5 },
   ],
   'hd-upscale': [
     {
@@ -112,7 +119,9 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
     if (connectedTargetIds.length === 0) return false;
     const set = new Set(connectedTargetIds);
     return Object.values(jobs).some(
-      (j) => set.has(j.nodeId) && (j.status === 'queued' || j.status === 'running' || j.status === 'awaiting_agent')
+      (j) =>
+        set.has(j.nodeId) &&
+        (j.status === 'queued' || j.status === 'running' || j.status === 'awaiting_agent')
     );
   }, [jobs, connectedTargetIds]);
 
@@ -126,27 +135,45 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
     });
   };
 
+  const isExpressionSkill = data.skillId === 'expression-adjust';
+  const supportsPersonSlot = Boolean(
+    data.supportsPersonSlot || catalogItem?.supportsPersonSlot || isExpressionSkill
+  );
+  const exprSummary = useMemo(
+    () => (isExpressionSkill ? formatExpressionParamsSummary(params) : null),
+    [isExpressionSkill, params]
+  );
+  const hasAnyExprWeight =
+    isExpressionSkill &&
+    (['joy', 'anger', 'sorrow', 'delight'] as const).some((k) => Number(params[k] || 0) > 0);
+
   const modeLabel =
     data.mode === 'local-script'
       ? '内置像素'
       : data.mode === 'analyze-then-generate'
         ? '识图重绘'
-        : data.skillId === 'hd-upscale'
-          ? '超清修复'
-          : data.skillId === 'character-turnaround'
-            ? '角色设定'
-            : '指令洗图';
+        : isExpressionSkill
+          ? '四轴表情'
+          : data.skillId === 'hd-upscale'
+            ? '超清修复'
+            : data.skillId === 'character-turnaround'
+              ? '角色设定'
+              : '指令洗图';
 
   return (
     <div className="nc-artboard-wrap nc-skill-wrap">
       <div className="nc-node-float-label">
-        <Wand2 size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
+        {isExpressionSkill ? (
+          <Smile size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
+        ) : (
+          <Wand2 size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
+        )}
         <span className="nc-skill-float-title">{data.skillName || data.title || 'Skill'}</span>
         <span className="nc-pill nc-skill-mode-pill">{modeLabel}</span>
       </div>
 
       <div className={`nc-board nc-board-skill ${selected ? 'is-selected' : ''}`}>
-        {/* Strictly one-way output handle ONLY: Skill nodes can ONLY connect outward to image/generate nodes */}
+        {/* One-way output handle: connects outward to image/generate nodes (and person slots for expression-adjust) */}
         <Handle
           type="source"
           position={Position.Right}
@@ -157,6 +184,41 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
         <div className="nc-skill-card-body">
           {data.description && <p className="nc-skill-desc">{data.description}</p>}
 
+          {isExpressionSkill && exprSummary && (
+            <div
+              className="nc-row nodrag"
+              style={{
+                justifyContent: 'space-between',
+                gap: 6,
+                padding: '4px 8px',
+                borderRadius: 7,
+                border: '1px solid var(--nc-pill-border)',
+                background: 'var(--nc-pill-bg)',
+                fontSize: 11,
+                fontVariantNumeric: 'tabular-nums',
+              }}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <span style={{ color: 'var(--nc-text)', fontWeight: 500 }}>
+                {exprSummary.shortBadge}
+              </span>
+              {hasAnyExprWeight && (
+                <button
+                  type="button"
+                  className="nc-analysis-icon-btn is-labeled"
+                  title="四轴权重全部归零"
+                  onClick={() =>
+                    updateNodeData(id, {
+                      params: { ...params, joy: 0, anger: 0, sorrow: 0, delight: 0 },
+                    })
+                  }
+                >
+                  <RotateCcw size={10} /> 归零
+                </button>
+              )}
+            </div>
+          )}
+
           {paramsSchema.length > 0 && (
             <div
               className="nc-skill-params nodrag nowheel nopan nokey"
@@ -166,16 +228,22 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
                 const rawVal = params[schema.key] !== undefined ? params[schema.key] : schema.default;
 
                 if (schema.type === 'range') {
-                  const numVal = Number(rawVal ?? schema.default ?? 60);
+                  const numVal = Number(rawVal ?? schema.default ?? 0);
                   return (
                     <div key={schema.key} className="nc-skill-param-row is-range">
                       <div className="nc-skill-param-head">
                         <span>{schema.label}</span>
-                        <span className="nc-skill-param-val">{numVal}</span>
+                        <span
+                          className="nc-skill-param-val"
+                          style={{ fontVariantNumeric: 'tabular-nums' }}
+                        >
+                          {numVal}
+                        </span>
                       </div>
                       <input
                         type="range"
                         className="nc-skill-slider"
+                        aria-label={schema.label}
                         min={schema.min ?? 0}
                         max={schema.max ?? 100}
                         step={schema.step ?? 5}
@@ -236,7 +304,7 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
             {connectedTargetIds.length > 0 ? (
               <>
                 <span className="nc-skill-conn-status">
-                  <Sparkles size={11} /> 已连 {connectedTargetIds.length} 张图
+                  <Sparkles size={11} /> 已连 {connectedTargetIds.length} 个目标
                 </span>
                 <button
                   type="button"
@@ -252,7 +320,11 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
                 </button>
               </>
             ) : (
-              <span className="nc-skill-conn-hint">拖出右侧 + 连接到图片节点</span>
+              <span className="nc-skill-conn-hint">
+                {supportsPersonSlot
+                  ? '拖出右侧 + 连至图片节点或人物插槽'
+                  : '拖出右侧 + 连接到图片节点'}
+              </span>
             )}
           </div>
         </div>

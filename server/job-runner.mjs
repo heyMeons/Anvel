@@ -1,8 +1,14 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { runVisionInstructionOnImage } from './analysis.mjs';
 import { resolveGenerateInputs, topoSortGenerateNodes } from './dag.mjs';
 import { hydrateCanvasUrls } from './graph-mutations.mjs';
+import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
+import {
+  compositeTargetedRegionsRgba,
+  renderTargetedReplaceMaskRgba,
+} from './pixel-repair.mjs';
 import {
   getProviderCatalog,
   pickConnectedProvider,
@@ -14,6 +20,7 @@ import {
   buildPromptSkillDirectives,
   compileMaterialRegenPrompt,
   findSkillInCatalog,
+  formatExpressionAxesDirective,
   parseMaterialRegenAnalysis,
   runColorLockPostProcess,
   runLocalPixelSkill,
@@ -518,10 +525,11 @@ export class JobRunner {
                 this.#updateJob(job.id, {
                   progress: '阶段 1/3：识图解析结构与材质，生成专属修复提示词…',
                 });
+                const activeCatalogSkill = findSkillInCatalog(skillExec.skillId);
                 const stage1 = await this.runVision({
                   imagePath: sourceImgForSkill.filePath,
                   buildInstruction: (imgPath) =>
-                    buildMaterialRegenAnalysisInstruction(imgPath, skillExec.params),
+                    buildMaterialRegenAnalysisInstruction(imgPath, skillExec.params, activeCatalogSkill),
                   parseResult: parseMaterialRegenAnalysis,
                   provider: skillExec.analysisProvider,
                   model: skillExec.analysisModel,
@@ -535,7 +543,8 @@ export class JobRunner {
                 const compiled = compileMaterialRegenPrompt(
                   stage1.result,
                   skillExec.params,
-                  freshResolved.mergedPrompt
+                  freshResolved.mergedPrompt,
+                  activeCatalogSkill
                 );
                 effectivePrompt = compiled.prompt;
                 effectiveNegativePrompt = [freshResolved.negativePrompt, compiled.negativePrompt]
@@ -597,14 +606,101 @@ export class JobRunner {
                 const shotDir = count > 1 ? path.join(baseJobDir, `shot-${i}`) : baseJobDir;
                 const prefix = count > 1 ? `[${i}/${count}] ` : '';
                 try {
+                  let shotPrompt = effectivePrompt;
+                  let shotNegative = effectiveNegativePrompt;
+                  let shotRefs = resolved.referenceImages;
+                  if (!skillExec && Array.isArray(resolved.slotSkills) && resolved.slotSkills.length > 0) {
+                    const exprSlots = resolved.slotSkills.filter(
+                      (sk) => sk.skillId === 'expression-adjust'
+                    );
+                    if (exprSlots.length > 0 && !shotPrompt.includes('面部表情')) {
+                      const extraExprLines = exprSlots.map((sk) => {
+                        const expr = formatExpressionAxesDirective(sk.params || {});
+                        return `针对插槽 ${sk.targetHandle || '目标人物'} 对应的人物，仅调整其面部表情（${expr.shortBadge}）：${expr.summary}；严格保持其身份五官、发型、服饰与画面构图完全不变。`;
+                      });
+                      shotPrompt = [shotPrompt, ...extraExprLines].filter(Boolean).join('\n');
+                    }
+                  }
+                  const targetPlan = !skillExec ? resolved.targetedCharacterReplace || null : null;
+                  const canProtectTargets = Boolean(
+                    targetPlan &&
+                      targetPlan.sourceFilePath &&
+                      fs.existsSync(targetPlan.sourceFilePath) &&
+                      Array.isArray(targetPlan.targets) &&
+                      targetPlan.targets.length > 0 &&
+                      Array.isArray(targetPlan.untouched) &&
+                      targetPlan.untouched.length > 0
+                  );
+
+                  if (canProtectTargets) {
+                    try {
+                      fs.mkdirSync(shotDir, { recursive: true });
+                      const srcMeta = decodeImageFile(targetPlan.sourceFilePath);
+                      const maskScale = Math.min(1, 512 / Math.max(srcMeta.width, srcMeta.height));
+                      const mw = Math.max(64, Math.round(srcMeta.width * maskScale));
+                      const mh = Math.max(64, Math.round(srcMeta.height * maskScale));
+                      const maskImg = renderTargetedReplaceMaskRgba(
+                        mw,
+                        mh,
+                        targetPlan.targets.map((t) => t.subject),
+                        targetPlan.untouched,
+                        { mode: targetPlan.mode || 'body' }
+                      );
+                      const maskPath = path.join(shotDir, `target-mask-guide-${i}.png`);
+                      encodeImageFile(maskPath, {
+                        data: maskImg.data,
+                        width: maskImg.width,
+                        height: maskImg.height,
+                        format: 'png',
+                      });
+                      const maskIndex = shotRefs.length + 1;
+                      shotRefs = [
+                        ...shotRefs,
+                        {
+                          index: maskIndex,
+                          nodeId: `${resolved.nodeId}-mask`,
+                          title: '目标人物区域黑白蒙版',
+                          role: 'edit-mask',
+                          assetId: null,
+                          filePath: maskPath,
+                          url: null,
+                          mimeType: 'image/png',
+                        },
+                      ];
+                      const targetDesc = targetPlan.targets
+                        .map((t) => {
+                          const base = `人物 ${t.subject.index}（${t.subject.region} · ${t.subject.label}）`;
+                          if (t.skill?.skillId === 'expression-adjust') {
+                            const expr = formatExpressionAxesDirective(t.skill.params || {});
+                            return `${base}【仅调整面部表情：${expr.summary}，严禁改变该人物身份长相】`;
+                          }
+                          return base;
+                        })
+                        .join('、');
+                      const untouchedDesc = targetPlan.untouched
+                        .map((u) => `人物 ${u.index}（${u.region} · ${u.label}）`)
+                        .join('、');
+                      const guardClause = [
+                        `【硬性局部区域锁定】@图${maskIndex} 为与 @图1 严格对齐的黑白定位蒙版：仅白色区域对应本次允许修改的 ${targetPlan.targets.length} 位目标人物（${targetDesc}），全部黑色区域覆盖的其余 ${targetPlan.untouched.length} 位人物（${untouchedDesc}）与背景严禁做任何改动！`,
+                        `严禁把替换人物的脸或五官/表情改动波及到黑色区域的任何其他人身上，严禁在最终生成图中输出黑白蒙版或边框，并严格 1:1 保持 @图1 的原始构图、机位与人物位置。`,
+                      ].join('');
+                      shotPrompt = `${shotPrompt}\n\n${guardClause}`;
+                      const guardNeg =
+                        'cloning replacement face onto other people, altering untouched people, changing all characters to same person, mask overlay, white silhouette, reframing, cropped composition';
+                      shotNegative = [shotNegative, guardNeg].filter(Boolean).join(', ');
+                    } catch {
+                      // If source image format cannot be decoded locally, still run text-guarded edit cleanly
+                    }
+                  }
+
                   const result = await this.runProvider(job.provider, {
                     binaryPath,
                     jobDir: shotDir,
                     assetsDir: this.storage.assetsDir,
-                    prompt: effectivePrompt,
-                    negativePrompt: effectiveNegativePrompt,
+                    prompt: shotPrompt,
+                    negativePrompt: shotNegative,
                     aspectRatio: resolved.aspectRatio,
-                    referenceImages: resolved.referenceImages,
+                    referenceImages: shotRefs,
                     model: job.model,
                     signal: controller.signal,
                     onProgress: (msg) => {
@@ -619,20 +715,62 @@ export class JobRunner {
 
                   let finalFilePath = result.filePath;
                   let lockMetrics = null;
+                  let targetLockSummary = '';
+
+                  if (canProtectTargets) {
+                    this.#updateJob(job.id, {
+                      progress: `${prefix}正在像素级锁定其余 ${targetPlan.untouched.length} 位未替换人物原貌…`,
+                    });
+                    try {
+                      const origDecoded = decodeImageFile(targetPlan.sourceFilePath);
+                      const genDecoded = decodeImageFile(result.filePath);
+                      const comp = compositeTargetedRegionsRgba(
+                        origDecoded,
+                        genDecoded,
+                        targetPlan.targets.map((t) => t.subject),
+                        targetPlan.untouched,
+                        { mode: targetPlan.mode || 'body' }
+                      );
+                      if (comp?.applied) {
+                        const protectedPath = path.join(shotDir, `targeted-protected-${i}.png`);
+                        encodeImageFile(protectedPath, {
+                          data: comp.data,
+                          width: comp.width,
+                          height: comp.height,
+                          format: 'png',
+                        });
+                        finalFilePath = protectedPath;
+                        lockMetrics = comp.metrics || null;
+                        targetLockSummary = `定向修改 ${targetPlan.targets.length} 人 · 像素锁定其余 ${targetPlan.untouched.length} 人原貌`;
+                      }
+                    } catch (compErr) {
+                      if (controller.signal.aborted) throw compErr;
+                    }
+                  }
+
+                  const directiveLockStrength = Number(
+                    skillExec?.directives?.colorLockStrength || 0
+                  );
                   const isHdUpscaleLock =
                     skillExec?.skillId === 'hd-upscale' && skillExec?.params?.lockColor !== false;
+                  const preserveHigherRes = Boolean(
+                    skillExec?.directives?.preserveHigherRes || isHdUpscaleLock
+                  );
                   const needsColorLock =
                     sourceImgForSkill?.filePath &&
                     (skillExec?.skillId === 'material-regen-denoise' ||
                       skillExec?.skillId === 'gpt-clean-redraw' ||
-                      isHdUpscaleLock);
+                      isHdUpscaleLock ||
+                      directiveLockStrength > 0);
+                  const effectiveLockStrength =
+                    directiveLockStrength > 0 ? directiveLockStrength : isHdUpscaleLock ? 45 : 72;
 
                   if (needsColorLock) {
                     this.#updateJob(job.id, {
                       progress:
                         skillExec?.mode === 'analyze-then-generate'
                           ? `${prefix}阶段 3/3：锁定原图滤镜/色光/黑位并清除暗部颗粒与色带…`
-                          : isHdUpscaleLock
+                          : preserveHigherRes
                             ? `${prefix}正在锁定原图色彩并输出无损超清 PNG…`
                             : `${prefix}正在锁定原图色彩与暗部去色带（无损 PNG）…`,
                     });
@@ -642,8 +780,8 @@ export class JobRunner {
                         origPath: sourceImgForSkill.filePath,
                         genPath: result.filePath,
                         outPath: lockedOutPath,
-                        strength: isHdUpscaleLock ? 45 : 72,
-                        preserveHigherRes: isHdUpscaleLock,
+                        strength: effectiveLockStrength,
+                        preserveHigherRes,
                         signal: controller.signal,
                       });
                       if (locked?.filePath) {
@@ -667,9 +805,11 @@ export class JobRunner {
                       : '';
                   const finalSummary = stage1SummaryPrefix
                     ? `${stage1SummaryPrefix}${lockNote}`
-                    : lockNote
-                      ? `原图滤镜锁色去噪${lockNote}`
-                      : result.rawOutput;
+                    : targetLockSummary
+                      ? targetLockSummary
+                      : lockNote
+                        ? `原图滤镜锁色去噪${lockNote}`
+                        : result.rawOutput;
 
                   const attached = await this.#attachVersionToNode(job, finalFilePath, {
                     summary: finalSummary,

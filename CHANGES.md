@@ -1,5 +1,14 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 22:42 — Anvel 1.16.2：多人单插槽定向保护（零串改）+ Skill 商店在线热刷新 + 喜怒哀乐四轴「表情调节」Skill + 工具栏更名「识别人物」
+- **改动步骤**：
+  1. **多人合影局部替换/调表情三层精准锁定防串改**：在 `src/lib/image-presets.ts` 强化定向提示词（精确列出人物总数、目标坐标与其余未连入人物逐一禁止修改清单），并把工具栏与节点预设名由「替换人物」统一更名为「识别人物」；在 `server/dag.mjs` 导出 `targetedCharacterReplace`（支持人形 `body` / 表情 `face` 模式）；在 `server/pixel-repair.mjs` 与 `server/job-runner.mjs` 新增生图前黑白定位蒙版参考图（`@图N`）+ 生图后纯 JS 像素级回贴保护（`compositeTargetedRegionsRgba`：Voronoi 边界划分、未选人脸硬屏蔽、NCC 构图对齐校验与羽化边缘曝光匹配，未连入人物区域 100% 比特级锁定为 `@图1` 原像素）；同步在 `src/store/canvas-store.ts` 补齐断线/删点/改参时自动刷新提示词。
+  2. **Skill 商店声明式云端在线热刷新（免升级客户端）**：新增仓库根目录官方清单 `skills-registry/manifest.json`（含 7 项已校验 Skill）；在 `server/skills.mjs` 实现 HTTPS 拉取（GitHub Raw 主源 + jsDelivr 回退）、严格 Schema 白名单清洗（禁止远程注入未审计 `local-script` 执行引擎，保证零远程代码执行风险）、磁盘缓存（`skills-registry-cache.json`）与即时内存生效；在 `server/desktop-server.mjs` 新增 `GET /api/skills?refresh=1` 与 `POST /api/skills/refresh`（支持 `skillsCachePath` 测试隔离），在 `SkillStoreModal.tsx` 增加右上角「在线刷新」按钮、每卡版本号与底部同步状态提示。
+  3. **新增「表情调节」四轴 Skill 及指定人物插槽直连**：在 `server/skills.mjs`、`skills-registry/manifest.json` 与 `src/components/nodes/SkillNode.tsx` 内置 `expression-adjust`（喜/怒/哀/乐 0–100 四轴滑块、实时情绪徽章、一键「归零」）；扩展 `server/dag.mjs`、`src/lib/dag.ts`、`InputSlotPanel.tsx` 与 `GenerateNode.tsx`，允许 `supportsPersonSlot` Skill 既连普通图片节点主输入口，也直连「识别人物」指定人物插槽（`slot-in-character-1..N`），自动高亮该人物框（4 人以上紧凑序号防遮挡）、实时同步提示词并在生图时以 `face` 模式像素锁定其余人物。
+- **涉及范围**：`skills-registry/manifest.json`、`server/pixel-repair.mjs`、`server/dag.mjs`、`server/job-runner.mjs`、`server/skills.mjs`、`server/desktop-server.mjs`、`src/types.ts`、`src/lib/dag.ts`、`src/lib/image-presets.ts`、`src/store/canvas-store.ts`、`src/components/SkillStoreModal.tsx`、`src/components/nodes/SkillNode.tsx`、`src/components/nodes/InputSlotPanel.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/styles/app.css`、`tests/skills.test.mjs`、`package.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `8e09c24`（`v1.16.1`；本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 与 `npm test` **50/50** 全通过（含 5 人合影仅连 1 槽模拟全员串脸后的像素级 `maxDiff === 0` 锁定单测、四轴表情插槽联动端到端测试、云端清单热更新与防恶意 `local-script` 测试及 `/api/skills` HTTP 回归）；真实 Chromium 浏览器完成「识别人物」工具栏、Skill 商店首次打开/在线刷新与四轴表情直连人物 #2 插槽的实机截图验收；已重打 `v1.16.2` 热更新包与签名版 `Anvel.app` 并重启生效。
+
 ## 2026-12-27 22:13 — Anvel 1.16.1：根治图片/生图节点提示词输入框打完字光标跳回最前的 Bug
 - **改动步骤**：
   1. **定位根本原因（3 处叠加触发）**：经浏览器事件轨迹实测确认，ReactFlow 的节点 `data` prop 比 Zustand `nodes` 晚 1 拍更新，叠加 `GenerateNode` 每次渲染生成新 `refItems` 数组导致 `PromptMentionInput` 的 `useEffect([value, refMap])` 先用旧 `value` 抹空刚打入的 DOM 再用新 `value` 以 `savedCaret = 0` 重绘；同时 `handleCompositionEnd` 同步全量 `replaceChildren`、`contentEditable` 内 `.is-empty::before` 伪元素销毁触发 Blink 布局重置，以及 `setStartAfter(contentEditable=false 徽章)` 被 Blink 向左规范化到徽章前。

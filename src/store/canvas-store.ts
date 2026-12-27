@@ -16,7 +16,12 @@ import {
 } from '../lib/dag';
 import { desktopClient, type PrepareCloseReport } from '../lib/desktop-client';
 import { snapCoord, snapPosition } from '../lib/grid';
-import { buildMultiCharacterReplacePrompt, getImagePreset } from '../lib/image-presets';
+import {
+  buildMultiCharacterReplacePrompt,
+  formatExpressionParamsSummary,
+  getImagePreset,
+  type SlotSkillPromptBinding,
+} from '../lib/image-presets';
 import { describeJobError } from '../lib/job-error';
 import type {
   AppConfig,
@@ -44,11 +49,13 @@ import type {
   RuntimeInfo,
   SettingsTab,
   SkillCatalogItem,
+  SkillRegistryMeta,
   UpdateState,
 } from '../types';
 
 function syncAutoCharacterPrompts(nodes: CanvasNode[], edges: CanvasEdge[]): CanvasNode[] {
   let changed = false;
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const next = nodes.map((node) => {
     if (node.type !== 'generate') return node;
     const subjects = node.data.subjectDetection?.subjects;
@@ -60,7 +67,26 @@ function syncAutoCharacterPrompts(nodes: CanvasNode[], edges: CanvasEdge[]): Can
     for (const r of refs) {
       if (r.slotHandle) linkedIndexByHandle.set(r.slotHandle, r.index);
     }
-    const compiled = buildMultiCharacterReplacePrompt(subjects, linkedIndexByHandle);
+    const linkedSkillByHandle = new Map<string, SlotSkillPromptBinding>();
+    for (const e of edges) {
+      if (e.target !== node.id || !isSlotHandle(e.targetHandle)) continue;
+      const src = nodeMap.get(e.source);
+      if (!src || src.type !== 'skill') continue;
+      const summary =
+        src.data.skillId === 'expression-adjust'
+          ? formatExpressionParamsSummary(src.data.params || {}).directive
+          : src.data.description || src.data.skillName || '定向调节';
+      linkedSkillByHandle.set(String(e.targetHandle), {
+        skillId: src.data.skillId,
+        skillName: src.data.skillName || src.data.title || 'Skill',
+        summary,
+      });
+    }
+    const compiled = buildMultiCharacterReplacePrompt(
+      subjects,
+      linkedIndexByHandle,
+      linkedSkillByHandle
+    );
     if (compiled === node.data.extraPrompt) return node;
     changed = true;
     return {
@@ -247,6 +273,7 @@ interface CanvasStoreState {
   settingsTab: SettingsTab;
   skillsCatalog: SkillCatalogItem[];
   skillsLoading: boolean;
+  skillsRegistryMeta: SkillRegistryMeta | null;
   skillStoreOpen: boolean;
   skillStoreSpawnPos: { x: number; y: number } | null;
   runtimeInfo: RuntimeInfo | null;
@@ -396,7 +423,7 @@ interface CanvasStoreState {
   openLightbox: (state: LightboxState) => void;
   closeLightbox: () => void;
 
-  fetchSkillsCatalog: () => Promise<void>;
+  fetchSkillsCatalog: (forceRemote?: boolean) => Promise<void>;
   openSkillStore: (spawnPos?: { x: number; y: number } | null) => void;
   closeSkillStore: () => void;
   addSkillNodeFromCatalog: (skill: SkillCatalogItem, pos?: { x: number; y: number } | null) => CanvasNode;
@@ -938,6 +965,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   settingsTab: 'models',
   skillsCatalog: [],
   skillsLoading: false,
+  skillsRegistryMeta: null,
   skillStoreOpen: false,
   skillStoreSpawnPos: null,
   runtimeInfo: null,
@@ -1958,11 +1986,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   onEdgesChange: (changes) => {
-    const nextEdges = applyEdgeChanges(changes, get().edges);
-    set({ edges: nextEdges });
+    const state = get();
+    const nextEdges = applyEdgeChanges(changes, state.edges);
     const meaningful = changes.some((c) => c.type !== 'select');
     if (meaningful) {
+      set({
+        nodes: syncAutoCharacterPrompts(state.nodes, nextEdges),
+        edges: nextEdges,
+      });
       scheduleSave(get, set);
+    } else {
+      set({ edges: nextEdges });
     }
   },
 
@@ -2123,11 +2157,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   },
 
   updateNodeData: (nodeId, patch) => {
-    set((s) => ({
-      nodes: s.nodes.map((n) =>
+    set((s) => {
+      const updated = s.nodes.map((n) =>
         n.id === nodeId ? ({ ...n, data: { ...n.data, ...patch } } as CanvasNode) : n
-      ),
-    }));
+      );
+      const target = updated.find((n) => n.id === nodeId);
+      const nextNodes =
+        target?.type === 'skill' && 'params' in patch
+          ? syncAutoCharacterPrompts(updated, s.edges)
+          : updated;
+      return { nodes: nextNodes };
+    });
     scheduleSave(get, set);
   },
 
@@ -2138,12 +2178,15 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     if (selectedNodeIds.size === 0 && selectedEdgeIds.size === 0) return;
     state.pushHistory();
     const removedNodes = state.nodes.filter((n) => selectedNodeIds.has(n.id));
-    const nextNodes = state.nodes.filter((n) => !selectedNodeIds.has(n.id));
     const nextEdges = state.edges.filter(
       (e) =>
         !selectedEdgeIds.has(e.id) &&
         !selectedNodeIds.has(e.source) &&
         !selectedNodeIds.has(e.target)
+    );
+    const nextNodes = syncAutoCharacterPrompts(
+      state.nodes.filter((n) => !selectedNodeIds.has(n.id)),
+      nextEdges
     );
     set({
       nodes: nextNodes,
@@ -2162,10 +2205,14 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       return;
     }
     state.pushHistory();
-    const nextNodes = state.nodes.filter((n) => n.id !== nodeId);
+    const nextEdges = state.edges.filter((e) => e.source !== nodeId && e.target !== nodeId);
+    const nextNodes = syncAutoCharacterPrompts(
+      state.nodes.filter((n) => n.id !== nodeId),
+      nextEdges
+    );
     set({
       nodes: nextNodes,
-      edges: state.edges.filter((e) => e.source !== nodeId && e.target !== nodeId),
+      edges: nextEdges,
       dismissedFiles: mergeDismissedAfterDelete(state.dismissedFiles, [target], nextNodes),
     });
     scheduleSave(get, set);
@@ -3378,20 +3425,72 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   openLightbox: (lightbox) => set({ lightbox }),
   closeLightbox: () => set({ lightbox: null }),
 
-  fetchSkillsCatalog: async () => {
+  fetchSkillsCatalog: async (forceRemote = false) => {
     if (!get().httpOrigin || !get().token) return;
     set({ skillsLoading: true });
     try {
-      const res = await desktopClient.request<{ skills: SkillCatalogItem[] }>('GET', '/api/skills');
-      set({ skillsCatalog: Array.isArray(res.skills) ? res.skills : [], skillsLoading: false });
-    } catch {
+      interface SkillsApiResponse {
+        ok?: boolean;
+        error?: string | null;
+        source?: 'builtin' | 'cache' | 'remote';
+        registryVersion?: string | null;
+        syncedAt?: string | null;
+        registryUrl?: string | null;
+        addedIds?: string[];
+        updatedIds?: string[];
+        skills: SkillCatalogItem[];
+      }
+      const res: SkillsApiResponse = forceRemote
+        ? await desktopClient.request<SkillsApiResponse>('POST', '/api/skills/refresh', {})
+        : await desktopClient.request<SkillsApiResponse>('GET', '/api/skills');
+      const skills = Array.isArray(res.skills) ? res.skills : [];
+      set({
+        skillsCatalog: skills,
+        skillsLoading: false,
+        skillsRegistryMeta: {
+          source: res.source || 'builtin',
+          registryVersion: res.registryVersion || null,
+          syncedAt: res.syncedAt || null,
+          registryUrl: res.registryUrl || null,
+        },
+      });
+      if (forceRemote) {
+        if (res.ok) {
+          const added = res.addedIds?.length || 0;
+          const updated = res.updatedIds?.length || 0;
+          const verTag = res.registryVersion ? ` (${res.registryVersion})` : '';
+          if (added > 0 || updated > 0) {
+            get().pushToast(
+              'success',
+              `已从云端热更新 Skill 清单${verTag}：新增 ${added} 项、更新 ${updated} 项，无需升级客户端`
+            );
+          } else {
+            get().pushToast(
+              'success',
+              `云端 Skill 清单已是最新${verTag}（共 ${skills.length} 项）`
+            );
+          }
+        } else {
+          get().pushToast(
+            'error',
+            `云端 Skill 刷新失败（${res.error || '网络不可达'}），已继续使用本地缓存`
+          );
+        }
+      }
+    } catch (err) {
       set({ skillsLoading: false });
+      if (forceRemote) {
+        get().pushToast(
+          'error',
+          `云端 Skill 刷新失败（${err instanceof Error ? err.message : String(err)}）`
+        );
+      }
     }
   },
 
   openSkillStore: (spawnPos = null) => {
     set({ skillStoreOpen: true, skillStoreSpawnPos: spawnPos });
-    void get().fetchSkillsCatalog();
+    void get().fetchSkillsCatalog(false);
   },
 
   closeSkillStore: () => set({ skillStoreOpen: false, skillStoreSpawnPos: null }),
@@ -3415,11 +3514,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         params: defaultParams,
         installed: skill.installed,
         skillDir: skill.skillDir || null,
+        supportsPersonSlot: Boolean(skill.supportsPersonSlot || skill.id === 'expression-adjust'),
       },
       { select: true }
     );
     set({ skillStoreOpen: false, skillStoreSpawnPos: null });
-    get().pushToast('info', `已添加「${skill.name}」，拖出右侧 + 连到目标图片节点即可运行`);
+    get().pushToast(
+      'info',
+      skill.supportsPersonSlot || skill.id === 'expression-adjust'
+        ? `已添加「${skill.name}」，可连到图片节点或「识别人物」的指定人物插槽`
+        : `已添加「${skill.name}」，拖出右侧 + 连到目标图片节点即可运行`
+    );
     return created;
   },
 }));

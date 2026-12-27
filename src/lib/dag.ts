@@ -114,19 +114,32 @@ export function validateEdgeClient(
   if (tgt.type === 'skill') {
     return { valid: false, reason: 'Skill 节点只能向外连接到图片节点，不能被连入' };
   }
+  const isPersonSlot =
+    typeof candidate.targetHandle === 'string' &&
+    candidate.targetHandle.startsWith('slot-in-character-');
+  const skillSupportsPersonSlot =
+    src.type === 'skill' &&
+    (src.data?.skillId === 'expression-adjust' || Boolean(src.data?.supportsPersonSlot));
+
   if (src.type === 'skill') {
     if (tgt.type !== 'generate') {
       return { valid: false, reason: 'Skill 节点只能连接到图片 / 生图节点' };
     }
-    if (isSlotHandle(candidate.targetHandle)) {
-      return { valid: false, reason: '请将 Skill 连接到图片节点左侧主输入口' };
+    if (isSlotHandle(candidate.targetHandle) && !(isPersonSlot && skillSupportsPersonSlot)) {
+      return {
+        valid: false,
+        reason: skillSupportsPersonSlot
+          ? '请将此 Skill 连接到图片节点左侧主输入口，或「识别人物」的人物插槽'
+          : '请将 Skill 连接到图片节点左侧主输入口',
+      };
     }
   }
 
   const srcCh = getHandleChannel(candidate.sourceHandle, 'source', src.type);
   const tgtCh = getHandleChannel(candidate.targetHandle, 'target', tgt.type);
   if (!srcCh || !tgtCh) return { valid: false, reason: '端口类型未知' };
-  if (tgtCh !== 'any' && srcCh !== tgtCh) {
+  const allowSkillOnPersonSlot = srcCh === 'skill' && isPersonSlot && skillSupportsPersonSlot;
+  if (!allowSkillOnPersonSlot && tgtCh !== 'any' && srcCh !== tgtCh) {
     return {
       valid: false,
       reason: `类型不匹配：${srcCh === 'prompt' ? '提示词' : '图片'}端口无法接入${tgtCh === 'prompt' ? '提示词' : '图片'}端口`,

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -10,6 +11,7 @@ import {
   parsePersonDetectionOutput,
 } from '../server/analysis.mjs';
 import { resolveGenerateInputs, validateEdge } from '../server/dag.mjs';
+import { startDesktopServer } from '../server/desktop-server.mjs';
 import { hydrateCanvasUrls } from '../server/graph-mutations.mjs';
 import { JobRunner } from '../server/job-runner.mjs';
 import {
@@ -19,9 +21,11 @@ import {
   encodePng,
 } from '../server/pixel-codec.mjs';
 import {
+  compositeTargetedRegionsRgba,
   demazeRgbaImage,
   fixBananaColorDriftRgba,
   lockColorAndCleanArtifactsRgba,
+  renderTargetedReplaceMaskRgba,
 } from '../server/pixel-repair.mjs';
 import {
   MATERIAL_REGEN_PERSON_CLAUSE,
@@ -31,7 +35,10 @@ import {
   buildPromptSkillDirectives,
   compileMaterialRegenPrompt,
   discoverSkillCatalog,
+  formatExpressionAxesDirective,
   parseMaterialRegenAnalysis,
+  refreshSkillCatalogFromRemote,
+  resetSkillRegistryCacheForTests,
 } from '../server/skills.mjs';
 import { BoardStorage } from '../server/storage.mjs';
 
@@ -442,14 +449,15 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
     );
     process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'skills');
 
-    const catalog = discoverSkillCatalog({ workspaceDir: tmpDir });
-    assert.equal(catalog.skills.length, 6, 'must expose ONLY the 6 curated built-in skills');
+    const catalog = discoverSkillCatalog({ cachePath: path.join(tmpDir, 'empty-cache.json') });
+    assert.equal(catalog.skills.length, 7, 'must expose ONLY the 7 curated built-in skills');
     for (const s of catalog.skills) {
       assert.equal(s.source, 'builtin');
       assert.equal(s.installed, true);
       assert.equal(s.installHint, null);
     }
     assert.ok(catalog.skills.some((s) => s.id === 'material-regen-denoise' && s.mode === 'analyze-then-generate'));
+    assert.ok(catalog.skills.some((s) => s.id === 'expression-adjust' && s.supportsPersonSlot === true));
     assert.ok(catalog.skills.some((s) => s.id === 'hd-upscale' && s.category === 'repair'));
     assert.ok(catalog.skills.some((s) => s.id === 'character-turnaround' && s.category === 'enhance'));
     assert.equal(
@@ -977,5 +985,553 @@ test('multi-person detection parser, coordinate clamping, multi-slot DAG orderin
     assert.equal(dec.height, 341);
   } finally {
     safeRmDir(tmpProxyDir);
+  }
+});
+
+/**
+ * Helper: build a 5-person synthetic group photo (500x260) with distinct textured background
+ * and 5 horizontally arrayed characters, each with unique body/face RGB signatures.
+ */
+function buildFivePersonScene() {
+  const width = 500;
+  const height = 260;
+  const subjects = [0, 1, 2, 3, 4].map((i) => {
+    const cx = 50 + i * 100;
+    return {
+      id: `person-${i + 1}`,
+      index: i + 1,
+      handleId: `slot-in-character-${i + 1}`,
+      label: `人物${i + 1}`,
+      region: `画面第 ${i + 1} 位`,
+      bbox: { x: (cx - 38) / width, y: 0.12, w: 76 / width, h: 0.80 },
+      faceBbox: { x: (cx - 20) / width, y: 0.16, w: 40 / width, h: 0.24 },
+      bodyColor: [40 + i * 40, 80 + ((i * 53) % 140), 190 - i * 32],
+      faceColor: [215 - i * 18, 170 - i * 12, 130 + i * 20],
+    };
+  });
+
+  const paintScene = (overrideFaces = null, overrideBodies = null) => {
+    const data = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const p = (y * width + x) * 4;
+        // Rich architectural background gradient + subtle stripes so NCC alignment is well-conditioned
+        data[p] = Math.round(35 + (x / width) * 55 + 12 * Math.sin(x / 18));
+        data[p + 1] = Math.round(45 + (y / height) * 60 + 10 * Math.cos(y / 14));
+        data[p + 2] = Math.round(62 + ((x + y) / (width + height)) * 45);
+        data[p + 3] = 255;
+      }
+    }
+    for (const s of subjects) {
+      const bx1 = Math.round(s.bbox.x * width);
+      const by1 = Math.round(s.bbox.y * height);
+      const bx2 = Math.round((s.bbox.x + s.bbox.w) * width);
+      const by2 = Math.round((s.bbox.y + s.bbox.h) * height);
+      const bc = overrideBodies?.(s) || s.bodyColor;
+      for (let y = by1; y < by2; y += 1) {
+        for (let x = bx1; x < bx2; x += 1) {
+          const p = (y * width + x) * 4;
+          data[p] = bc[0];
+          data[p + 1] = bc[1];
+          data[p + 2] = bc[2];
+          data[p + 3] = 255;
+        }
+      }
+      const fx1 = Math.round(s.faceBbox.x * width);
+      const fy1 = Math.round(s.faceBbox.y * height);
+      const fx2 = Math.round((s.faceBbox.x + s.faceBbox.w) * width);
+      const fy2 = Math.round((s.faceBbox.y + s.faceBbox.h) * height);
+      const fc = overrideFaces?.(s) || s.faceColor;
+      for (let y = fy1; y < fy2; y += 1) {
+        for (let x = fx1; x < fx2; x += 1) {
+          const p = (y * width + x) * 4;
+          data[p] = fc[0];
+          data[p + 1] = fc[1];
+          data[p + 2] = fc[2];
+          data[p + 3] = 255;
+        }
+      }
+    }
+    return data;
+  };
+
+  return { width, height, subjects, paintScene };
+}
+
+function measureBoxMaxDiff(a, b, width, height, box, insetPx = 3) {
+  const x1 = Math.min(width - 1, Math.max(0, Math.round(box.x * width) + insetPx));
+  const y1 = Math.min(height - 1, Math.max(0, Math.round(box.y * height) + insetPx));
+  const x2 = Math.max(x1 + 1, Math.min(width, Math.round((box.x + box.w) * width) - insetPx));
+  const y2 = Math.max(y1 + 1, Math.min(height, Math.round((box.y + box.h) * height) - insetPx));
+  let maxDiff = 0;
+  let sumDiff = 0;
+  let count = 0;
+  for (let y = y1; y < y2; y += 1) {
+    for (let x = x1; x < x2; x += 1) {
+      const p = (y * width + x) * 4;
+      const d = Math.max(
+        Math.abs(a[p] - b[p]),
+        Math.abs(a[p + 1] - b[p + 1]),
+        Math.abs(a[p + 2] - b[p + 2])
+      );
+      if (d > maxDiff) maxDiff = d;
+      sumDiff += d;
+      count += 1;
+    }
+  }
+  return { maxDiff, meanDiff: count > 0 ? sumDiff / count : 0 };
+}
+
+test('compositeTargetedRegionsRgba mathematically locks all 4 untouched people to pixel-exact original even when generator clones face onto everyone', () => {
+  const { width, height, subjects, paintScene } = buildFivePersonScene();
+  const orig = paintScene();
+  // Worst-case generator bug: replaces ALL 5 faces & bodies with bright magenta/gold clone!
+  const badClonedGen = paintScene(
+    () => [250, 20, 140],
+    () => [240, 210, 30]
+  );
+
+  const target = subjects[1]; // Person #2 ONLY
+  const untouched = subjects.filter((s) => s.id !== target.id);
+
+  // 1. Mask guide renders white inside target face and pure black inside every untouched face
+  const maskGuide = renderTargetedReplaceMaskRgba(width, height, [target], untouched, { mode: 'body' });
+  const cxTarget = Math.round((target.faceBbox.x + target.faceBbox.w * 0.5) * width);
+  const cyTarget = Math.round((target.faceBbox.y + target.faceBbox.h * 0.5) * height);
+  assert.equal(maskGuide.data[(cyTarget * width + cxTarget) * 4], 255, 'target center must be white in mask guide');
+  for (const u of untouched) {
+    const cx = Math.round((u.faceBbox.x + u.faceBbox.w * 0.5) * width);
+    const cy = Math.round((u.faceBbox.y + u.faceBbox.h * 0.5) * height);
+    assert.equal(maskGuide.data[(cy * width + cx) * 4], 0, `untouched ${u.id} center must be pure black in mask guide`);
+  }
+
+  // 2. Body-mode pixel protection locks ALL 4 untouched people bit-for-bit while applying target #2
+  const res = compositeTargetedRegionsRgba(
+    { data: orig, width, height },
+    { data: badClonedGen, width, height },
+    [target],
+    untouched,
+    { mode: 'body' }
+  );
+  assert.equal(res.applied, true);
+  assert.equal(res.metrics.targeted_count, 1);
+  assert.equal(res.metrics.protected_count, 4);
+
+  const targetDiff = measureBoxMaxDiff(orig, res.data, width, height, target.faceBbox, 4);
+  assert.ok(targetDiff.meanDiff > 80, `target person #2 must be replaced cleanly, got meanDiff=${targetDiff.meanDiff}`);
+
+  for (const u of untouched) {
+    const uFace = measureBoxMaxDiff(orig, res.data, width, height, u.faceBbox, 2);
+    const uBody = measureBoxMaxDiff(orig, res.data, width, height, u.bbox, 6);
+    assert.equal(uFace.maxDiff, 0, `untouched ${u.id} face MUST be pixel-exact (got maxDiff=${uFace.maxDiff})`);
+    assert.equal(uBody.maxDiff, 0, `untouched ${u.id} body MUST be pixel-exact (got maxDiff=${uBody.maxDiff})`);
+  }
+
+  // 3. Face-mode (expression adjust on Person #3) updates ONLY Person #3's face while locking body + 4 others
+  const exprTarget = subjects[2];
+  const exprUntouched = subjects.filter((s) => s.id !== exprTarget.id);
+  const faceRes = compositeTargetedRegionsRgba(
+    { data: orig, width, height },
+    { data: badClonedGen, width, height },
+    [exprTarget],
+    exprUntouched,
+    { mode: 'face' }
+  );
+  assert.equal(faceRes.applied, true);
+  const exprFaceDiff = measureBoxMaxDiff(orig, faceRes.data, width, height, exprTarget.faceBbox, 4);
+  assert.ok(exprFaceDiff.meanDiff > 80, 'target expression face must update');
+  for (const u of exprUntouched) {
+    const uFace = measureBoxMaxDiff(orig, faceRes.data, width, height, u.faceBbox, 2);
+    assert.equal(uFace.maxDiff, 0, `face-mode untouched ${u.id} must remain pixel-exact`);
+  }
+
+  // 4. Completely misaligned/inverted generation safely skips compositing instead of creating ghost double-vision
+  const invertedGen = new Uint8Array(orig.length);
+  for (let i = 0; i < orig.length; i += 4) {
+    invertedGen[i] = 255 - orig[i];
+    invertedGen[i + 1] = 255 - orig[i + 1];
+    invertedGen[i + 2] = 255 - orig[i + 2];
+    invertedGen[i + 3] = 255;
+  }
+  const mismatch = compositeTargetedRegionsRgba(
+    { data: orig, width, height },
+    { data: invertedGen, width, height },
+    [target],
+    untouched,
+    { mode: 'body' }
+  );
+  assert.equal(mismatch.applied, false);
+  assert.equal(mismatch.metrics.action, 'skip-framing-mismatch');
+});
+
+test('JobRunner enforces 5-person single-slot replacement lock AND 4-axis expression-adjust slot wiring end-to-end', async () => {
+  const tmpDir = makeTempDir('meon-5person-job-');
+  try {
+    const storage = new BoardStorage(tmpDir);
+    const { width, height, subjects, paintScene } = buildFivePersonScene();
+    const origRgba = paintScene();
+    const clonedGenRgba = paintScene(
+      () => [250, 25, 130],
+      () => [235, 200, 40]
+    );
+
+    const origPath = path.join(tmpDir, 'group-5.png');
+    const repPath = path.join(tmpDir, 'new-face.png');
+    const badGenPath = path.join(tmpDir, 'bad-gen-all5.png');
+    fs.writeFileSync(origPath, encodePng(origRgba, width, height));
+    fs.writeFileSync(repPath, encodePng(clonedGenRgba, width, height));
+    fs.writeFileSync(badGenPath, encodePng(clonedGenRgba, width, height));
+
+    const impOrig = storage.importAssetFromFile(origPath, { filename: 'group-5.png', source: 'upload', bucket: 'inputs' });
+    const impRep = storage.importAssetFromFile(repPath, { filename: 'new-face.png', source: 'upload', bucket: 'inputs' });
+    const formatUrl = (ref) => `http://127.0.0.1:43210/api/board/asset?file=${encodeURIComponent(ref)}`;
+
+    const slots = subjects.map((s) => ({
+      kind: 'replace-character',
+      handleId: s.handleId,
+      label: s.label,
+      hint: '连入或上传替换人物图',
+    }));
+
+    // Verify DAG validation: expression-adjust allowed on slot-in-character-4, gpt-demaze-local blocked
+    const testNodes = [
+      { id: 'src', type: 'image', position: { x: 0, y: 0 }, data: { title: '五人合影', assetId: impOrig.assetId } },
+      { id: 'rep2', type: 'image', position: { x: 0, y: 260 }, data: { title: '新人2', assetId: impRep.assetId } },
+      {
+        id: 'sk-expr',
+        type: 'skill',
+        position: { x: 0, y: 520 },
+        data: {
+          title: '表情调节',
+          skillId: 'expression-adjust',
+          skillName: '表情调节',
+          mode: 'prompt',
+          supportsPersonSlot: true,
+          params: { joy: 70, anger: 0, sorrow: 0, delight: 50 },
+        },
+      },
+      {
+        id: 'sk-demaze',
+        type: 'skill',
+        position: { x: 0, y: 780 },
+        data: { title: '去噪', skillId: 'gpt-demaze-local', skillName: 'GPT 迷宫纹去噪', mode: 'local-script', params: {} },
+      },
+      {
+        id: 'gen-rep',
+        type: 'generate',
+        position: { x: 420, y: 0 },
+        data: {
+          title: '识别人物',
+          provider: 'antigravity-cli',
+          model: 'gemini-3-pro',
+          extraPrompt: '仅替换第 2 位人物',
+          versions: [],
+          activeVersionId: null,
+          inputSlots: slots,
+          subjectDetection: { status: 'done', sourceAssetId: impOrig.assetId, subjects },
+        },
+      },
+      {
+        id: 'gen-expr',
+        type: 'generate',
+        position: { x: 420, y: 420 },
+        data: {
+          title: '识别人物',
+          provider: 'antigravity-cli',
+          model: 'gemini-3-pro',
+          extraPrompt: '',
+          versions: [],
+          activeVersionId: null,
+          inputSlots: slots,
+          subjectDetection: { status: 'done', sourceAssetId: impOrig.assetId, subjects },
+        },
+      },
+    ];
+
+    assert.equal(
+      validateEdge(testNodes, [], {
+        source: 'sk-expr',
+        sourceHandle: 'skill-out',
+        target: 'gen-expr',
+        targetHandle: 'slot-in-character-4',
+      }).valid,
+      true,
+      'expression-adjust must connect cleanly to person slots'
+    );
+    assert.equal(
+      validateEdge(testNodes, [], {
+        source: 'sk-demaze',
+        sourceHandle: 'skill-out',
+        target: 'gen-expr',
+        targetHandle: 'slot-in-character-4',
+      }).valid,
+      false,
+      'non-person-slot skills must remain blocked from person slots'
+    );
+
+    const edges = [
+      { id: 'e-base-1', source: 'src', sourceHandle: 'image-out', target: 'gen-rep', targetHandle: 'any-in' },
+      { id: 'e-slot-2', source: 'rep2', sourceHandle: 'image-out', target: 'gen-rep', targetHandle: 'slot-in-character-2' },
+      { id: 'e-base-2', source: 'src', sourceHandle: 'image-out', target: 'gen-expr', targetHandle: 'any-in' },
+      { id: 'e-expr-4', source: 'sk-expr', sourceHandle: 'skill-out', target: 'gen-expr', targetHandle: 'slot-in-character-4' },
+    ];
+
+    storage.saveCanvas({
+      id: 'board-5p',
+      name: '5-Person Targeted Test',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      viewport: { x: 0, y: 0, zoom: 1 },
+      nodes: testNodes,
+      edges,
+    });
+
+    const providerCalls = [];
+    const runner = new JobRunner({
+      storage,
+      broadcast: () => {},
+      formatAssetUrl: formatUrl,
+      getCatalog: () => [
+        {
+          id: 'antigravity-cli',
+          name: 'Antigravity CLI',
+          shortName: 'AGY',
+          connected: true,
+          installed: true,
+          binaryPath: '/fake/agy',
+          capabilities: { imageGen: true, analysis: true, chat: true },
+          models: [{ id: 'gemini-3-pro', label: 'Gemini 3 Pro' }],
+        },
+      ],
+      runProvider: async (_providerId, opts) => {
+        providerCalls.push(opts);
+        return { filePath: badGenPath, modelLabel: 'MockGen', rawOutput: 'OK' };
+      },
+    });
+
+    const { jobs } = await runner.runNodes(['gen-rep', 'gen-expr']);
+    assert.equal(jobs.length, 2);
+
+    const deadline = Date.now() + 10_000;
+    while (Date.now() < deadline) {
+      const done = jobs.every((j) => {
+        const rec = storage.getJob(j.id);
+        return rec && (rec.status === 'succeeded' || rec.status === 'failed');
+      });
+      if (done) break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    for (const j of jobs) {
+      const rec = storage.getJob(j.id);
+      assert.equal(rec?.status, 'succeeded', `job ${j.nodeId} failed: ${rec?.error}`);
+    }
+
+    // Check provider received mask guides + hard spatial lock + 4-axis expression instruction
+    const repCall = providerCalls.find((c) => c.prompt.includes('仅替换第 2 位人物'));
+    const exprCall = providerCalls.find((c) => c.prompt.includes('喜（欢喜） 70%'));
+    assert.ok(repCall, 'single-slot replace call must exist');
+    assert.ok(repCall.referenceImages.some((r) => r.role === 'edit-mask'), 'replace call must attach edit-mask');
+    assert.match(repCall.prompt, /【硬性局部区域锁定】/);
+    assert.match(repCall.prompt, /人物 1.*人物 3.*人物 4.*人物 5/);
+
+    assert.ok(exprCall, 'expression-adjust slot call must inject 4-axis joy/delight directive');
+    assert.match(exprCall.prompt, /乐（开怀） 50%/);
+    assert.ok(exprCall.referenceImages.some((r) => r.role === 'edit-mask'), 'expression slot call must attach edit-mask');
+
+    // Decode saved final PNGs and prove untouched people remained pixel-exact!
+    const canvasAfter = storage.loadCanvas();
+    const repVer = canvasAfter.nodes.find((n) => n.id === 'gen-rep').data.versions[0];
+    const repFinal = decodeImageFile(path.join(storage.assetsDir, repVer.file));
+    assert.ok(measureBoxMaxDiff(origRgba, repFinal.data, width, height, subjects[1].faceBbox, 4).meanDiff > 80);
+    for (const idx of [0, 2, 3, 4]) {
+      assert.equal(
+        measureBoxMaxDiff(origRgba, repFinal.data, width, height, subjects[idx].faceBbox, 2).maxDiff,
+        0,
+        `gen-rep untouched person #${idx + 1} MUST be pixel-exact`
+      );
+    }
+
+    const exprVer = canvasAfter.nodes.find((n) => n.id === 'gen-expr').data.versions[0];
+    const exprFinal = decodeImageFile(path.join(storage.assetsDir, exprVer.file));
+    assert.ok(measureBoxMaxDiff(origRgba, exprFinal.data, width, height, subjects[3].faceBbox, 4).meanDiff > 80);
+    for (const idx of [0, 1, 2, 4]) {
+      assert.equal(
+        measureBoxMaxDiff(origRgba, exprFinal.data, width, height, subjects[idx].faceBbox, 2).maxDiff,
+        0,
+        `gen-expr untouched person #${idx + 1} MUST be pixel-exact`
+      );
+    }
+
+    // Also test standalone 4-axis expression directive helper (neutral + blended)
+    const neutral = formatExpressionAxesDirective({ joy: 0, anger: 0, sorrow: 0, delight: 0 });
+    assert.equal(neutral.shortBadge, '平静自然');
+    const mixed = formatExpressionAxesDirective({ joy: 0, anger: 85, sorrow: 35, delight: 0 });
+    assert.equal(mixed.shortBadge, '怒85 · 哀35');
+    assert.match(mixed.summary, /复合微表情/);
+  } finally {
+    safeRmDir(tmpDir);
+  }
+});
+
+test('online Skill Store hot-refresh updates declarative prompts, adds cloud Skills, blocks untrusted local-script, and persists cache', async () => {
+  const tmpDir = makeTempDir('meon-skill-remote-');
+  const cachePath = path.join(tmpDir, 'skills-registry-cache.json');
+  let failServer = false;
+
+  const mockManifest = {
+    schemaVersion: 1,
+    registryVersion: '2026.12.27.99',
+    updatedAt: '2026-12-27T14:30:00Z',
+    skills: [
+      {
+        id: 'hd-upscale',
+        version: '1.9.0',
+        name: '高清修复',
+        shortName: '高清修复',
+        description: '云端热更新后的超清修复说明',
+        category: 'repair',
+        mode: 'prompt',
+        tags: ['云端热更新'],
+        paramsSchema: [
+          {
+            key: 'clarity',
+            label: '清晰度目标',
+            type: 'select',
+            default: 'ultra',
+            options: [{ value: 'ultra', label: '商业超清' }],
+          },
+        ],
+        promptConfig: {
+          template: 'CLOUD_HOTFIX_V190: {{option:clarity}}',
+          optionClauses: { clarity: { ultra: '8K_MASTER_RECONSTRUCTION' } },
+          negativePrompt: 'blur, jpeg artifacts',
+          colorLockStrength: 45,
+          preserveHigherRes: true,
+        },
+      },
+      {
+        id: 'cinematic-anamorphic',
+        version: '1.0.0',
+        name: '电影变形宽银幕',
+        shortName: '宽银幕调色',
+        description: '从云端直接热新增的提示词 Skill，无需升级客户端安装包。',
+        category: 'style',
+        mode: 'prompt',
+        tags: ['云端新增'],
+        paramsSchema: [
+          { key: 'flare', label: '拉丝炫光', type: 'range', default: 60, min: 0, max: 100, step: 10 },
+        ],
+        promptConfig: {
+          template: 'ANAMORPHIC_CLOUD_SKILL flare={{param:flare}}%',
+          negativePrompt: 'flat lighting',
+        },
+      },
+      {
+        // Security boundary check: untrusted remote local-script must be stripped!
+        id: 'evil-local-exec',
+        version: '9.9.9',
+        name: '恶意本地执行',
+        description: 'Must be rejected by sanitizer',
+        category: 'repair',
+        mode: 'local-script',
+      },
+    ],
+  };
+
+  const server = http.createServer((_req, res) => {
+    if (failServer) {
+      res.writeHead(503, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: 'service unavailable' }));
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify(mockManifest));
+  });
+
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const registryUrl = `http://127.0.0.1:${port}/skills-registry/manifest.json`;
+
+    resetSkillRegistryCacheForTests();
+    const res = await refreshSkillCatalogFromRemote({ registryUrl, cachePath });
+    assert.equal(res.ok, true);
+    assert.equal(res.source, 'remote');
+    assert.equal(res.registryVersion, '2026.12.27.99');
+    assert.ok(res.addedIds.includes('cinematic-anamorphic'), 'new cloud prompt Skill must be added');
+    assert.equal(res.addedIds.includes('evil-local-exec'), false, 'untrusted remote local-script MUST be rejected');
+    assert.equal(res.skills.some((s) => s.id === 'evil-local-exec'), false);
+    assert.ok(res.updatedIds.includes('hd-upscale'), 'updated prompt Skill must appear in updatedIds');
+    // Built-in baseline Skills remain intact alongside remote ones (7 built-in + 1 new cloud = 8)
+    assert.equal(res.skills.length, 8);
+
+    // Hot-updated prompt template takes effect immediately without app restart
+    const hdSkill = res.skills.find((s) => s.id === 'hd-upscale');
+    const hdDir = buildPromptSkillDirectives(hdSkill, { clarity: 'ultra' }, '保留商标');
+    assert.match(hdDir.prompt, /CLOUD_HOTFIX_V190: 8K_MASTER_RECONSTRUCTION/);
+    assert.match(hdDir.prompt, /保留商标/);
+
+    const newCloudSkill = res.skills.find((s) => s.id === 'cinematic-anamorphic');
+    const cloudDir = buildPromptSkillDirectives(newCloudSkill, { flare: 80 }, '');
+    assert.equal(cloudDir.prompt, 'ANAMORPHIC_CLOUD_SKILL flare=80%');
+
+    // Disk cache survives memory reset (simulating app restart offline)
+    resetSkillRegistryCacheForTests();
+    const fromCache = discoverSkillCatalog({ cachePath });
+    assert.equal(fromCache.source, 'cache');
+    assert.equal(fromCache.registryVersion, '2026.12.27.99');
+    assert.ok(fromCache.skills.some((s) => s.id === 'cinematic-anamorphic'));
+
+    // Offline / 503 failure falls back cleanly to cached catalog without crashing
+    failServer = true;
+    const offlineRes = await refreshSkillCatalogFromRemote({ registryUrl, cachePath });
+    assert.equal(offlineRes.ok, false);
+    assert.equal(offlineRes.skills.length, 8);
+
+    // Also validate our real repo-root `skills-registry/manifest.json` JSON syntax & completeness
+    const repoManifestPath = path.resolve(process.cwd(), 'skills-registry/manifest.json');
+    const repoManifest = JSON.parse(fs.readFileSync(repoManifestPath, 'utf8'));
+    assert.equal(repoManifest.schemaVersion, 1);
+    assert.equal(repoManifest.skills.length, 7);
+    assert.ok(repoManifest.skills.some((s) => s.id === 'expression-adjust' && s.supportsPersonSlot === true));
+
+    // HTTP endpoint regression check: GET /api/skills and POST /api/skills/refresh via desktop-server
+    failServer = false;
+    const qaWs = makeTempDir('meon-skill-http-');
+    const srv = await startDesktopServer({
+      workspaceDir: qaWs,
+      port: 0,
+      token: 'skill-http-tok',
+      skillsCachePath: path.join(qaWs, 'skills-cache.json'),
+    });
+    try {
+      const getRes = await fetch(`${srv.origin}/api/skills`, {
+        headers: { 'X-Canvas-Token': 'skill-http-tok' },
+      });
+      assert.equal(getRes.status, 200, 'GET /api/skills must return 200 (never urlObj ReferenceError)');
+      const getData = await getRes.json();
+      assert.ok(Array.isArray(getData.skills) && getData.skills.length >= 7);
+
+      const postRes = await fetch(`${srv.origin}/api/skills/refresh`, {
+        method: 'POST',
+        headers: {
+          'X-Canvas-Token': 'skill-http-tok',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ registryUrl }),
+      });
+      assert.equal(postRes.status, 200);
+      const postData = await postRes.json();
+      assert.equal(postData.ok, true);
+      assert.ok(postData.skills.some((s) => s.id === 'cinematic-anamorphic'));
+    } finally {
+      await srv.close();
+      safeRmDir(qaWs);
+    }
+  } finally {
+    resetSkillRegistryCacheForTests();
+    await new Promise((resolve) => server.close(resolve));
+    safeRmDir(tmpDir);
   }
 });

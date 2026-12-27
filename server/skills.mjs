@@ -1,11 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { getPointerFilePath } from './config-store.mjs';
+import { atomicWriteJson, readJsonSafe } from './fs-utils.mjs';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 import {
   demazeRgbaImage,
   fixBananaColorDriftRgba,
   lockColorAndCleanArtifactsRgba,
 } from './pixel-repair.mjs';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 export const MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR =
   'completely free of ChatGPT/GPT multi-turn maze noise, worm artifacts, diagonal crosshatch, glitter speckles and dirty grain, clean artifact-free surfaces';
@@ -19,6 +25,10 @@ export const MATERIAL_REGEN_PERSON_CLAUSE =
 export const MATERIAL_REGEN_PRODUCT_CLAUSE =
   '产品精修，精准还原原图既定滤镜与色调下的产品真实颜色，展现产品真实材质质感，无杂质雾感。清除指纹、灰尘、划痕与瑕疵，让产品看起来崭新洁净；严格沿用原图的氛围滤镜、色彩分级与光影层次，仅清除不和谐的脏污阴影与 AI 噪点，高光自然通透，立体感强。';
 
+const AUDITED_LOCAL_SCRIPT_IDS = new Set(['gpt-demaze-local', 'banana-color-fix']);
+const ALLOWED_CATEGORIES = new Set(['repair', 'enhance']);
+const ALLOWED_MODES = new Set(['local-script', 'prompt', 'analyze-then-generate']);
+
 function isFileSafe(filePath) {
   if (!filePath || typeof filePath !== 'string') return false;
   try {
@@ -28,14 +38,61 @@ function isFileSafe(filePath) {
   }
 }
 
+function resolveGithubRepoFromPackage() {
+  try {
+    const raw = fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8');
+    const parsed = JSON.parse(raw);
+    const repo = String(parsed?.meonUpdate?.githubRepo || '').trim();
+    if (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return repo;
+  } catch {
+    // ignore
+  }
+  return 'heyMeons/meon-canvas';
+}
+
+export function getSkillCacheFilePath(overridePath = null) {
+  if (overridePath && typeof overridePath === 'string') return path.resolve(overridePath);
+  const envPath = process.env.MEON_SKILLS_CACHE_PATH?.trim();
+  if (envPath) return path.resolve(envPath);
+  return path.join(path.dirname(getPointerFilePath()), 'skills-registry-cache.json');
+}
+
+export function getDefaultSkillRegistryUrls(githubRepo = null) {
+  const repo =
+    typeof githubRepo === 'string' && /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(githubRepo.trim())
+      ? githubRepo.trim()
+      : resolveGithubRepoFromPackage();
+  return [
+    `https://raw.githubusercontent.com/${repo}/main/skills-registry/manifest.json`,
+    `https://cdn.jsdelivr.net/gh/${repo}@main/skills-registry/manifest.json`,
+  ];
+}
+
+function isAllowedRegistryUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (u.protocol === 'https:') return true;
+    if (
+      u.protocol === 'http:' &&
+      (u.hostname === '127.0.0.1' || u.hostname === 'localhost' || u.hostname === '::1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Curated, verified built-in Skills ONLY.
- * No local filesystem scanning and no external/unverified skill imports.
+ * Curated, verified built-in Skills snapshot (offline-first baseline).
+ * No local filesystem directory scanning and no untrusted external scripts.
  */
 function buildBuiltinCatalog() {
   return [
     {
       id: 'gpt-demaze-local',
+      version: '1.2.0',
       name: 'GPT 迷宫纹去噪',
       shortName: 'GPT 去噪',
       description:
@@ -67,6 +124,7 @@ function buildBuiltinCatalog() {
     },
     {
       id: 'material-regen-denoise',
+      version: '1.3.0',
       name: '材质重生去噪',
       shortName: '材质重生',
       description:
@@ -98,9 +156,79 @@ function buildBuiltinCatalog() {
           default: true,
         },
       ],
+      analysisConfig: {
+        bgAnchor: MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR,
+        styleLockClause: MATERIAL_REGEN_STYLE_LOCK_CLAUSE,
+        personClause: MATERIAL_REGEN_PERSON_CLAUSE,
+        productClause: MATERIAL_REGEN_PRODUCT_CLAUSE,
+        negativePrompt:
+          'ChatGPT maze noise, GPT multi-turn worm artifacts, diagonal crosshatch grid, glitter bright pixel speckles, smudged waxy surface, dirty muddy artifacts, fingerprints, dust, scratches, oversharpening halos, compression artifacts, stripped atmospheric filter, flattened neutral studio lighting, desaturated color grading',
+        colorLockStrength: 72,
+      },
+    },
+    {
+      id: 'expression-adjust',
+      version: '1.0.0',
+      name: '表情调节',
+      shortName: '表情调节',
+      description:
+        '喜怒哀乐四轴精细调节人物面部表情：拖动四个情绪轴权重自由组合微表情或强烈情绪；既可直接连到普通图片节点，也可连入「识别人物」的指定人物插槽定向修改其中某一位人物的表情（其余人物与原貌 100% 锁定不动）。',
+      category: 'enhance',
+      mode: 'prompt',
+      source: 'builtin',
+      installed: true,
+      installHint: null,
+      skillDir: null,
+      supportsPersonSlot: true,
+      tags: ['喜怒哀乐四轴', '可连人物插槽', '身份零漂移'],
+      paramsSchema: [
+        {
+          key: 'joy',
+          label: '喜 · 欢喜',
+          type: 'range',
+          default: 40,
+          min: 0,
+          max: 100,
+          step: 5,
+        },
+        {
+          key: 'anger',
+          label: '怒 · 愤怒',
+          type: 'range',
+          default: 0,
+          min: 0,
+          max: 100,
+          step: 5,
+        },
+        {
+          key: 'sorrow',
+          label: '哀 · 哀伤',
+          type: 'range',
+          default: 0,
+          min: 0,
+          max: 100,
+          step: 5,
+        },
+        {
+          key: 'delight',
+          label: '乐 · 开怀',
+          type: 'range',
+          default: 0,
+          min: 0,
+          max: 100,
+          step: 5,
+        },
+      ],
+      promptConfig: {
+        negativePrompt:
+          'altered identity, different person, changed face structure, changed hairstyle, changed clothing, changed background, distorted teeth, uncanny eyes, altered lighting, altered color grading',
+        preferCrossModel: false,
+        colorLockStrength: 0,
+      },
     },
     {
       id: 'hd-upscale',
+      version: '1.1.0',
       name: '高清修复',
       shortName: '高清修复',
       description:
@@ -131,9 +259,27 @@ function buildBuiltinCatalog() {
           default: true,
         },
       ],
+      promptConfig: {
+        template:
+          '对 @图1 进行高保真高清修复与画质锐化增强，严格保持原图构图、人物五官、服饰细节、艺术画风、滤镜色调与光影关系完全一致，绝不改变原图色彩与氛围。{{option:clarity}}',
+        optionClauses: {
+          clarity: {
+            natural: '适度提升清晰度与微纹理，保留柔和自然的光学过渡，避免过度锐化。',
+            high: '显著提升边缘锐度、材质微纹理与画面通透清晰度，彻底消除模糊、噪点与压缩伪影。',
+            ultra: '极致还原高频细节、发丝纹理、织物针脚、金属棱角与通透锐度，达到商业印刷级超清画质。',
+          },
+        },
+        negativePrompt:
+          'blurry, out of focus, low resolution, jpeg compression artifacts, muddy texture, halo oversharpening, altered face, altered color grading, washed out filter',
+        preferCrossModel: false,
+        colorLockParamKey: 'lockColor',
+        colorLockStrength: 45,
+        preserveHigherRes: true,
+      },
     },
     {
       id: 'character-turnaround',
+      version: '1.1.0',
       name: '角色三视图',
       shortName: '三视图',
       description:
@@ -168,9 +314,29 @@ function buildBuiltinCatalog() {
           ],
         },
       ],
+      promptConfig: {
+        template:
+          '基于 @图1 中的角色生成标准角色设定三视图（Character Turnaround Sheet），在同一张横向宽画幅画面中清晰并排呈现「正面」「正侧面」「背面」三个完整全身视角（从头顶到鞋底完整入画），{{option:poseStyle}}，{{option:bgStyle}}；严格保持 @图1 角色的五官长相、发型发色、服装结构、材质纹理、配饰道具、配色与头身比例在三个视角下 100% 一致，无多余文字水印。',
+        optionClauses: {
+          bgStyle: {
+            white: '干净纯白色无影棚背景',
+            neutral: '简洁均匀浅中性灰纯色背景',
+            dark: '干净均匀深灰色设定棚拍背景',
+          },
+          poseStyle: {
+            standing: '自然端正全身站立姿势',
+            'a-pose': '标准对称 A-Pose 全身站立姿势（双臂自然微张便于建模与服装观察）',
+          },
+        },
+        negativePrompt:
+          'cropped feet, cropped head, inconsistent outfit, different face across views, cluttered background, watermark, messy text labels, extra limbs',
+        preferCrossModel: false,
+        colorLockStrength: 0,
+      },
     },
     {
       id: 'gpt-clean-redraw',
+      version: '1.1.0',
       name: 'GPT 去噪洗图',
       shortName: '指令洗图',
       description:
@@ -201,9 +367,26 @@ function buildBuiltinCatalog() {
           default: true,
         },
       ],
+      promptConfig: {
+        template:
+          'STRICT STYLE & ATMOSPHERE LOCK: preserve 100% of @图1 original art style, atmospheric filter, color grading, tint, dramatic/colored lighting, contrast, bokeh, and vignette — NEVER normalize or flatten atmospheric lighting/filters into generic neutral studio photography. {{option:detailLevel}}',
+        optionClauses: {
+          detailLevel: {
+            '1': 'Clean up and denoise @图1 at detail_level 1 (Clean Simplified): preserve exact composition, subject identity, pose, filter mood, lighting, and color grading, while strongly eliminating ChatGPT/GPT multi-turn diagonal maze/worm noise, tiny speckles, glitter-like bright dots, oversharpening halos, and dirty micro-shading. Render skin, fabric, gradients, and backgrounds cleanly within the original style.',
+            '2': 'Clean up and denoise @图1 at detail_level 2 (Balanced Detail): preserve original composition, subject identity, art style, filter color grading, atmospheric lighting, and scene layout, while removing ONLY ChatGPT/GPT multi-turn maze/worm micro-texture noise, tiny bright speckles, dirty artifacts, and muddy smudging. Keep natural style texture readable with clean transitions.',
+            '3': 'Clean up and denoise @图1 at detail_level 3 (Rich Detail): strictly preserve original composition, fine authentic material texture, art style, filter mood, subject identity, text, and lighting, while selectively removing ONLY artificial ChatGPT/GPT multi-turn labyrinth/maze artifacts, random bright pixel specks, and harsh oversharpened micro-grain.',
+          },
+        },
+        negativePrompt:
+          'ChatGPT maze noise, GPT worm artifacts, diagonal crosshatch, glitter speckles, oversharpened halos, dirty artifacts, flattened neutral lighting, stripped color filter',
+        preferCrossModelParamKey: 'preferCrossModel',
+        preferCrossModel: true,
+        colorLockStrength: 72,
+      },
     },
     {
       id: 'banana-color-fix',
+      version: '1.1.0',
       name: 'Banana 偏粉校色',
       shortName: '偏粉校色',
       description:
@@ -236,25 +419,468 @@ function buildBuiltinCatalog() {
   ];
 }
 
+function sanitizeParamSchemaItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const key = String(raw.key || '').trim();
+  const label = String(raw.label || '').trim();
+  const type = String(raw.type || '').trim();
+  if (!key || !label || !['range', 'select', 'toggle'].includes(type)) return null;
+
+  if (type === 'range') {
+    const min = Number.isFinite(Number(raw.min)) ? Number(raw.min) : 0;
+    const max = Number.isFinite(Number(raw.max)) ? Number(raw.max) : 100;
+    const step = Number.isFinite(Number(raw.step)) && Number(raw.step) > 0 ? Number(raw.step) : 5;
+    const def = Number.isFinite(Number(raw.default)) ? Number(raw.default) : min;
+    return { key, label, type, default: Math.max(min, Math.min(max, def)), min, max, step };
+  }
+  if (type === 'toggle') {
+    return { key, label, type, default: Boolean(raw.default) };
+  }
+  const options = Array.isArray(raw.options)
+    ? raw.options
+        .filter((o) => o && typeof o === 'object' && o.value !== undefined && o.label)
+        .map((o) => ({ value: String(o.value), label: String(o.label).trim() }))
+    : [];
+  if (options.length === 0) return null;
+  const def = options.some((o) => o.value === String(raw.default))
+    ? String(raw.default)
+    : options[0].value;
+  return { key, label, type, default: def, options };
+}
+
+function sanitizePromptConfig(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  if (typeof raw.template === 'string' && raw.template.trim()) {
+    out.template = raw.template.trim();
+  }
+  if (raw.optionClauses && typeof raw.optionClauses === 'object') {
+    const clauses = {};
+    for (const [k, map] of Object.entries(raw.optionClauses)) {
+      if (!map || typeof map !== 'object') continue;
+      const cleanMap = {};
+      for (const [optVal, text] of Object.entries(map)) {
+        if (typeof text === 'string' && text.trim()) {
+          cleanMap[String(optVal)] = text.trim();
+        }
+      }
+      if (Object.keys(cleanMap).length > 0) clauses[String(k)] = cleanMap;
+    }
+    if (Object.keys(clauses).length > 0) out.optionClauses = clauses;
+  }
+  if (typeof raw.negativePrompt === 'string') {
+    out.negativePrompt = raw.negativePrompt.trim();
+  }
+  if (typeof raw.preferCrossModel === 'boolean') {
+    out.preferCrossModel = raw.preferCrossModel;
+  }
+  if (typeof raw.preferCrossModelParamKey === 'string' && raw.preferCrossModelParamKey.trim()) {
+    out.preferCrossModelParamKey = raw.preferCrossModelParamKey.trim();
+  }
+  if (typeof raw.colorLockParamKey === 'string' && raw.colorLockParamKey.trim()) {
+    out.colorLockParamKey = raw.colorLockParamKey.trim();
+  }
+  if (Number.isFinite(Number(raw.colorLockStrength))) {
+    out.colorLockStrength = Math.max(0, Math.min(100, Number(raw.colorLockStrength)));
+  }
+  if (typeof raw.preserveHigherRes === 'boolean') {
+    out.preserveHigherRes = raw.preserveHigherRes;
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function sanitizeAnalysisConfig(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const out = {};
+  for (const field of [
+    'bgAnchor',
+    'styleLockClause',
+    'personClause',
+    'productClause',
+    'negativePrompt',
+  ]) {
+    if (typeof raw[field] === 'string' && raw[field].trim()) {
+      out[field] = raw[field].trim();
+    }
+  }
+  if (Number.isFinite(Number(raw.colorLockStrength))) {
+    out.colorLockStrength = Math.max(0, Math.min(100, Number(raw.colorLockStrength)));
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 /**
- * Return ONLY the curated, verified built-in Skill catalog.
+ * Strictly validate a remote skill entry from `skills-registry/manifest.json`.
+ * Never accepts arbitrary remote executable code or unknown local-script engines.
  */
-export function discoverSkillCatalog() {
+function sanitizeRemoteSkill(raw, builtinMap) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  if (!/^[a-z0-9][a-z0-9-]{1,63}$/.test(id)) return null;
+
+  const existing = builtinMap.get(id) || null;
+  const mode = ALLOWED_MODES.has(String(raw.mode || ''))
+    ? String(raw.mode)
+    : existing?.mode || null;
+  if (!mode) return null;
+
+  // Security boundary: remote registry cannot introduce unaudited local-script engines
+  if (mode === 'local-script' && !AUDITED_LOCAL_SCRIPT_IDS.has(id)) {
+    return null;
+  }
+
+  const name = String(raw.name || existing?.name || '').trim().slice(0, 48);
+  const shortName = String(raw.shortName || name || existing?.shortName || '').trim().slice(0, 24);
+  const description = String(raw.description || existing?.description || '').trim().slice(0, 420);
+  const category = ALLOWED_CATEGORIES.has(String(raw.category || ''))
+    ? String(raw.category)
+    : existing?.category || 'enhance';
+  if (!name || !description) return null;
+
+  const promptConfig = sanitizePromptConfig(raw.promptConfig) || existing?.promptConfig || null;
+  const analysisConfig = sanitizeAnalysisConfig(raw.analysisConfig) || existing?.analysisConfig || null;
+
+  // Brand-new remote prompt skills must provide a declarative template
+  if (!existing && mode === 'prompt' && !promptConfig?.template && id !== 'expression-adjust') {
+    return null;
+  }
+
+  const paramsSchema = Array.isArray(raw.paramsSchema)
+    ? raw.paramsSchema.map(sanitizeParamSchemaItem).filter(Boolean)
+    : existing?.paramsSchema || [];
+
+  const tags = Array.isArray(raw.tags)
+    ? raw.tags
+        .map((t) => String(t || '').trim())
+        .filter(Boolean)
+        .slice(0, 5)
+    : existing?.tags || ['云端同步'];
+
+  const version = String(raw.version || existing?.version || '1.0.0').trim().slice(0, 32);
+
   return {
-    skills: buildBuiltinCatalog(),
+    id,
+    version,
+    name,
+    shortName,
+    description,
+    category,
+    mode,
+    source: existing ? 'builtin' : 'remote',
+    syncedFromCloud: true,
+    installed: true,
+    installHint: null,
+    skillDir: null,
+    supportsPersonSlot:
+      typeof raw.supportsPersonSlot === 'boolean'
+        ? raw.supportsPersonSlot
+        : Boolean(existing?.supportsPersonSlot),
+    tags,
+    paramsSchema,
+    ...(promptConfig ? { promptConfig } : {}),
+    ...(analysisConfig ? { analysisConfig } : {}),
   };
 }
 
-export function findSkillInCatalog(skillId) {
-  const { skills } = discoverSkillCatalog();
+function validateRemoteManifestPayload(payload) {
+  if (!payload || typeof payload !== 'object' || !Array.isArray(payload.skills)) {
+    return null;
+  }
+  const builtins = buildBuiltinCatalog();
+  const builtinMap = new Map(builtins.map((s) => [s.id, s]));
+  const sanitized = [];
+  const seen = new Set();
+  for (const item of payload.skills) {
+    const clean = sanitizeRemoteSkill(item, builtinMap);
+    if (!clean || seen.has(clean.id)) continue;
+    seen.add(clean.id);
+    sanitized.push(clean);
+  }
+  if (sanitized.length === 0) return null;
+  return {
+    schemaVersion: Number(payload.schemaVersion) || 1,
+    registryVersion: String(payload.registryVersion || '').trim() || 'cloud',
+    updatedAt: typeof payload.updatedAt === 'string' ? payload.updatedAt : null,
+    skills: sanitized,
+  };
+}
+
+// In-memory cache of last loaded/synced remote skill manifest
+let activeRemoteCache = null; // { cachePath, registryVersion, syncedAt, registryUrl, skills }
+
+export function resetSkillRegistryCacheForTests() {
+  activeRemoteCache = null;
+}
+
+function loadCachedRemoteManifest(cachePath) {
+  if (activeRemoteCache && activeRemoteCache.cachePath === cachePath) {
+    return activeRemoteCache;
+  }
+  const stored = readJsonSafe(cachePath, null);
+  const validated = validateRemoteManifestPayload(stored);
+  if (!validated) return null;
+  activeRemoteCache = {
+    cachePath,
+    registryVersion: validated.registryVersion,
+    updatedAt: validated.updatedAt,
+    syncedAt: typeof stored?.syncedAt === 'string' ? stored.syncedAt : null,
+    registryUrl: typeof stored?.registryUrl === 'string' ? stored.registryUrl : null,
+    skills: validated.skills,
+  };
+  return activeRemoteCache;
+}
+
+function mergeCatalogWithRemote(remoteEntry) {
+  const builtins = buildBuiltinCatalog();
+  if (!remoteEntry || !Array.isArray(remoteEntry.skills) || remoteEntry.skills.length === 0) {
+    return {
+      skills: builtins,
+      source: 'builtin',
+      registryVersion: 'builtin',
+      syncedAt: null,
+      registryUrl: null,
+    };
+  }
+
+  const remoteById = new Map(remoteEntry.skills.map((s) => [s.id, s]));
+  const merged = [];
+  const added = new Set();
+
+  // Preserve remote order first (so online curation can reorder or spotlight new Skills),
+  // while guaranteeing every audited built-in Skill always remains available offline.
+  for (const rSkill of remoteEntry.skills) {
+    merged.push(rSkill);
+    added.add(rSkill.id);
+  }
+  for (const bSkill of builtins) {
+    if (!added.has(bSkill.id)) {
+      merged.push(bSkill);
+      added.add(bSkill.id);
+    }
+  }
+
+  return {
+    skills: merged,
+    source: remoteEntry.live ? 'remote' : 'cache',
+    registryVersion: remoteEntry.registryVersion || 'cloud',
+    syncedAt: remoteEntry.syncedAt || remoteEntry.updatedAt || null,
+    registryUrl: remoteEntry.registryUrl || null,
+  };
+}
+
+/**
+ * Return the curated verified Skill catalog (merging built-in baseline + cached cloud manifest).
+ * Zero local directory scanning and 100% instant offline availability.
+ */
+export function discoverSkillCatalog({ cachePath = null } = {}) {
+  const resolvedCachePath = getSkillCacheFilePath(cachePath);
+  const cached = loadCachedRemoteManifest(resolvedCachePath);
+  return mergeCatalogWithRemote(cached);
+}
+
+/**
+ * Fetch latest declarative `skills-registry/manifest.json` from GitHub (or custom URL),
+ * validate strictly, cache to disk, and immediately activate without requiring an app restart/update.
+ */
+export async function refreshSkillCatalogFromRemote({
+  registryUrl = null,
+  githubRepo = null,
+  cachePath = null,
+  timeoutMs = 8000,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  const resolvedCachePath = getSkillCacheFilePath(cachePath);
+  const prevCatalog = discoverSkillCatalog({ cachePath: resolvedCachePath });
+  const prevMap = new Map(prevCatalog.skills.map((s) => [s.id, s]));
+
+  const candidateUrls = registryUrl
+    ? [String(registryUrl).trim()]
+    : getDefaultSkillRegistryUrls(githubRepo);
+
+  const safeUrls = candidateUrls.filter(isAllowedRegistryUrl);
+  if (safeUrls.length === 0) {
+    return {
+      ok: false,
+      error: '无效的 Skill 清单地址（仅支持 HTTPS）',
+      ...prevCatalog,
+      addedIds: [],
+      updatedIds: [],
+    };
+  }
+
+  let lastError = null;
+  for (const url of safeUrls) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const sep = url.includes('?') ? '&' : '?';
+      const bustUrl = `${url}${sep}t=${Date.now()}`;
+      const res = await fetchImpl(bustUrl, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache',
+        },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        lastError = new Error(`HTTP ${res.status} ${res.statusText || ''}`.trim());
+        continue;
+      }
+      const rawJson = await res.json();
+      const validated = validateRemoteManifestPayload(rawJson);
+      if (!validated) {
+        lastError = new Error('云端 Skill 清单格式校验失败');
+        continue;
+      }
+
+      const syncedAt = new Date().toISOString();
+      const cachePayload = {
+        schemaVersion: validated.schemaVersion,
+        registryVersion: validated.registryVersion,
+        updatedAt: validated.updatedAt,
+        syncedAt,
+        registryUrl: url,
+        skills: validated.skills,
+      };
+      try {
+        atomicWriteJson(resolvedCachePath, cachePayload);
+      } catch {
+        // Non-fatal: still activate in memory even if disk cache path is read-only
+      }
+      activeRemoteCache = {
+        cachePath: resolvedCachePath,
+        ...cachePayload,
+        live: true,
+      };
+
+      const merged = mergeCatalogWithRemote(activeRemoteCache);
+      const addedIds = [];
+      const updatedIds = [];
+      for (const s of merged.skills) {
+        const old = prevMap.get(s.id);
+        if (!old) {
+          addedIds.push(s.id);
+        } else if (
+          old.version !== s.version ||
+          old.description !== s.description ||
+          JSON.stringify(old.promptConfig || null) !== JSON.stringify(s.promptConfig || null) ||
+          JSON.stringify(old.analysisConfig || null) !== JSON.stringify(s.analysisConfig || null)
+        ) {
+          updatedIds.push(s.id);
+        }
+      }
+
+      return {
+        ok: true,
+        error: null,
+        addedIds,
+        updatedIds,
+        ...merged,
+      };
+    } catch (err) {
+      clearTimeout(timer);
+      lastError = err;
+    }
+  }
+
+  return {
+    ok: false,
+    error: lastError instanceof Error ? lastError.message : '无法连接云端 Skill 清单',
+    addedIds: [],
+    updatedIds: [],
+    ...prevCatalog,
+  };
+}
+
+export function findSkillInCatalog(skillId, options = {}) {
+  const { skills } = discoverSkillCatalog(options);
   return skills.find((s) => s.id === skillId) || null;
+}
+
+/**
+ * Compile 4-axis (喜 / 怒 / 哀 / 乐) Expression Adjust weights into nuanced Chinese facial directives.
+ */
+export function formatExpressionAxesDirective(params = {}) {
+  const clamp = (v) => Math.max(0, Math.min(100, Math.round(Number(v) || 0)));
+  const joy = clamp(params?.joy);
+  const anger = clamp(params?.anger);
+  const sorrow = clamp(params?.sorrow);
+  const delight = clamp(params?.delight);
+
+  const axes = [
+    {
+      key: 'joy',
+      name: '喜（欢喜）',
+      short: '喜',
+      val: joy,
+      low: '轻度含蓄愉悦，嘴角微扬、眼神柔和',
+      mid: '温和舒展的喜悦微笑，眉眼弯起带笑意',
+      high: '明显欣喜明朗的笑容，眼眸明亮充满欢愉',
+    },
+    {
+      key: 'anger',
+      name: '怒（愤怒）',
+      short: '怒',
+      val: anger,
+      low: '轻微蹙眉，神情冷峻略带不悦',
+      mid: '明显怒意，双眉下压紧锁、眼神凌厉克制',
+      high: '强烈愤怒，眉峰紧蹙、目光锐利张力十足、唇线绷紧或怒斥感',
+    },
+    {
+      key: 'sorrow',
+      name: '哀（哀伤）',
+      short: '哀',
+      val: sorrow,
+      low: '淡淡忧郁落寞，眼神略微低垂',
+      mid: '明显哀伤愁绪，眉心微聚、眼尾下垂低落',
+      high: '深切悲伤哀婉，眉眼低垂含蓄脆弱、情绪感染力强',
+    },
+    {
+      key: 'delight',
+      name: '乐（开怀）',
+      short: '乐',
+      val: delight,
+      low: '轻松爽朗的笑意，唇角放松微张上扬',
+      mid: '灿烂开怀的露齿笑，眼角呈现自然笑纹',
+      high: '极其尽兴畅快的大笑，眉飞色舞极具感染力',
+    },
+  ].filter((a) => a.val > 0);
+
+  if (axes.length === 0) {
+    return {
+      shortBadge: '平静自然',
+      summary: '将面部表情调整为自然平静放松的中性神态，眉眼与嘴角柔和松弛',
+      prompt:
+        '严格保持 @图1 中人物的五官骨相、身份长相、发型发色、服装配饰、肢体姿态、场景背景、光线氛围与色彩滤镜 100% 不变，仅将人物面部表情微调为自然平静放松的中性神态，眉眼与唇线柔和松弛，不要改变任何其他区域。',
+    };
+  }
+
+  axes.sort((a, b) => b.val - a.val);
+  const shortBadge = axes.map((a) => `${a.short}${a.val}`).join(' · ');
+  const detailParts = axes.map((a) => {
+    const cue = a.val <= 30 ? a.low : a.val <= 65 ? a.mid : a.high;
+    return `${a.name} ${a.val}%（${cue}）`;
+  });
+  const blendNote =
+    axes.length > 1
+      ? '；请按以上情绪权重自然融合出真实细腻的复合微表情，切勿僵硬拼凑'
+      : '';
+  const summary = `按四轴情绪权重【${detailParts.join(' + ')}】精细调整面部表情、眉眼与嘴角肌肉动态${blendNote}`;
+
+  const prompt = `严格保持 @图1 的构图机位、场景背景、光影氛围、色彩滤镜以及人物的五官骨相、身份长相、发型发色、服装配饰与肢体姿态 100% 不变，仅精准修改人物的面部表情：${summary}。保证面部皮肤质感、受光与透视自然融入原画面，绝不改变人物身份或其余画面内容。`;
+
+  return { shortBadge, summary, prompt };
 }
 
 /**
  * Stage-1 instruction for `material-regen-denoise`:
  * Universal Structural Parsing + Material Regeneration Strategy -> Modular Chinese Img2Img Prompt.
  */
-export function buildMaterialRegenAnalysisInstruction(imagePath, params = {}) {
+export function buildMaterialRegenAnalysisInstruction(imagePath, params = {}, skillItem = null) {
+  const bgAnchor =
+    skillItem?.analysisConfig?.bgAnchor || MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR;
   const subjectMode = String(params?.subjectMode || 'auto');
   const modeHint =
     subjectMode === 'portrait'
@@ -288,7 +914,7 @@ export function buildMaterialRegenAnalysisInstruction(imagePath, params = {}) {
     '',
     '第二步：保风格材质重生与定向去噪策略 (Style-Locked Material Regeneration)',
     '在 100% 继承原图风格、滤镜、色彩与光照参数的前提下，为不同区域分配精准的无噪质感描述：',
-    `- 对于背景/环境：完整保留原图背景的氛围渐变、色温滤镜、光斑与景深层次，仅强制清除 ChatGPT 多轮噪点与不和谐杂质，必须显式写入：${MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR}。`,
+    `- 对于背景/环境：完整保留原图背景的氛围渐变、色温滤镜、光斑与景深层次，仅强制清除 ChatGPT 多轮噪点与不和谐杂质，必须显式写入：${bgAnchor}。`,
     '- 对于核心主体：贴合原图既有画风（写实摄影还原物理肌理，插画/二次元/绘画保留对应干净笔触与渲染风格）分配清晰无涂抹的质感词汇：',
     '  · 若是人物：分配“自然弹性皮肤、细腻干净肌理、自然发丝纹理”（严禁塑料感与涂抹噪点）。',
     '  · 若是产品：分配“无瑕疵的金属拉丝/阳极氧化质感、细腻哑光材质、高光泽通透玻璃”。',
@@ -298,7 +924,7 @@ export function buildMaterialRegenAnalysisInstruction(imagePath, params = {}) {
     '必须严格按照以下 5 个模块顺序编写，并在 positivePrompt 中用中文逗号拼接成连贯、细节丰富的一段话（不要带方括号模块标题）：',
     '1. subjectDescription（核心主体描述）：详尽描述主体内容、姿态、服装/外观与特殊结构。',
     '2. materialTexture（洁净材质重构）：针对该主体在原画风下的无涂抹、无 GPT 迷宫纹的干净精细肌理重构。',
-    `3. environmentBackground（保氛围无噪背景）：忠实还原原图背景元素与滤镜氛围渐变，并显式强调完全清除 GPT 迷宫纹噪点与脏乱杂质（${MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR}）。`,
+    `3. environmentBackground（保氛围无噪背景）：忠实还原原图背景元素与滤镜氛围渐变，并显式强调完全清除 GPT 迷宫纹噪点与脏乱杂质（${bgAnchor}）。`,
     '4. lightingAtmosphere（原图光影与氛围忠实还原）：精确还原原图原有的色光、滤镜氛围、明暗反差与光线方向，禁止洗平为平淡均匀光。',
     '5. cameraAndTone（原图风格、滤镜与色彩调性）：精确还原原图真实画风媒介、滤镜风格、色彩分级、景深与视觉调性（仅写原图本来具备的风格，不套用无关的写实模板）。',
     '',
@@ -393,7 +1019,6 @@ export function parseMaterialRegenAnalysis(text) {
     };
   }
 
-  // Fallback: accept a clean plain-text Chinese redraw prompt if the CLI omitted JSON wrapper
   const cleaned = String(text || '')
     .replace(/```[a-zA-Z]*\r?\n?/g, '')
     .replace(/```/g, '')
@@ -402,7 +1027,14 @@ export function parseMaterialRegenAnalysis(text) {
     const hasPerson = /人物|肖像|男性|女性|女孩|男孩|皮肤|毛孔|毛发|五官|模特/.test(cleaned);
     const hasProduct = /产品|商品|香水瓶|金属拉丝|哑光塑料|包装|瓶身|机身|静物/.test(cleaned);
     return {
-      category: hasPerson && hasProduct ? 'mixed' : hasPerson ? 'portrait' : hasProduct ? 'product' : 'scene',
+      category:
+        hasPerson && hasProduct
+          ? 'mixed'
+          : hasPerson
+            ? 'portrait'
+            : hasProduct
+              ? 'product'
+              : 'scene',
       hasPerson,
       hasProduct,
       subjectDescription: '',
@@ -418,9 +1050,20 @@ export function parseMaterialRegenAnalysis(text) {
 
 /**
  * Compile Stage-1 parsed structure + material strategy into the final Stage-2 Img2Img prompt,
- * strictly enforcing the noise-free background anchor and verbatim person/product clauses.
+ * honoring online-refreshed `analysisConfig` clauses when present.
  */
-export function compileMaterialRegenPrompt(parsed, params = {}, extraUserPrompt = '') {
+export function compileMaterialRegenPrompt(
+  parsed,
+  params = {},
+  extraUserPrompt = '',
+  skillItem = null
+) {
+  const cfg = skillItem?.analysisConfig || {};
+  const bgAnchor = cfg.bgAnchor || MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR;
+  const styleLockClause = cfg.styleLockClause || MATERIAL_REGEN_STYLE_LOCK_CLAUSE;
+  const personClause = cfg.personClause || MATERIAL_REGEN_PERSON_CLAUSE;
+  const productClause = cfg.productClause || MATERIAL_REGEN_PRODUCT_CLAUSE;
+
   const subjectMode = String(params?.subjectMode || 'auto');
   const preferCrossModel = params?.preferCrossModel !== false;
 
@@ -452,28 +1095,26 @@ export function compileMaterialRegenPrompt(parsed, params = {}, extraUserPrompt 
     corePrompt = moduleList.join('，');
   }
 
-  // Strip accidental duplicate boilerplate if model already pasted rules inside positivePrompt
   corePrompt = corePrompt
-    .replace(MATERIAL_REGEN_STYLE_LOCK_CLAUSE, '')
-    .replace(MATERIAL_REGEN_PERSON_CLAUSE, '')
-    .replace(MATERIAL_REGEN_PRODUCT_CLAUSE, '')
+    .replace(styleLockClause, '')
+    .replace(personClause, '')
+    .replace(productClause, '')
     .trim();
 
-  // Guarantee the explicit GPT-noise removal anchor while preserving original atmosphere/filter
   if (!/maze\s+noise/i.test(corePrompt)) {
-    corePrompt = `${corePrompt.replace(/[。，,\s]+$/, '')}，完整保留原图滤镜、风格、色彩与氛围光影，彻底清除 ChatGPT 多轮生图迷宫纹噪点与脏乱杂质（${MATERIAL_REGEN_BG_NOISE_FREE_ANCHOR}）。`;
+    corePrompt = `${corePrompt.replace(/[。，,\s]+$/, '')}，完整保留原图滤镜、风格、色彩与氛围光影，彻底清除 ChatGPT 多轮生图迷宫纹噪点与脏乱杂质（${bgAnchor}）。`;
   }
 
   const sections = [
-    MATERIAL_REGEN_STYLE_LOCK_CLAUSE,
+    styleLockClause,
     `请以 @图1 为全局构图、主体结构、滤镜风格、色彩分级与氛围光影基准执行定向去噪重绘：${corePrompt}`,
   ];
 
   if (includePerson) {
-    sections.push(MATERIAL_REGEN_PERSON_CLAUSE);
+    sections.push(personClause);
   }
   if (includeProduct) {
-    sections.push(MATERIAL_REGEN_PRODUCT_CLAUSE);
+    sections.push(productClause);
   }
 
   const extra = String(extraUserPrompt || '').trim();
@@ -482,6 +1123,7 @@ export function compileMaterialRegenPrompt(parsed, params = {}, extraUserPrompt 
   }
 
   const negativePrompt =
+    cfg.negativePrompt ||
     'ChatGPT maze noise, GPT multi-turn worm artifacts, diagonal crosshatch grid, glitter bright pixel speckles, smudged waxy surface, dirty muddy artifacts, fingerprints, dust, scratches, oversharpening halos, compression artifacts, stripped atmospheric filter, flattened neutral studio lighting, desaturated color grading';
 
   return {
@@ -491,75 +1133,101 @@ export function compileMaterialRegenPrompt(parsed, params = {}, extraUserPrompt 
     includePerson,
     includeProduct,
     category: parsed?.category || 'object',
+    colorLockStrength: Number.isFinite(Number(cfg.colorLockStrength))
+      ? Number(cfg.colorLockStrength)
+      : 72,
   };
 }
 
+function resolveDefaultParams(skillItem, params = {}) {
+  const merged = {};
+  for (const s of skillItem?.paramsSchema || []) {
+    merged[s.key] = params?.[s.key] !== undefined ? params[s.key] : s.default;
+  }
+  return { ...merged, ...(params || {}) };
+}
+
 /**
- * Compile built-in single-stage prompt-mode Skill instructions into positive & negative prompt augmentation.
+ * Compile single-stage prompt-mode Skill instructions (supports built-in Skills, 4-axis
+ * `expression-adjust`, AND any cloud-synced declarative `promptConfig` template!).
  */
 export function buildPromptSkillDirectives(skillItem, params = {}, userPrompt = '') {
   if (!skillItem) {
-    return { prompt: userPrompt, negativePrompt: '', preferCrossModel: false };
+    return {
+      prompt: userPrompt,
+      negativePrompt: '',
+      preferCrossModel: false,
+      colorLockStrength: 0,
+      preserveHigherRes: false,
+    };
   }
 
-  if (skillItem.id === 'gpt-clean-redraw') {
-    const level = String(params?.detailLevel || '2');
-    const preferCrossModel = params?.preferCrossModel !== false;
-    const styleLock =
-      'STRICT STYLE & ATMOSPHERE LOCK: preserve 100% of @图1 original art style, atmospheric filter, color grading, tint, dramatic/colored lighting, contrast, bokeh, and vignette — NEVER normalize or flatten atmospheric lighting/filters into generic neutral studio photography.';
-    let clause = '';
-    if (level === '1') {
-      clause = `${styleLock} Clean up and denoise @图1 at detail_level 1 (Clean Simplified): preserve exact composition, subject identity, pose, filter mood, lighting, and color grading, while strongly eliminating ChatGPT/GPT multi-turn diagonal maze/worm noise, tiny speckles, glitter-like bright dots, oversharpening halos, and dirty micro-shading. Render skin, fabric, gradients, and backgrounds cleanly within the original style.`;
-    } else if (level === '3') {
-      clause = `${styleLock} Clean up and denoise @图1 at detail_level 3 (Rich Detail): strictly preserve original composition, fine authentic material texture, art style, filter mood, subject identity, text, and lighting, while selectively removing ONLY artificial ChatGPT/GPT multi-turn labyrinth/maze artifacts, random bright pixel specks, and harsh oversharpened micro-grain.`;
-    } else {
-      clause = `${styleLock} Clean up and denoise @图1 at detail_level 2 (Balanced Detail): preserve original composition, subject identity, art style, filter color grading, atmospheric lighting, and scene layout, while removing ONLY ChatGPT/GPT multi-turn maze/worm micro-texture noise, tiny bright speckles, dirty artifacts, and muddy smudging. Keep natural style texture readable with clean transitions.`;
-    }
-    const extra = String(userPrompt || '').trim();
-    const prompt = extra ? `${clause}\nAdditional user guidance: ${extra}` : clause;
-    const negativePrompt =
-      'ChatGPT maze noise, GPT worm artifacts, diagonal crosshatch, glitter speckles, oversharpened halos, dirty artifacts, flattened neutral lighting, stripped color filter';
-    return { prompt, negativePrompt, preferCrossModel };
-  }
+  const effectiveSkill =
+    skillItem.promptConfig || skillItem.id === 'expression-adjust'
+      ? skillItem
+      : (skillItem.id ? findSkillInCatalog(skillItem.id) : null) || skillItem;
 
-  if (skillItem.id === 'hd-upscale') {
-    const clarity = String(params?.clarity || 'high');
-    const clarityPhrase =
-      clarity === 'natural'
-        ? '适度提升清晰度与微纹理，保留柔和自然的光学过渡，避免过度锐化。'
-        : clarity === 'ultra'
-          ? '极致还原高频细节、发丝纹理、织物针脚、金属棱角与通透锐度，达到商业印刷级超清画质。'
-          : '显著提升边缘锐度、材质微纹理与画面通透清晰度，彻底消除模糊、噪点与压缩伪影。';
-    const base = `对 @图1 进行高保真高清修复与画质锐化增强，严格保持原图构图、人物五官、服饰细节、艺术画风、滤镜色调与光影关系完全一致，绝不改变原图色彩与氛围。${clarityPhrase}`;
-    const extra = String(userPrompt || '').trim();
+  const resolvedParams = resolveDefaultParams(effectiveSkill, params);
+  const cfg = effectiveSkill.promptConfig || null;
+  const extra = String(userPrompt || '').trim();
+
+  if (effectiveSkill.id === 'expression-adjust') {
+    const expr = formatExpressionAxesDirective(resolvedParams);
+    const base = cfg?.template
+      ? cfg.template.replace(/\{\{\s*expressionDirective\s*\}\}/g, expr.summary)
+      : expr.prompt;
     const prompt = extra ? `${base}\n补充要求：${extra}` : base;
-    const negativePrompt =
-      'blurry, out of focus, low resolution, jpeg compression artifacts, muddy texture, halo oversharpening, altered face, altered color grading, washed out filter';
-    return { prompt, negativePrompt, preferCrossModel: false };
+    return {
+      prompt,
+      negativePrompt:
+        cfg?.negativePrompt ||
+        'altered identity, different person, changed face structure, changed hairstyle, changed clothing, changed background, distorted teeth, uncanny eyes, altered lighting, altered color grading',
+      preferCrossModel: Boolean(cfg?.preferCrossModel),
+      colorLockStrength: Number(cfg?.colorLockStrength || 0),
+      preserveHigherRes: Boolean(cfg?.preserveHigherRes),
+      expressionSummary: expr.summary,
+      expressionShortBadge: expr.shortBadge,
+    };
   }
 
-  if (skillItem.id === 'character-turnaround') {
-    const bgStyle = String(params?.bgStyle || 'neutral');
-    const poseStyle = String(params?.poseStyle || 'standing');
-    const bgLabel =
-      bgStyle === 'white'
-        ? '干净纯白色无影棚背景'
-        : bgStyle === 'dark'
-          ? '干净均匀深灰色设定棚拍背景'
-          : '简洁均匀浅中性灰纯色背景';
-    const poseLabel =
-      poseStyle === 'a-pose'
-        ? '标准对称 A-Pose 全身站立姿势（双臂自然微张便于建模与服装观察）'
-        : '自然端正全身站立姿势';
-    const base = `基于 @图1 中的角色生成标准角色设定三视图（Character Turnaround Sheet），在同一张横向宽画幅画面中清晰并排呈现「正面」「正侧面」「背面」三个完整全身视角（从头顶到鞋底完整入画），${poseLabel}，${bgLabel}；严格保持 @图1 角色的五官长相、发型发色、服装结构、材质纹理、配饰道具、配色与头身比例在三个视角下 100% 一致，无多余文字水印。`;
-    const extra = String(userPrompt || '').trim();
-    const prompt = extra ? `${base}\n补充要求：${extra}` : base;
-    const negativePrompt =
-      'cropped feet, cropped head, inconsistent outfit, different face across views, cluttered background, watermark, messy text labels, extra limbs';
-    return { prompt, negativePrompt, preferCrossModel: false };
+  if (cfg?.template) {
+    let rendered = cfg.template.replace(/\{\{\s*option:([a-zA-Z0-9_-]+)\s*\}\}/g, (_m, key) => {
+      const val = String(resolvedParams[key] ?? '');
+      const map = cfg.optionClauses?.[key];
+      if (!map) return val;
+      return map[val] ?? Object.values(map)[0] ?? '';
+    });
+    rendered = rendered.replace(/\{\{\s*param:([a-zA-Z0-9_-]+)\s*\}\}/g, (_m, key) => {
+      const val = resolvedParams[key];
+      return val === undefined || val === null ? '' : String(val);
+    });
+    rendered = rendered.trim();
+    const prompt = extra ? `${rendered}\n补充要求：${extra}` : rendered;
+
+    const preferCrossModel = cfg.preferCrossModelParamKey
+      ? resolvedParams[cfg.preferCrossModelParamKey] !== false
+      : Boolean(cfg.preferCrossModel);
+    const lockEnabled = cfg.colorLockParamKey
+      ? resolvedParams[cfg.colorLockParamKey] !== false
+      : Number(cfg.colorLockStrength || 0) > 0;
+    const colorLockStrength = lockEnabled ? Number(cfg.colorLockStrength || 0) : 0;
+
+    return {
+      prompt,
+      negativePrompt: cfg.negativePrompt || '',
+      preferCrossModel,
+      colorLockStrength,
+      preserveHigherRes: Boolean(cfg.preserveHigherRes),
+    };
   }
 
-  return { prompt: userPrompt, negativePrompt: '', preferCrossModel: false };
+  return {
+    prompt: extra,
+    negativePrompt: '',
+    preferCrossModel: false,
+    colorLockStrength: 0,
+    preserveHigherRes: false,
+  };
 }
 
 function yieldTick() {
@@ -588,7 +1256,6 @@ export async function runLocalPixelSkill(
   fs.mkdirSync(jobDir, { recursive: true });
   const params = skillSpec.params || {};
 
-  // Flush SSE running state before decoding & processing
   await yieldTick();
   checkAbort(signal);
 
@@ -603,9 +1270,7 @@ export async function runLocalPixelSkill(
     const img = decodeImageFile(inputPath);
     checkAbort(signal);
 
-    // Always write lossless PNG so repaired shadows never suffer JPEG 8x8 block & banding re-injection
     const outPath = path.join(jobDir, 'skill-output.png');
-
     const res = demazeRgbaImage(img.data, img.width, img.height, { strength, force });
     checkAbort(signal);
 
@@ -701,9 +1366,9 @@ export async function runLocalPixelSkill(
 }
 
 /**
- * Post-process a generative denoise result (`material-regen-denoise` or `gpt-clean-redraw`):
- * restores exact original resolution, mathematically locks original filter/color/lighting/black-floor,
- * strips shadow grain, 8x8 blocks, shatter artifacts & gradient banding, and writes lossless PNG.
+ * Post-process a generative denoise / upscale result:
+ * restores exact original resolution (or preserves higher res on upscale), mathematically locks
+ * original filter/color/lighting/black-floor, cleans shadow grain & banding, and writes lossless PNG.
  */
 export async function runColorLockPostProcess({
   origPath,

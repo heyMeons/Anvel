@@ -24,7 +24,7 @@ import {
   getProviderCatalog,
   testProviderConnection,
 } from './providers/index.mjs';
-import { discoverSkillCatalog } from './skills.mjs';
+import { discoverSkillCatalog, refreshSkillCatalogFromRemote } from './skills.mjs';
 import { BoardStorage, hydrateJobUrls, readBoardAsset } from './storage.mjs';
 import {
   WorkspaceFs,
@@ -166,6 +166,7 @@ export async function startDesktopServer({
   htmlPath = path.join(PROJECT_ROOT, 'dist', 'app.html'),
   persistPointer = !process.env.MEON_CANVAS_HOME,
   appVersion = PKG_VERSION,
+  skillsCachePath = null,
 } = {}) {
   const configStore = new ConfigStore(workspaceDir, { persistPointer });
   const workspaceFs = new WorkspaceFs(configStore);
@@ -731,14 +732,27 @@ export async function startDesktopServer({
         return;
       }
 
-      // ---- Skills Store Catalog (curated verified built-in Skills ONLY) ----
+      // ---- Skills Store Catalog (curated built-in baseline + online hot-refresh registry) ----
       if (pathname === '/api/skills' && req.method === 'GET') {
-        const catalog = discoverSkillCatalog();
+        const forceRefresh = parsedUrl.searchParams.get('refresh') === '1';
+        const catalog = forceRefresh
+          ? await refreshSkillCatalogFromRemote({ cachePath: skillsCachePath })
+          : discoverSkillCatalog({ cachePath: skillsCachePath });
         sendJson(req, res, 200, catalog);
         return;
       }
 
-      // ---- Multi-Person Subject Detection for `替换人物` ----
+      if (pathname === '/api/skills/refresh' && req.method === 'POST') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const result = await refreshSkillCatalogFromRemote({
+          registryUrl: typeof body?.registryUrl === 'string' && body.registryUrl.trim() ? body.registryUrl.trim() : null,
+          cachePath: skillsCachePath,
+        });
+        sendJson(req, res, 200, result);
+        return;
+      }
+
+      // ---- Multi-Person Subject Detection for `识别人物` ----
       if (pathname === '/api/board/detect-subjects' && req.method === 'POST') {
         if (!storage || !activeBoardPath) {
           sendJson(req, res, 409, { error: '请先打开一个画布项目' });

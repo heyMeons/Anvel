@@ -3588,7 +3588,7 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
 }
 
 /* ============================================================
-   Multi-Person Bounding-Box Overlay (`替换人物`) + Aspect Resize Grip
+   Multi-Person Bounding-Box Overlay (`识别人物`) + Aspect Resize Grip
    ============================================================ */
 
 .mc-subject-preview-wrap {
@@ -3695,6 +3695,17 @@ html[data-theme='light'] .nc-board.is-selected + .mc-input-slot-panel + .nc-anal
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.mc-subject-tag.align-right {
+  left: auto;
+  right: 4px;
+}
+
+.mc-subject-tag.is-compact {
+  min-width: 20px;
+  justify-content: center;
+  padding: 0 6px;
 }
 
 .mc-subject-tag.is-linked {

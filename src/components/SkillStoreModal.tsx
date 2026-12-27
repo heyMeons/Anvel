@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Cloud,
   Columns3,
   Loader2,
   Palette,
@@ -7,6 +8,7 @@ import {
   RefreshCw,
   ScanSearch,
   Search,
+  Smile,
   Sparkles,
   Wand2,
   X,
@@ -25,6 +27,7 @@ const STORE_TABS: Array<{ id: StoreTab; label: string }> = [
 function renderSkillIcon(skill: SkillCatalogItem) {
   if (skill.id === 'gpt-demaze-local') return <Wand2 size={16} />;
   if (skill.id === 'material-regen-denoise') return <ScanSearch size={16} />;
+  if (skill.id === 'expression-adjust') return <Smile size={16} />;
   if (skill.id === 'hd-upscale') return <Sparkles size={16} />;
   if (skill.id === 'character-turnaround') return <Columns3 size={16} />;
   if (skill.id === 'banana-color-fix') return <Palette size={16} />;
@@ -36,6 +39,7 @@ export function SkillStoreModal() {
   const closeSkillStore = useCanvasStore((s) => s.closeSkillStore);
   const skillsCatalog = useCanvasStore((s) => s.skillsCatalog);
   const skillsLoading = useCanvasStore((s) => s.skillsLoading);
+  const skillsRegistryMeta = useCanvasStore((s) => s.skillsRegistryMeta);
   const fetchSkillsCatalog = useCanvasStore((s) => s.fetchSkillsCatalog);
   const addSkillNodeFromCatalog = useCanvasStore((s) => s.addSkillNodeFromCatalog);
 
@@ -68,6 +72,13 @@ export function SkillStoreModal() {
 
   if (!open) return null;
 
+  const syncLabel =
+    skillsRegistryMeta?.source === 'remote'
+      ? `云端最新 · ${skillsRegistryMeta.registryVersion || '已同步'}`
+      : skillsRegistryMeta?.source === 'cache'
+        ? `云端缓存 · ${skillsRegistryMeta.registryVersion || '已同步'}`
+        : '官方内置基线 · 点右上角可在线同步最新 Skill';
+
   return (
     <div
       className="nc-lightbox-backdrop mc-skill-store-backdrop"
@@ -91,13 +102,16 @@ export function SkillStoreModal() {
           <div className="nc-row" style={{ gap: 6 }}>
             <button
               type="button"
-              className="nc-tool-btn"
-              title="刷新内置 Skills"
-              aria-label="刷新技能列表"
+              className="nc-btn nc-btn-ghost"
+              style={{ height: 28, padding: '0 10px', fontSize: 12, gap: 5 }}
+              title="从云端拉取最新 Skill 定义，无需更新客户端"
+              aria-label="在线刷新技能列表"
+              data-action="refresh-skills-online"
               disabled={skillsLoading}
-              onClick={() => void fetchSkillsCatalog()}
+              onClick={() => void fetchSkillsCatalog(true)}
             >
-              <RefreshCw size={13} className={skillsLoading ? 'nc-spin' : ''} />
+              <RefreshCw size={12} className={skillsLoading ? 'nc-spin' : ''} />
+              <span>{skillsLoading ? '同步中…' : '在线刷新'}</span>
             </button>
             <button
               type="button"
@@ -116,7 +130,7 @@ export function SkillStoreModal() {
             <input
               type="text"
               className="nc-input mc-skill-search-input"
-              placeholder="搜索去噪、高清修复、三视图、偏粉校色…"
+              placeholder="搜索去噪、表情调节、高清修复、三视图、偏粉校色…"
               value={query}
               autoFocus
               onChange={(e) => setQuery(e.target.value)}
@@ -150,7 +164,7 @@ export function SkillStoreModal() {
           {skillsLoading && skillsCatalog.length === 0 ? (
             <div className="mc-skill-store-empty">
               <Loader2 size={18} className="nc-spin" />
-              <span>正在加载内置 Skills…</span>
+              <span>正在加载 Skills…</span>
             </div>
           ) : filtered.length === 0 ? (
             <div className="mc-skill-store-empty">
@@ -163,21 +177,25 @@ export function SkillStoreModal() {
                   ? '内置像素引擎'
                   : skill.mode === 'analyze-then-generate'
                     ? '识图+重绘'
-                    : skill.id === 'character-turnaround'
-                      ? '角色衍生'
-                      : skill.id === 'hd-upscale'
-                        ? '超清修复'
-                        : '指令洗图';
-              const readyText =
-                skill.mode === 'local-script'
-                  ? '官方内置 · 开箱即用'
-                  : skill.mode === 'analyze-then-generate'
-                    ? '官方内置 · 识图+锁色去噪'
-                    : skill.id === 'hd-upscale'
-                      ? '官方内置 · 原色超清'
+                    : skill.id === 'expression-adjust'
+                      ? '四轴表情'
                       : skill.id === 'character-turnaround'
-                        ? '官方内置 · 三视图设定'
-                        : '官方内置 · 锁色洗图';
+                        ? '角色衍生'
+                        : skill.id === 'hd-upscale'
+                          ? '超清修复'
+                          : skill.source === 'remote'
+                            ? '云端扩展'
+                            : '指令洗图';
+              const readyText =
+                skill.source === 'remote'
+                  ? '云端热更新 · 无需升级客户端'
+                  : skill.id === 'expression-adjust'
+                    ? '支持单图或连入指定人物插槽'
+                    : skill.mode === 'local-script'
+                      ? '官方校验 · 离线可用'
+                      : skill.mode === 'analyze-then-generate'
+                        ? '官方校验 · 支持在线热更新'
+                        : '官方校验 · 支持在线热更新';
               return (
                 <article
                   key={skill.id}
@@ -190,6 +208,14 @@ export function SkillStoreModal() {
                       <div className="mc-skill-card-name-row">
                         <span className="mc-skill-card-name">{skill.name}</span>
                         <span className="mc-cap-tag">{modeBadge}</span>
+                        {skill.version && (
+                          <span
+                            className="mc-cap-tag"
+                            style={{ fontVariantNumeric: 'tabular-nums', opacity: 0.72 }}
+                          >
+                            v{skill.version}
+                          </span>
+                        )}
                       </div>
                       <span className="mc-skill-ready-label is-ready">
                         {readyText}
@@ -224,7 +250,10 @@ export function SkillStoreModal() {
         </div>
 
         <div className="mc-skill-store-foot">
-          <span>仅提供经官方校验的内置 Skill。添加到画布后从右侧 + 连线至图片节点即可原图生成并双击对比。</span>
+          <span className="nc-row" style={{ gap: 6 }}>
+            <Cloud size={12} style={{ opacity: 0.7, flexShrink: 0 }} />
+            <span data-testid="skills-sync-status">{syncLabel}</span>
+          </span>
         </div>
       </div>
     </div>

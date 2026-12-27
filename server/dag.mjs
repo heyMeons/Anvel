@@ -130,12 +130,24 @@ export function validateEdge(nodes, edges, candidate) {
   if (tgt.type === 'skill') {
     return { valid: false, reason: 'Skill 节点只能向外连接到生图节点，不能被其他节点连入' };
   }
+  const isPersonSlot =
+    typeof candidate.targetHandle === 'string' &&
+    candidate.targetHandle.startsWith('slot-in-character-');
+  const skillSupportsPersonSlot =
+    src.type === 'skill' &&
+    (src.data?.skillId === 'expression-adjust' || Boolean(src.data?.supportsPersonSlot));
+
   if (src.type === 'skill') {
     if (tgt.type !== 'generate') {
       return { valid: false, reason: 'Skill 节点只能连接到图片 / 生图节点' };
     }
-    if (isSlotHandle(candidate.targetHandle)) {
-      return { valid: false, reason: '请将 Skill 连接到图片节点左侧主输入口' };
+    if (isSlotHandle(candidate.targetHandle) && !(isPersonSlot && skillSupportsPersonSlot)) {
+      return {
+        valid: false,
+        reason: skillSupportsPersonSlot
+          ? '请将此 Skill 连接到图片节点左侧主输入口，或「识别人物」的人物插槽'
+          : '请将 Skill 连接到图片节点左侧主输入口',
+      };
     }
   }
 
@@ -145,7 +157,8 @@ export function validateEdge(nodes, edges, candidate) {
   if (!srcChannel || !tgtChannel) {
     return { valid: false, reason: '无法识别连接端口类型' };
   }
-  if (tgtChannel !== 'any' && srcChannel !== tgtChannel) {
+  const allowSkillOnPersonSlot = srcChannel === 'skill' && isPersonSlot && skillSupportsPersonSlot;
+  if (!allowSkillOnPersonSlot && tgtChannel !== 'any' && srcChannel !== tgtChannel) {
     return {
       valid: false,
       reason: `端口类型不匹配：${srcChannel === 'prompt' ? '提示词' : '图片'}输出不能连接到${tgtChannel === 'prompt' ? '提示词' : '图片'}输入`,
@@ -428,24 +441,38 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
     });
   }
 
-  // Resolve connected Skill nodes (`skill` -> `generate`)
-  const attachedSkills = edges
+  // Resolve connected Skill nodes (`skill` -> `generate`, including optional person-slot bindings)
+  const allSkillEdges = edges
     .filter((e) => e.target === generateNodeId && nodeMap.get(e.source)?.type === 'skill')
     .map((e) => ({ edge: e, sourceNode: nodeMap.get(e.source) }))
     .filter((item) => Boolean(item.sourceNode))
-    .sort((a, b) => compareNodesByPosition(a.sourceNode, b.sourceNode))
-    .map(({ edge, sourceNode }) => ({
-      edgeId: edge.id,
-      nodeId: sourceNode.id,
-      skillId: String(sourceNode.data?.skillId || '').trim(),
-      skillName: String(sourceNode.data?.skillName || sourceNode.data?.title || 'Skill').trim(),
-      mode: sourceNode.data?.mode === 'local-script' ? 'local-script' : 'prompt',
-      params:
-        sourceNode.data?.params && typeof sourceNode.data.params === 'object'
-          ? { ...sourceNode.data.params }
-          : {},
-      skillDir: typeof sourceNode.data?.skillDir === 'string' ? sourceNode.data.skillDir : null,
-    }))
+    .sort((a, b) => compareNodesByPosition(a.sourceNode, b.sourceNode));
+
+  const mapSkillEdge = ({ edge, sourceNode }) => ({
+    edgeId: edge.id,
+    nodeId: sourceNode.id,
+    targetHandle: isSlotHandle(edge.targetHandle) ? String(edge.targetHandle) : null,
+    skillId: String(sourceNode.data?.skillId || '').trim(),
+    skillName: String(sourceNode.data?.skillName || sourceNode.data?.title || 'Skill').trim(),
+    mode:
+      sourceNode.data?.mode === 'local-script' || sourceNode.data?.mode === 'analyze-then-generate'
+        ? sourceNode.data.mode
+        : 'prompt',
+    params:
+      sourceNode.data?.params && typeof sourceNode.data.params === 'object'
+        ? { ...sourceNode.data.params }
+        : {},
+    skillDir: typeof sourceNode.data?.skillDir === 'string' ? sourceNode.data.skillDir : null,
+  });
+
+  const attachedSkills = allSkillEdges
+    .filter(({ edge }) => !isSlotHandle(edge.targetHandle))
+    .map(mapSkillEdge)
+    .filter((item) => Boolean(item.skillId));
+
+  const slotSkills = allSkillEdges
+    .filter(({ edge }) => isSlotHandle(edge.targetHandle))
+    .map(mapSkillEdge)
     .filter((item) => Boolean(item.skillId));
 
   // 3. In-place source image (for Skill execution on any existing version, or img2img fallback on uploaded image)
@@ -513,6 +540,60 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
     });
   }
 
+  // Resolve targeted multi-person replacement / per-person Skill metadata when detected subjects exist
+  let targetedCharacterReplace = null;
+  const detectedSubjects = Array.isArray(genNode.data?.subjectDetection?.subjects)
+    ? genNode.data.subjectDetection.subjects
+    : [];
+  if (detectedSubjects.length >= 2) {
+    const refBySlot = new Map();
+    for (const ref of referenceImages) {
+      if (ref.slotHandle) refBySlot.set(ref.slotHandle, ref);
+    }
+    const skillBySlot = new Map();
+    for (const sk of slotSkills) {
+      if (sk.targetHandle) skillBySlot.set(sk.targetHandle, sk);
+    }
+    const targets = [];
+    const untouched = [];
+    for (const subject of detectedSubjects) {
+      const ref = refBySlot.get(subject.handleId) || null;
+      const sk = skillBySlot.get(subject.handleId) || null;
+      if (ref || sk) {
+        targets.push({
+          subject,
+          refIndex: ref?.index ?? null,
+          refTitle: ref?.title ?? null,
+          skill: sk,
+        });
+      } else {
+        untouched.push(subject);
+      }
+    }
+    if (targets.length > 0 && untouched.length > 0) {
+      const baseRef = referenceImages.find((r) => !r.slotHandle && r.filePath) || null;
+      const sourceAssetId =
+        baseRef?.assetId || genNode.data?.subjectDetection?.sourceAssetId || null;
+      const resolvedSrc =
+        baseRef?.filePath
+          ? { filePath: baseRef.filePath }
+          : sourceAssetId && typeof assetResolver === 'function'
+            ? assetResolver(sourceAssetId)
+            : null;
+      const allFaceOnly = targets.every(
+        (t) => t.refIndex === null && t.skill?.skillId === 'expression-adjust'
+      );
+      targetedCharacterReplace = {
+        sourceAssetId,
+        sourceFilePath: resolvedSrc?.filePath || null,
+        totalCount: detectedSubjects.length,
+        mode: allFaceOnly ? 'face' : 'body',
+        targets,
+        untouched,
+      };
+    }
+  }
+
   return {
     nodeId: genNode.id,
     title: genNode.data?.title || '生图节点',
@@ -521,6 +602,8 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
     referenceImages,
     missingImageNodes,
     attachedSkills,
+    slotSkills,
+    targetedCharacterReplace,
     inPlaceSource,
     baseAnchorSource,
     aspectRatio: genNode.data?.aspectRatio || 'auto',

@@ -71,17 +71,27 @@ export interface SkillParamSchema {
 
 export interface SkillCatalogItem {
   id: string;
+  version?: string;
   name: string;
   shortName: string;
   description: string;
   category: SkillCategory;
   mode: SkillMode;
-  source: 'builtin';
+  source: 'builtin' | 'remote';
+  syncedFromCloud?: boolean;
+  supportsPersonSlot?: boolean;
   installed: boolean;
   installHint?: string | null;
   skillDir?: string | null;
   tags: string[];
   paramsSchema: SkillParamSchema[];
+}
+
+export interface SkillRegistryMeta {
+  source: 'builtin' | 'cache' | 'remote';
+  registryVersion: string | null;
+  syncedAt: string | null;
+  registryUrl?: string | null;
 }
 
 export interface VersionSkillMeta {
@@ -186,6 +196,7 @@ export interface SkillNodeData extends Record<string, unknown> {
   params: Record<string, string | number | boolean>;
   installed?: boolean;
   skillDir?: string | null;
+  supportsPersonSlot?: boolean;
 }
 
 export type CanvasNode =

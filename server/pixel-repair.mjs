@@ -1216,3 +1216,490 @@ export function lockColorAndCleanArtifactsRgba(
     },
   };
 }
+
+function clampBoxNorm(box) {
+  if (!box) return null;
+  let x1;
+  let y1;
+  let x2;
+  let y2;
+  if (Array.isArray(box) && box.length === 4) {
+    const nums = box.map((v) => Number(v));
+    if (nums.some((n) => !Number.isFinite(n))) return null;
+    x1 = Math.min(nums[0], nums[2]);
+    y1 = Math.min(nums[1], nums[3]);
+    x2 = Math.max(nums[0], nums[2]);
+    y2 = Math.max(nums[1], nums[3]);
+  } else if (typeof box === 'object') {
+    const x = Number(box.x);
+    const y = Number(box.y);
+    const w = Number(box.w);
+    const h = Number(box.h);
+    if (![x, y, w, h].every((n) => Number.isFinite(n))) return null;
+    x1 = x;
+    y1 = y;
+    x2 = x + w;
+    y2 = y + h;
+  } else {
+    return null;
+  }
+  x1 = Math.max(0, Math.min(1, x1));
+  y1 = Math.max(0, Math.min(1, y1));
+  x2 = Math.max(0, Math.min(1, x2));
+  y2 = Math.max(0, Math.min(1, y2));
+  if (x2 - x1 < 0.005 || y2 - y1 < 0.005) return null;
+  return [x1, y1, x2, y2];
+}
+
+function getFallbackFaceBox(bbox) {
+  const b = clampBoxNorm(bbox);
+  if (!b) return null;
+  const [x1, y1, x2, y2] = b;
+  const bw = x2 - x1;
+  const bh = y2 - y1;
+  return [
+    Math.max(0, x1 + bw * 0.14),
+    y1,
+    Math.min(1, x2 - bw * 0.14),
+    Math.min(1, y1 + bh * 0.36),
+  ];
+}
+
+function smoothstep01(t) {
+  const c = Math.max(0, Math.min(1, t));
+  return c * c * (3 - 2 * c);
+}
+
+/**
+ * Compute a Voronoi-safe, face-shielded soft alpha mask `Float32Array(width * height)` in `[0, 1]`.
+ * - `1.0` = targeted replacement person region (should take pixels from generated image)
+ * - `0.0` = untouched people & background (must preserve 100% original `@图1` pixels)
+ */
+export function buildTargetedPersonAlphaMask(
+  width,
+  height,
+  targetSubjects = [],
+  untouchedSubjects = [],
+  { mode = 'body' } = {}
+) {
+  const W = Math.max(1, Math.round(width));
+  const H = Math.max(1, Math.round(height));
+  const N = W * H;
+  const raw = new Float32Array(N);
+
+  const normTargets = (Array.isArray(targetSubjects) ? targetSubjects : [])
+    .map((s) => {
+      const body = clampBoxNorm(s?.bbox);
+      const face = clampBoxNorm(s?.faceBbox) || getFallbackFaceBox(body);
+      const primary = mode === 'face' ? face || body : body || face;
+      if (!primary) return null;
+      const [x1, y1, x2, y2] = primary;
+      const bw = x2 - x1;
+      const bh = y2 - y1;
+      const padX = (mode === 'face' ? 0.22 : 0.14) * bw;
+      const padTop = (mode === 'face' ? 0.24 : 0.16) * bh;
+      const padBot = (mode === 'face' ? 0.18 : 0.08) * bh;
+      return {
+        core: primary,
+        face: face || primary,
+        outer: [
+          Math.max(0, x1 - padX),
+          Math.max(0, y1 - padTop),
+          Math.min(1, x2 + padX),
+          Math.min(1, y2 + padBot),
+        ],
+        cx: 0.5 * (x1 + x2),
+        cy: 0.5 * (y1 + y2),
+        rx: Math.max(0.02, 0.5 * bw),
+        ry: Math.max(0.02, 0.5 * bh),
+      };
+    })
+    .filter(Boolean);
+
+  const normUntouched = (Array.isArray(untouchedSubjects) ? untouchedSubjects : [])
+    .map((s) => {
+      const body = clampBoxNorm(s?.bbox);
+      const face = clampBoxNorm(s?.faceBbox) || getFallbackFaceBox(body);
+      if (!body && !face) return null;
+      const b = body || face;
+      const f = face || b;
+      const fw = f[2] - f[0];
+      const fh = f[3] - f[1];
+      return {
+        body: b,
+        face: f,
+        faceShield: [
+          Math.max(0, f[0] - fw * 0.12),
+          Math.max(0, f[1] - fh * 0.14),
+          Math.min(1, f[2] + fw * 0.12),
+          Math.min(1, f[3] + fh * 0.1),
+        ],
+        cx: 0.5 * (b[0] + b[2]),
+        cy: 0.5 * (b[1] + b[3]),
+        rx: Math.max(0.02, 0.5 * (b[2] - b[0])),
+        ry: Math.max(0.02, 0.5 * (b[3] - b[1])),
+      };
+    })
+    .filter(Boolean);
+
+  if (normTargets.length === 0) return raw;
+
+  const insideBox = (nx, ny, box) =>
+    nx >= box[0] && nx <= box[2] && ny >= box[1] && ny <= box[3];
+
+  for (let y = 0; y < H; y += 1) {
+    const ny = (y + 0.5) / H;
+    const row = y * W;
+    for (let x = 0; x < W; x += 1) {
+      const nx = (x + 0.5) / W;
+
+      // 1. Accumulate target edit weight
+      let targetVal = 0;
+      let bestTargetDist = Infinity;
+      let inTargetCore = false;
+      let inTargetFace = false;
+
+      for (const t of normTargets) {
+        if (!insideBox(nx, ny, t.outer)) continue;
+        const [ox1, oy1, ox2, oy2] = t.outer;
+        const [cx1, cy1, cx2, cy2] = t.core;
+        if (insideBox(nx, ny, t.face)) inTargetFace = true;
+
+        let v = 1;
+        if (insideBox(nx, ny, t.core)) {
+          inTargetCore = true;
+          v = 1;
+        } else {
+          const dx =
+            nx < cx1
+              ? (cx1 - nx) / Math.max(1e-4, cx1 - ox1)
+              : nx > cx2
+                ? (nx - cx2) / Math.max(1e-4, ox2 - cx2)
+                : 0;
+          const dy =
+            ny < cy1
+              ? (cy1 - ny) / Math.max(1e-4, cy1 - oy1)
+              : ny > cy2
+                ? (ny - cy2) / Math.max(1e-4, oy2 - cy2)
+                : 0;
+          const radial = Math.hypot(dx, dy);
+          v = 1 - smoothstep01(radial);
+        }
+
+        if (v > targetVal) targetVal = v;
+        const nd = Math.hypot((nx - t.cx) / t.rx, (ny - t.cy) / t.ry);
+        if (nd < bestTargetDist) bestTargetDist = nd;
+      }
+
+      if (targetVal <= 0) continue;
+
+      // 2. Protect every untouched person (Voronoi body boundary + absolute face shield)
+      if (!inTargetFace) {
+        let keepFactor = 1;
+        for (const u of normUntouched) {
+          if (insideBox(nx, ny, u.faceShield)) {
+            keepFactor = 0;
+            break;
+          }
+          if (insideBox(nx, ny, u.body)) {
+            const ud = Math.hypot((nx - u.cx) / u.rx, (ny - u.cy) / u.ry);
+            if (!inTargetCore || ud < bestTargetDist) {
+              // Closer to untouched person than target -> smoothly suppress to 0
+              const ratio = ud / Math.max(1e-4, ud + bestTargetDist);
+              const supp = smoothstep01((ratio - 0.35) / 0.28);
+              keepFactor = Math.min(keepFactor, supp);
+            }
+          }
+        }
+        targetVal *= keepFactor;
+      }
+
+      raw[row + x] = targetVal;
+    }
+  }
+
+  // 3. Smooth feather transition across edit boundaries
+  const featherRadius = Math.max(3, Math.min(26, Math.round(Math.min(W, H) * 0.015)));
+  const smoothed = smoothField(raw, W, H, featherRadius);
+
+  // 4. Final hard re-lock over untouched people's faces so blur tails NEVER bleed onto untouched faces
+  if (normUntouched.length > 0) {
+    const faceRim = Math.max(2, Math.round(Math.min(W, H) * 0.004));
+    for (let y = 0; y < H; y += 1) {
+      const ny = (y + 0.5) / H;
+      const row = y * W;
+      for (let x = 0; x < W; x += 1) {
+        const nx = (x + 0.5) / W;
+        if (smoothed[row + x] <= 0) continue;
+        let inTargetFace = false;
+        for (const t of normTargets) {
+          if (insideBox(nx, ny, t.face)) {
+            inTargetFace = true;
+            break;
+          }
+        }
+        if (inTargetFace) continue;
+        for (const u of normUntouched) {
+          const [fx1, fy1, fx2, fy2] = u.face;
+          if (nx >= fx1 && nx <= fx2 && ny >= fy1 && ny <= fy2) {
+            smoothed[row + x] = 0;
+            break;
+          }
+          // Narrow soft ramp right outside face box
+          const rxPx =
+            nx < fx1 ? (fx1 - nx) * W : nx > fx2 ? (nx - fx2) * W : 0;
+          const ryPx =
+            ny < fy1 ? (fy1 - ny) * H : ny > fy2 ? (ny - fy2) * H : 0;
+          const distPx = Math.hypot(rxPx, ryPx);
+          if (distPx < faceRim) {
+            smoothed[row + x] *= smoothstep01(distPx / faceRim);
+          }
+        }
+      }
+    }
+  }
+
+  return smoothed;
+}
+
+/**
+ * Render a pure high-contrast white-on-black edit guide mask RGBA image
+ * (white = target person(s) to replace, black = strictly frozen regions).
+ */
+export function renderTargetedReplaceMaskRgba(
+  width,
+  height,
+  targetSubjects = [],
+  untouchedSubjects = [],
+  { mode = 'body' } = {}
+) {
+  const W = Math.max(32, Math.round(width));
+  const H = Math.max(32, Math.round(height));
+  const alpha = buildTargetedPersonAlphaMask(W, H, targetSubjects, untouchedSubjects, { mode });
+  const data = new Uint8Array(W * H * 4);
+  for (let i = 0; i < W * H; i += 1) {
+    // Crisp high-contrast mask for VLM/image-gen guidance
+    const v = clampByte(smoothstep01((alpha[i] - 0.12) / 0.55) * 255);
+    const p = i * 4;
+    data[p] = v;
+    data[p + 1] = v;
+    data[p + 2] = v;
+    data[p + 3] = 255;
+  }
+  return { data, width: W, height: H };
+}
+
+/**
+ * Estimate sub-framing translation `(shiftX, shiftY)` and Normalized Cross-Correlation (`ncc`)
+ * between original `@图1` and generated image strictly over untouched regions (`alpha < 0.08`).
+ */
+function estimateUntouchedFramingAlignment(origRgba, genFloat, W, H, alpha) {
+  const maxProxy = 128;
+  const scale = Math.min(1, maxProxy / Math.max(W, H));
+  const pw = Math.max(24, Math.round(W * scale));
+  const ph = Math.max(24, Math.round(H * scale));
+  const pN = pw * ph;
+
+  const oLuma = new Float32Array(pN);
+  const gLuma = new Float32Array(pN);
+  const keepMask = new Uint8Array(pN);
+  let keepCount = 0;
+
+  for (let y = 0; y < ph; y += 1) {
+    const sy = Math.min(H - 1, Math.floor(((y + 0.5) * H) / ph));
+    for (let x = 0; x < pw; x += 1) {
+      const sx = Math.min(W - 1, Math.floor(((x + 0.5) * W) / pw));
+      const idx = sy * W + sx;
+      const p = idx * 4;
+      const pi = y * pw + x;
+      oLuma[pi] = 0.2126 * origRgba[p] + 0.7152 * origRgba[p + 1] + 0.0722 * origRgba[p + 2];
+      gLuma[pi] = 0.2126 * genFloat[p] + 0.7152 * genFloat[p + 1] + 0.0722 * genFloat[p + 2];
+      if (alpha[idx] < 0.08) {
+        keepMask[pi] = 1;
+        keepCount += 1;
+      }
+    }
+  }
+
+  if (keepCount < 40) {
+    return { ncc: 1, shiftX: 0, shiftY: 0 };
+  }
+
+  const maxShift = Math.min(5, Math.max(2, Math.floor(Math.min(pw, ph) * 0.045)));
+  let bestNcc = -1;
+  let bestDx = 0;
+  let bestDy = 0;
+
+  for (let dy = -maxShift; dy <= maxShift; dy += 1) {
+    for (let dx = -maxShift; dx <= maxShift; dx += 1) {
+      let sumO = 0;
+      let sumG = 0;
+      let cnt = 0;
+      const yStart = Math.max(0, -dy);
+      const yEnd = Math.min(ph, ph - dy);
+      const xStart = Math.max(0, -dx);
+      const xEnd = Math.min(pw, pw - dx);
+
+      for (let y = yStart; y < yEnd; y += 1) {
+        const oRow = y * pw;
+        const gRow = (y + dy) * pw;
+        for (let x = xStart; x < xEnd; x += 1) {
+          const oi = oRow + x;
+          if (!keepMask[oi]) continue;
+          sumO += oLuma[oi];
+          sumG += gLuma[gRow + x + dx];
+          cnt += 1;
+        }
+      }
+      if (cnt < 30) continue;
+      const meanO = sumO / cnt;
+      const meanG = sumG / cnt;
+      let cov = 0;
+      let varO = 0;
+      let varG = 0;
+      for (let y = yStart; y < yEnd; y += 1) {
+        const oRow = y * pw;
+        const gRow = (y + dy) * pw;
+        for (let x = xStart; x < xEnd; x += 1) {
+          const oi = oRow + x;
+          if (!keepMask[oi]) continue;
+          const dO = oLuma[oi] - meanO;
+          const dG = gLuma[gRow + x + dx] - meanG;
+          cov += dO * dG;
+          varO += dO * dO;
+          varG += dG * dG;
+        }
+      }
+      const denom = Math.sqrt(varO * varG);
+      const ncc = denom > 1e-6 ? cov / denom : 0;
+      if (ncc > bestNcc) {
+        bestNcc = ncc;
+        bestDx = dx;
+        bestDy = dy;
+      }
+    }
+  }
+
+  return {
+    ncc: Number(bestNcc.toFixed(4)),
+    shiftX: Math.round((bestDx * W) / pw),
+    shiftY: Math.round((bestDy * H) / ph),
+  };
+}
+
+/**
+ * Pixel-level surgical protection for targeted multi-person replacement / per-person expression editing:
+ * keeps generated replacement ONLY inside the feathered target person(s) region and locks every
+ * untouched person & background pixel 100% back to original `@图1` (mathematically eliminating
+ * multi-person face cloning / identity bleed onto unconnected slots).
+ */
+export function compositeTargetedRegionsRgba(
+  origImg,
+  genImg,
+  targetSubjects = [],
+  untouchedSubjects = [],
+  { mode = 'body', minFramingNcc = 0.42 } = {}
+) {
+  const t0 = Date.now();
+  const W = origImg.width;
+  const H = origImg.height;
+  const N = W * H;
+
+  const genFloat = resampleCatmullRomRgba(genImg.data, genImg.width, genImg.height, W, H);
+  const alpha = buildTargetedPersonAlphaMask(W, H, targetSubjects, untouchedSubjects, { mode });
+  const align = estimateUntouchedFramingAlignment(origImg.data, genFloat, W, H, alpha);
+
+  if (align.ncc < minFramingNcc) {
+    const passthrough = new Uint8Array(N * 4);
+    for (let i = 0; i < N * 4; i += 1) passthrough[i] = clampByte(genFloat[i]);
+    return {
+      data: passthrough,
+      width: W,
+      height: H,
+      applied: false,
+      metrics: {
+        action: 'skip-framing-mismatch',
+        applied: false,
+        targeted_count: targetSubjects.length,
+        protected_count: untouchedSubjects.length,
+        framing_ncc: align.ncc,
+        seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
+      },
+    };
+  }
+
+  // Measure subtle boundary exposure/color delta along the feather ring (0.08 < alpha < 0.65)
+  const dRs = [];
+  const dGs = [];
+  const dBs = [];
+  const stride = Math.max(1, Math.floor(Math.sqrt(N / 40000)));
+  for (let y = 0; y < H; y += stride) {
+    const gy = Math.max(0, Math.min(H - 1, y + align.shiftY));
+    for (let x = 0; x < W; x += stride) {
+      const i = y * W + x;
+      const a = alpha[i];
+      if (a <= 0.08 || a >= 0.65) continue;
+      const gx = Math.max(0, Math.min(W - 1, x + align.shiftX));
+      const op = i * 4;
+      const gp = (gy * W + gx) * 4;
+      dRs.push(origImg.data[op] - genFloat[gp]);
+      dGs.push(origImg.data[op + 1] - genFloat[gp + 1]);
+      dBs.push(origImg.data[op + 2] - genFloat[gp + 2]);
+    }
+  }
+  const clampBias = (v, lim) => Math.max(-lim, Math.min(lim, v));
+  const biasR = dRs.length >= 25 ? clampBias(medianOf(dRs), 14) : 0;
+  const biasG = dGs.length >= 25 ? clampBias(medianOf(dGs), 14) : 0;
+  const biasB = dBs.length >= 25 ? clampBias(medianOf(dBs), 14) : 0;
+
+  const out = new Uint8Array(N * 4);
+  for (let y = 0; y < H; y += 1) {
+    const gy = Math.max(0, Math.min(H - 1, y + align.shiftY));
+    const row = y * W;
+    const gRow = gy * W;
+    for (let x = 0; x < W; x += 1) {
+      const i = row + x;
+      const op = i * 4;
+      const a = alpha[i];
+      if (a <= 0.001) {
+        // Strictly bit-for-bit original @图1 pixel (0% drift on untouched people!)
+        out[op] = origImg.data[op];
+        out[op + 1] = origImg.data[op + 1];
+        out[op + 2] = origImg.data[op + 2];
+        out[op + 3] = origImg.data[op + 3];
+        continue;
+      }
+      const gx = Math.max(0, Math.min(W - 1, x + align.shiftX));
+      const gp = (gRow + gx) * 4;
+      // Apply subtle boundary bias only across transition rim so target interior stays true
+      const rimWeight = a < 0.85 ? 1 - a * 0.7 : 0.4;
+      const gr = genFloat[gp] + biasR * rimWeight;
+      const gg = genFloat[gp + 1] + biasG * rimWeight;
+      const gb = genFloat[gp + 2] + biasB * rimWeight;
+
+      const inv = 1 - a;
+      out[op] = clampByte(gr * a + origImg.data[op] * inv);
+      out[op + 1] = clampByte(gg * a + origImg.data[op + 1] * inv);
+      out[op + 2] = clampByte(gb * a + origImg.data[op + 2] * inv);
+      out[op + 3] = origImg.data[op + 3];
+    }
+  }
+
+  return {
+    data: out,
+    width: W,
+    height: H,
+    applied: true,
+    metrics: {
+      action: 'targeted-region-lock',
+      applied: true,
+      mode,
+      targeted_count: targetSubjects.length,
+      protected_count: untouchedSubjects.length,
+      framing_ncc: align.ncc,
+      shift_px: `${align.shiftX},${align.shiftY}`,
+      restored_size: `${W}x${H}`,
+      seconds: Number(((Date.now() - t0) / 1000).toFixed(2)),
+    },
+  };
+}

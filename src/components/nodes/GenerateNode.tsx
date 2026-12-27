@@ -39,9 +39,11 @@ import {
 import {
   getAnalysisOutputText,
   isAnalysisHandle,
+  isSlotHandle,
   resolveImageInputsPreview,
   resolvePromptPreview,
 } from '../../lib/dag';
+import { formatExpressionParamsSummary } from '../../lib/image-presets';
 import { EMPTY_MEDIA_HEIGHT } from '../../lib/grid';
 import { describeJobError } from '../../lib/job-error';
 import {
@@ -58,7 +60,7 @@ import { PromptMentionInput, type PromptMentionInputHandle } from '../PromptMent
 import { GeneratingEffectCanvas } from './GeneratingEffectCanvas';
 import { ImageActionToolbar } from './ImageActionToolbar';
 import { ImageAnalysisPanel, isAnalysisPanelVisible } from './ImageAnalysisPanel';
-import { InputSlotPanel } from './InputSlotPanel';
+import { InputSlotPanel, type ConnectedSlotSkillItem } from './InputSlotPanel';
 
 const PRESET_CATEGORIES = [
   {
@@ -165,7 +167,12 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const connectedSkills = useMemo(() => {
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
     return edges
-      .filter((e) => e.target === id && nodeMap.get(e.source)?.type === 'skill')
+      .filter(
+        (e) =>
+          e.target === id &&
+          !isSlotHandle(e.targetHandle) &&
+          nodeMap.get(e.source)?.type === 'skill'
+      )
       .map((e) => {
         const src = nodeMap.get(e.source);
         if (!src || src.type !== 'skill') return null;
@@ -178,6 +185,28 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
         };
       })
       .filter((item): item is NonNullable<typeof item> => Boolean(item));
+  }, [nodes, edges, id]);
+
+  const connectedSkillByHandle = useMemo(() => {
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const map = new Map<string, ConnectedSlotSkillItem>();
+    for (const e of edges) {
+      if (e.target !== id || !isSlotHandle(e.targetHandle)) continue;
+      const src = nodeMap.get(e.source);
+      if (!src || src.type !== 'skill') continue;
+      const badgeText =
+        src.data.skillId === 'expression-adjust'
+          ? formatExpressionParamsSummary(src.data.params || {}).shortBadge
+          : src.data.skillName || src.data.title || 'Skill';
+      map.set(String(e.targetHandle), {
+        edgeId: e.id,
+        nodeId: src.id,
+        skillId: src.data.skillId,
+        skillName: src.data.skillName || src.data.title || 'Skill',
+        badgeText,
+      });
+    }
+    return map;
   }, [nodes, edges, id]);
 
   const refItems = useMemo(() => resolveImageInputsPreview(nodes, edges, id), [nodes, edges, id]);
@@ -281,8 +310,11 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   }, [hasImage, subjectDetection, refItems]);
   const hasVisualMedia = hasImage || Boolean(previewSourceUrl);
   const anySubjectLinked = useMemo(
-    () => detectedSubjects.some((s) => connectedByHandle.has(s.handleId)),
-    [detectedSubjects, connectedByHandle]
+    () =>
+      detectedSubjects.some(
+        (s) => connectedByHandle.has(s.handleId) || connectedSkillByHandle.has(s.handleId)
+      ),
+    [detectedSubjects, connectedByHandle, connectedSkillByHandle]
   );
   const hasAnyFaceBbox = useMemo(
     () => detectedSubjects.some((s) => Boolean(s.faceBbox)),
@@ -713,7 +745,8 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                         ? subject.faceBbox
                         : subject.bbox;
                     const linkedItem = connectedByHandle.get(subject.handleId) || null;
-                    const isLinked = Boolean(linkedItem);
+                    const linkedSkill = connectedSkillByHandle.get(subject.handleId) || null;
+                    const isLinked = Boolean(linkedItem || linkedSkill);
                     const isHovered = hoveredSlotHandle === subject.handleId;
                     const isDimmed = anySubjectLinked && !isLinked && !isHovered;
 
@@ -732,9 +765,11 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                           height: `${box.h * 100}%`,
                         }}
                         title={
-                          isLinked
-                            ? `已连入 @图${linkedItem!.index} 替换「${subject.label}」（点击更换）`
-                            : `人物 ${subject.index}：${subject.label}（点击上传替换人物图，或连入下方插槽）`
+                          linkedItem
+                            ? `已连入 @图${linkedItem.index} 替换「${subject.label}」（点击更换）`
+                            : linkedSkill
+                              ? `已连入「${linkedSkill.skillName}：${linkedSkill.badgeText}」作用到「${subject.label}」`
+                              : `人物 ${subject.index}：${subject.label}（点击上传替换人物图，或连入下方插槽）`
                         }
                         onMouseEnter={() => setHoveredSlotHandle(subject.handleId)}
                         onMouseLeave={() => setHoveredSlotHandle(null)}
@@ -745,8 +780,16 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                           subjectBoxFileRef.current?.click();
                         }}
                       >
-                        <div className={`mc-subject-tag ${isLinked ? 'is-linked' : ''}`}>
-                          {isLinked && linkedItem?.url && (
+                        <div
+                          className={`mc-subject-tag ${isLinked ? 'is-linked' : ''} ${
+                            box.x + box.w > 0.78 ? 'align-right' : ''
+                          } ${
+                            detectedSubjects.length >= 4 && !isLinked && !isHovered
+                              ? 'is-compact'
+                              : ''
+                          }`}
+                        >
+                          {linkedItem?.url && (
                             <img
                               src={linkedItem.url}
                               alt=""
@@ -755,9 +798,13 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                             />
                           )}
                           <span>
-                            {isLinked
-                              ? `${subject.index} → @图${linkedItem!.index}`
-                              : `${subject.index} · ${subject.label}`}
+                            {linkedItem
+                              ? `${subject.index} → @图${linkedItem.index}`
+                              : linkedSkill
+                                ? `${subject.index} · ${linkedSkill.badgeText}`
+                                : detectedSubjects.length >= 4 && !isHovered
+                                  ? `${subject.index}`
+                                  : `${subject.index} · ${subject.label}`}
                           </span>
                         </div>
                       </div>
@@ -977,6 +1024,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
           nodeId={id}
           slots={activeSlots}
           connectedByHandle={connectedByHandle}
+          connectedSkillByHandle={connectedSkillByHandle}
           hasBelowPanel={panelVisible}
           hoveredSlotHandle={hoveredSlotHandle}
           onHoverSlot={setHoveredSlotHandle}
