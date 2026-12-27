@@ -1,5 +1,17 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 16:20 — Meon Canvas 1.16.0：高清修复/三视图迁入 Skill 商店 + 多人物识别框选与插槽高亮联动 + 图片节点右下角锁比例缩放
+- **改动步骤**：
+  1. **高清修复与角色三视图迁入官方内置 Skill 商店**：从图片顶栏工具条（`src/lib/image-presets.ts`、`ImageActionToolbar.tsx`）移除最后两项「高清修复」「三视图」，顶栏精简为 5 项定向编辑预设；在 `server/skills.mjs` 新增 `hd-upscale`（支持自然/超清/极锐档位 + 保留更高分辨率的锁定原色后处理）与 `character-turnaround`（支持纯白/浅灰/深灰背景与自然站立/A-Pose），商店分类升级为「全部 / 图像修复 / 增强与衍生」（共 6 项官方内置白名单 Skill）。
+  2. **「替换人物」升级为多人物识图框选 + 专属人物插槽 + 连接高亮联动**：在 `server/analysis.mjs` 与 `server/desktop-server.mjs` 新增 `detectPeopleInImage` 与 `POST /api/board/detect-subjects` 识图定位接口（返回归一化人形框 `bbox`、人脸框 `faceBbox`、方位与称呼）；点击「替换人物」后自动识别图中全部人物，在新节点原图预览上绘制对应编号的人形框/人脸框（支持一键切换「人形框 / 人脸框」与「重识别」）并在底部生成多行专属人物插槽（`slot-in-character-1..N`）；当任意人物插槽连入或上传替换图时，对应人物框切换为高亮度发光实线框并展示「缩略图 + `编号 → @图N`」角标（未连接框柔和退让），同时自动编译只替换已连入位置的精准中文提示词；同步更新 `server/dag.mjs`、`src/lib/dag.ts` 与 `server/graph-mutations.mjs` 支持多插槽确定性排序与 `subjectDetection.sourceUrl` 跨端口重水合。
+  3. **上传/生成图片节点右下角锁比例缩放**：在 `GenerateNode.tsx` 图片卡右下角新增弧形拖动手柄（`[data-action="resize-card"]`），基于画布缩放倍率与图片自然宽高比严格锁比例缩放（`180–960px`），默认上传/生成仍保持统一初始宽度 `360px`；通过 `--nc-card-w` 变量让图片卡、底部插槽面板与画面参考面板 1:1 同步等宽，拖动时展示实时像素胶囊，双击角标一键恢复默认 `360px`。
+- **涉及范围**：`server/analysis.mjs`、`server/desktop-server.mjs`、`server/dag.mjs`、`server/graph-mutations.mjs`、`server/pixel-repair.mjs`、`server/skills.mjs`、`server/job-runner.mjs`、`src/types.ts`、`src/lib/dag.ts`、`src/lib/image-presets.ts`、`src/store/canvas-store.ts`、`src/components/nodes/ImageActionToolbar.tsx`、`src/components/nodes/InputSlotPanel.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/components/SkillStoreModal.tsx`、`src/components/nodes/SkillNode.tsx`、`src/components/SettingsModal.tsx`、`src/styles/app.css`、`tests/skills.test.mjs`、`package.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `a2dc221`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：
+  - `npm run build` 通过；`npm test` **47/47** 全部通过（含 6 项官方内置 Skill 校验、多人物检测坐标归一化、多插槽 DAG 顺序、`subjectDetection` 跨端口 URL 重水合测试）。
+  - 隔离浏览器实拍验收：确认 5 键顶栏、6 项 Skill 商店、双人原图人形框/人脸框切换、插槽 2 连入后高亮框联动与精准提示词同步、右下角缩放比例误差 `0.00025` 且底部插槽 `0px` 偏差 1:1 等宽、双击复原 `360px`，并修复了角标内迷你缩略图被通配 img 规则拉宽的样式细节。
+  - `v1.16.0` 热更新包与 macOS 签名包重建校验并重启生效。
+
 ## 2026-12-27 04:04 — 修复生成式去噪变色/压黑位及暗部颗粒碎纹色带（三阶段频率分离数学锁色 + 无损 PNG）
 - **改动步骤**：
   1. **定位实测图根因**：对比实测暗黑哥特样图（`1127×1376 PNG`）与原生成结果（`895×1093 JPEG`），确认纯靠提示词无法阻止生图模型经 VAE 重编码产生的肤色偏暖（冷瓷白变暖蜜桃）、黑位压死（`33.5 → 30.4`）以及降采样 + JPEG 8×8 压缩反增暗部脏块与渐变色带。

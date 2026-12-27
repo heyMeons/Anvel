@@ -9,7 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { URL, fileURLToPath } from 'node:url';
 import { AgentChatRunner } from './agent-chat.mjs';
-import { AnalysisRunner } from './analysis.mjs';
+import { AnalysisRunner, detectPeopleInImage, resolveNodeImageAsset } from './analysis.mjs';
 import { ConfigStore, resolveDefaultWorkspaceDir } from './config-store.mjs';
 import { createHttpError, isReadablePermissionError } from './fs-utils.mjs';
 import {
@@ -735,6 +735,55 @@ export async function startDesktopServer({
       if (pathname === '/api/skills' && req.method === 'GET') {
         const catalog = discoverSkillCatalog();
         sendJson(req, res, 200, catalog);
+        return;
+      }
+
+      // ---- Multi-Person Subject Detection for `替换人物` ----
+      if (pathname === '/api/board/detect-subjects' && req.method === 'POST') {
+        if (!storage || !activeBoardPath) {
+          sendJson(req, res, 409, { error: '请先打开一个画布项目' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const sourceNodeId = String(body.sourceNodeId || '').trim();
+        let assetId = String(body.assetId || '').trim();
+        const canvas = storage.loadCanvas();
+        if (!assetId && sourceNodeId && canvas) {
+          const srcNode = (canvas.nodes || []).find((n) => n.id === sourceNodeId);
+          assetId = resolveNodeImageAsset(srcNode) || '';
+        }
+        const asset = assetId ? storage.getAsset(assetId) : null;
+        if (!asset?.filePath || !fs.existsSync(asset.filePath)) {
+          sendJson(req, res, 400, { error: '找不到用于人物识别的原图文件' });
+          return;
+        }
+        const cfg = configStore.getConfig();
+        const jobDir = path.join(
+          storage.jobsDir,
+          `detect-subjects-${crypto.randomUUID().slice(0, 8)}`
+        );
+        try {
+          const detected = await detectPeopleInImage({
+            imagePath: asset.filePath,
+            provider: cfg?.analysisProvider || null,
+            model: cfg?.analysisModel || null,
+            jobDir,
+            assetsDir: storage.assetsDir,
+            catalog: getProviderCatalog(configStore),
+          });
+          sendJson(req, res, 200, {
+            ok: true,
+            sourceAssetId: asset.assetId,
+            sourceUrl: formatBoardAssetUrl(activeBoardPath, asset.file || asset.assetId),
+            subjects: detected.subjects,
+            engine: detected.engine,
+            model: detected.model,
+          });
+        } catch (err) {
+          sendJson(req, res, 500, {
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
         return;
       }
 

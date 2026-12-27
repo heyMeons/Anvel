@@ -100,6 +100,76 @@ function buildBuiltinCatalog() {
       ],
     },
     {
+      id: 'hd-upscale',
+      name: '高清修复',
+      shortName: '高清修复',
+      description:
+        '高保真高清修复与画质锐化增强：严格保持原图构图、人物五官、服饰细节与滤镜色彩完全一致，彻底去除模糊、噪点与压缩伪影，显著提升边缘锐度与材质微纹理。',
+      category: 'repair',
+      mode: 'prompt',
+      source: 'builtin',
+      installed: true,
+      installHint: null,
+      skillDir: null,
+      tags: ['高保真超清', '原色锁定', '支持前后对比'],
+      paramsSchema: [
+        {
+          key: 'clarity',
+          label: '锐化档位',
+          type: 'select',
+          default: 'high',
+          options: [
+            { value: 'natural', label: '自然' },
+            { value: 'high', label: '超清' },
+            { value: 'ultra', label: '极锐' },
+          ],
+        },
+        {
+          key: 'lockColor',
+          label: '锁定原色',
+          type: 'toggle',
+          default: true,
+        },
+      ],
+    },
+    {
+      id: 'character-turnaround',
+      name: '角色三视图',
+      shortName: '三视图',
+      description:
+        '基于参考图中的角色生成标准角色设定三视图：同一张画面横向并排呈现正面、正侧面、背面三个完整全身站立视角，严格保持五官、发型、服饰配饰、配色与身材比例高度统一。',
+      category: 'enhance',
+      mode: 'prompt',
+      source: 'builtin',
+      installed: true,
+      installHint: null,
+      skillDir: null,
+      tags: ['正/侧/背全身', '角色设定图', '支持前后对比'],
+      paramsSchema: [
+        {
+          key: 'bgStyle',
+          label: '设定背景',
+          type: 'select',
+          default: 'neutral',
+          options: [
+            { value: 'white', label: '纯白' },
+            { value: 'neutral', label: '浅灰' },
+            { value: 'dark', label: '深灰' },
+          ],
+        },
+        {
+          key: 'poseStyle',
+          label: '站立姿态',
+          type: 'select',
+          default: 'standing',
+          options: [
+            { value: 'standing', label: '自然站立' },
+            { value: 'a-pose', label: 'A-Pose' },
+          ],
+        },
+      ],
+    },
+    {
       id: 'gpt-clean-redraw',
       name: 'GPT 去噪洗图',
       shortName: '指令洗图',
@@ -452,6 +522,43 @@ export function buildPromptSkillDirectives(skillItem, params = {}, userPrompt = 
     return { prompt, negativePrompt, preferCrossModel };
   }
 
+  if (skillItem.id === 'hd-upscale') {
+    const clarity = String(params?.clarity || 'high');
+    const clarityPhrase =
+      clarity === 'natural'
+        ? '适度提升清晰度与微纹理，保留柔和自然的光学过渡，避免过度锐化。'
+        : clarity === 'ultra'
+          ? '极致还原高频细节、发丝纹理、织物针脚、金属棱角与通透锐度，达到商业印刷级超清画质。'
+          : '显著提升边缘锐度、材质微纹理与画面通透清晰度，彻底消除模糊、噪点与压缩伪影。';
+    const base = `对 @图1 进行高保真高清修复与画质锐化增强，严格保持原图构图、人物五官、服饰细节、艺术画风、滤镜色调与光影关系完全一致，绝不改变原图色彩与氛围。${clarityPhrase}`;
+    const extra = String(userPrompt || '').trim();
+    const prompt = extra ? `${base}\n补充要求：${extra}` : base;
+    const negativePrompt =
+      'blurry, out of focus, low resolution, jpeg compression artifacts, muddy texture, halo oversharpening, altered face, altered color grading, washed out filter';
+    return { prompt, negativePrompt, preferCrossModel: false };
+  }
+
+  if (skillItem.id === 'character-turnaround') {
+    const bgStyle = String(params?.bgStyle || 'neutral');
+    const poseStyle = String(params?.poseStyle || 'standing');
+    const bgLabel =
+      bgStyle === 'white'
+        ? '干净纯白色无影棚背景'
+        : bgStyle === 'dark'
+          ? '干净均匀深灰色设定棚拍背景'
+          : '简洁均匀浅中性灰纯色背景';
+    const poseLabel =
+      poseStyle === 'a-pose'
+        ? '标准对称 A-Pose 全身站立姿势（双臂自然微张便于建模与服装观察）'
+        : '自然端正全身站立姿势';
+    const base = `基于 @图1 中的角色生成标准角色设定三视图（Character Turnaround Sheet），在同一张横向宽画幅画面中清晰并排呈现「正面」「正侧面」「背面」三个完整全身视角（从头顶到鞋底完整入画），${poseLabel}，${bgLabel}；严格保持 @图1 角色的五官长相、发型发色、服装结构、材质纹理、配饰道具、配色与头身比例在三个视角下 100% 一致，无多余文字水印。`;
+    const extra = String(userPrompt || '').trim();
+    const prompt = extra ? `${base}\n补充要求：${extra}` : base;
+    const negativePrompt =
+      'cropped feet, cropped head, inconsistent outfit, different face across views, cluttered background, watermark, messy text labels, extra limbs';
+    return { prompt, negativePrompt, preferCrossModel: false };
+  }
+
   return { prompt: userPrompt, negativePrompt: '', preferCrossModel: false };
 }
 
@@ -603,6 +710,7 @@ export async function runColorLockPostProcess({
   genPath,
   outPath,
   strength = 72,
+  preserveHigherRes = false,
   signal,
 }) {
   checkAbort(signal);
@@ -620,6 +728,7 @@ export async function runColorLockPostProcess({
     strength,
     toneLock: 1.0,
     chromaLock: 1.0,
+    preserveHigherRes,
   });
   checkAbort(signal);
 

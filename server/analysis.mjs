@@ -387,6 +387,153 @@ export async function analyzeImageFile({
   return { dimensions: result, engine, model: usedModel };
 }
 
+/**
+ * Vision instruction to detect every replaceable person/character in an image with
+ * normalized [0..1] full-body and face bounding boxes.
+ */
+export function buildPersonDetectionInstruction(imagePath) {
+  return [
+    imagePath
+      ? `Open and look carefully at the image file at: ${imagePath}`
+      : 'Look carefully at the attached image.',
+    'Do NOT generate, edit, copy or write any files. Do NOT call any image generation tool. Only locate people/characters in the image.',
+    '',
+    '请识别这张图片中所有清晰可见、可被替换的人物/角色主体（包括真人、二次元/插画角色、3D 角色、半身/特写/前景与后景人物）。',
+    '对每一个识别到的人物，输出：',
+    '- label：3-10 个中文字的简短称呼，方便区分（例如「上方光环男子」「前景黑衣牧师」「左侧穿白裙女孩」）。',
+    '- region：人物在画面中的空间方位描述（例如「画面上方居中」「画面下方前景」「画面左侧」）。',
+    '- bbox：该人物在画面中可见身体/轮廓的归一化矩形框 {"x":0~1,"y":0~1,"w":0~1,"h":0~1}，其中 x/y 为左上角占整图宽高的比例，w/h 为宽高比例。',
+    '- faceBbox：该人物头部与人脸区域的紧致归一化矩形框 {"x":0~1,"y":0~1,"w":0~1,"h":0~1}（若看不清人脸可为 null）。',
+    '',
+    '要求：',
+    '1. 准确数清人物数量（如果图里有 2 个人就必须标出 2 个，绝不漏标也绝不把同一个人拆成两个）。',
+    '2. 按从上到下、从左到右的自然视觉顺序排列；最多返回 6 个主要人物。',
+    '3. 若画面中完全没有任何人物或人形角色，返回 {"subjects":[]}。',
+    '',
+    'Respond with ONLY one valid JSON object, no markdown fences, no extra explanation:',
+    '{"subjects":[{"label":"...","region":"...","bbox":{"x":0.1,"y":0.1,"w":0.3,"h":0.4},"faceBbox":{"x":0.18,"y":0.12,"w":0.12,"h":0.12}}]}',
+  ].join('\n');
+}
+
+function clampBox(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  let x = Number(raw.x);
+  let y = Number(raw.y);
+  let w = Number(raw.w);
+  let h = Number(raw.h);
+  // Tolerate 0..100 percentage or 0..1000 Gemini coordinate scales automatically
+  if (Math.max(x, y, w, h) > 1.5) {
+    const div = Math.max(x, y, w, h) > 105 ? 1000 : 100;
+    x /= div;
+    y /= div;
+    w /= div;
+    h /= div;
+  }
+  if (![x, y, w, h].every((n) => Number.isFinite(n))) return null;
+  x = Math.max(0, Math.min(0.95, x));
+  y = Math.max(0, Math.min(0.95, y));
+  w = Math.max(0.04, Math.min(1 - x, w));
+  h = Math.max(0.04, Math.min(1 - y, h));
+  return {
+    x: Number(x.toFixed(4)),
+    y: Number(y.toFixed(4)),
+    w: Number(w.toFixed(4)),
+    h: Number(h.toFixed(4)),
+  };
+}
+
+function extractSubjectJsonCandidates(text) {
+  const results = [];
+  const src = String(text || '');
+  for (let start = src.indexOf('{'); start >= 0; start = src.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (let i = start; i < src.length; i += 1) {
+      const ch = src[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const chunk = src.slice(start, i + 1);
+          if (chunk.includes('subjects')) {
+            try {
+              results.push(JSON.parse(chunk));
+            } catch {
+              // keep scanning
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+export function parsePersonDetectionOutput(text) {
+  const candidates = extractSubjectJsonCandidates(text);
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const rawList = candidates[i]?.subjects;
+    if (!Array.isArray(rawList)) continue;
+    const subjects = [];
+    for (const item of rawList) {
+      if (subjects.length >= 6) break;
+      const bbox = clampBox(item?.bbox) || clampBox(item?.faceBbox);
+      if (!bbox) continue;
+      const faceBbox = clampBox(item?.faceBbox);
+      const index = subjects.length + 1;
+      const label = String(item?.label || `人物 ${index}`).trim().slice(0, 18) || `人物 ${index}`;
+      const region = String(item?.region || '画面中').trim().slice(0, 24) || '画面中';
+      subjects.push({
+        id: `person-${index}`,
+        index,
+        handleId: `slot-in-character-${index}`,
+        label,
+        region,
+        bbox,
+        ...(faceBbox ? { faceBbox } : { faceBbox: null }),
+      });
+    }
+    return { subjects };
+  }
+  return null;
+}
+
+export async function detectPeopleInImage({
+  imagePath,
+  provider,
+  model,
+  jobDir,
+  assetsDir,
+  signal,
+  catalog = null,
+}) {
+  const { result, engine, model: usedModel } = await runVisionInstructionOnImage({
+    imagePath,
+    buildInstruction: buildPersonDetectionInstruction,
+    parseResult: parsePersonDetectionOutput,
+    provider,
+    model,
+    jobDir,
+    assetsDir,
+    signal,
+    catalog,
+  });
+  return {
+    subjects: result.subjects || [],
+    engine,
+    model: usedModel,
+  };
+}
+
 export function resolveNodeImageAsset(node) {
   if (!node) return null;
   if (node.type === 'image') return node.data?.file || node.data?.assetId || null;

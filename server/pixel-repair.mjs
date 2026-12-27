@@ -1069,17 +1069,24 @@ function resampleCatmullRomRgba(src, sw, sh, dw, dh) {
 export function lockColorAndCleanArtifactsRgba(
   origImg,
   genImg,
-  { strength = 70, toneLock = 1.0, chromaLock = 1.0 } = {}
+  { strength = 70, toneLock = 1.0, chromaLock = 1.0, preserveHigherRes = false } = {}
 ) {
   const t0 = Date.now();
-  const W = origImg.width;
-  const H = origImg.height;
+  const useGenRes =
+    preserveHigherRes && genImg.width * genImg.height > origImg.width * origImg.height;
+  const W = useGenRes ? genImg.width : origImg.width;
+  const H = useGenRes ? genImg.height : origImg.height;
   const N = W * H;
   const sNorm = Math.min(1, Math.max(0.2, Number(strength ?? 70) / 100));
   const tLock = Math.min(1, Math.max(0, Number(toneLock ?? 1.0)));
   const cLock = Math.min(1, Math.max(0, Number(chromaLock ?? 1.0)));
 
-  const genFull = resampleCatmullRomRgba(genImg.data, genImg.width, genImg.height, W, H);
+  const origFull = useGenRes
+    ? resampleCatmullRomRgba(origImg.data, origImg.width, origImg.height, W, H)
+    : origImg.data;
+  const genFull = useGenRes
+    ? genImg.data
+    : resampleCatmullRomRgba(genImg.data, genImg.width, genImg.height, W, H);
 
   const oY = new Float32Array(N);
   const oCb = new Float32Array(N);
@@ -1090,9 +1097,9 @@ export function lockColorAndCleanArtifactsRgba(
 
   for (let i = 0; i < N; i += 1) {
     const p = i * 4;
-    const r1 = origImg.data[p];
-    const g1 = origImg.data[p + 1];
-    const b1 = origImg.data[p + 2];
+    const r1 = origFull[p];
+    const g1 = origFull[p + 1];
+    const b1 = origFull[p + 2];
     oY[i] = 0.2126 * r1 + 0.7152 * g1 + 0.0722 * b1;
     oCb[i] = b1 - oY[i];
     oCr[i] = r1 - oY[i];
@@ -1168,11 +1175,11 @@ export function lockColorAndCleanArtifactsRgba(
       out[p] = r;
       out[p + 1] = g;
       out[p + 2] = b;
-      out[p + 3] = origImg.data[p + 3];
+      out[p + 3] = clampByte(origFull[p + 3]);
 
-      sumR1 += origImg.data[p];
-      sumG1 += origImg.data[p + 1];
-      sumB1 += origImg.data[p + 2];
+      sumR1 += origFull[p];
+      sumG1 += origFull[p + 1];
+      sumB1 += origFull[p + 2];
       sumR2 += r;
       sumG2 += g;
       sumB2 += b;

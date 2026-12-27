@@ -11,11 +11,12 @@ import { create } from 'zustand';
 import {
   autoLayoutNodesClient,
   isSlotHandle,
+  resolveImageInputsPreview,
   validateEdgeClient,
 } from '../lib/dag';
 import { desktopClient, type PrepareCloseReport } from '../lib/desktop-client';
 import { snapCoord, snapPosition } from '../lib/grid';
-import { getImagePreset } from '../lib/image-presets';
+import { buildMultiCharacterReplacePrompt, getImagePreset } from '../lib/image-presets';
 import { describeJobError } from '../lib/job-error';
 import type {
   AppConfig,
@@ -26,10 +27,12 @@ import type {
   CanvasNode,
   ChatSession,
   DesktopView,
+  DetectedPersonSubject,
   DevRuntimeInfo,
   FolderSummary,
   FsBreadcrumb,
   FsListPayload,
+  GenerateInputSlot,
   GenerationJob,
   ImagePresetKind,
   LightboxState,
@@ -43,6 +46,33 @@ import type {
   SkillCatalogItem,
   UpdateState,
 } from '../types';
+
+function syncAutoCharacterPrompts(nodes: CanvasNode[], edges: CanvasEdge[]): CanvasNode[] {
+  let changed = false;
+  const next = nodes.map((node) => {
+    if (node.type !== 'generate') return node;
+    const subjects = node.data.subjectDetection?.subjects;
+    if (!subjects || subjects.length === 0 || node.data.promptAutoManaged === false) {
+      return node;
+    }
+    const refs = resolveImageInputsPreview(nodes, edges, node.id);
+    const linkedIndexByHandle = new Map<string, number>();
+    for (const r of refs) {
+      if (r.slotHandle) linkedIndexByHandle.set(r.slotHandle, r.index);
+    }
+    const compiled = buildMultiCharacterReplacePrompt(subjects, linkedIndexByHandle);
+    if (compiled === node.data.extraPrompt) return node;
+    changed = true;
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        extraPrompt: compiled,
+      },
+    };
+  });
+  return changed ? next : nodes;
+}
 
 const CLIENT_ID = `client-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -327,6 +357,11 @@ interface CanvasStoreState {
     }
   ) => Promise<void>;
   spawnImagePresetNode: (sourceNodeId: string, kind: ImagePresetKind) => void;
+  detectNodeSubjects: (
+    targetNodeId: string,
+    sourceNodeId?: string,
+    assetId?: string | null
+  ) => Promise<void>;
   runNodes: (nodeIds?: string[]) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
   sendNodeToAgentChat: (nodeId: string) => Promise<void>;
@@ -1967,7 +2002,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       },
       baseEdges
     );
-    set({ edges: nextEdges });
+    const nextNodes = syncAutoCharacterPrompts(state.nodes, nextEdges);
+    set({ nodes: nextNodes, edges: nextEdges });
     scheduleSave(get, set);
   },
 
@@ -2329,7 +2365,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     const ids = new Set(edgeIds);
     if (ids.size === 0) return;
     get().pushHistory();
-    set((s) => ({ edges: s.edges.filter((e) => !ids.has(e.id)) }));
+    set((s) => {
+      const nextEdges = s.edges.filter((e) => !ids.has(e.id));
+      const nextNodes = syncAutoCharacterPrompts(s.nodes, nextEdges);
+      return { nodes: nextNodes, edges: nextEdges };
+    });
     scheduleSave(get, set);
   },
 
@@ -2524,9 +2564,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
             )
           : latest.edges;
         latest.pushHistory();
+        const combinedNodes = [...latest.nodes, newNode];
+        const combinedEdges = [...baseEdges, newEdge];
         set({
-          nodes: [...latest.nodes, newNode],
-          edges: [...baseEdges, newEdge],
+          nodes: syncAutoCharacterPrompts(combinedNodes, combinedEdges),
+          edges: combinedEdges,
         });
         scheduleSave(get, set);
       } else if (options.nodeId) {
@@ -2709,6 +2751,21 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     );
     const pos = findFreeSlot(state.nodes, source.position.x + ANALYSIS_COLUMN_GAP, source.position.y);
     const newId = `generate-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+
+    const isCharacterReplace = kind === 'replace-character';
+    let sourceAssetId: string | null = null;
+    let sourceUrl: string | null = null;
+    if (source.type === 'generate') {
+      const versions = source.data.versions || [];
+      const active =
+        versions.find((v) => v.id === source.data.activeVersionId) || versions[versions.length - 1];
+      sourceAssetId = active?.file || active?.assetId || null;
+      sourceUrl = active?.url || null;
+    } else if (source.type === 'image') {
+      sourceAssetId = source.data.assetId || null;
+      sourceUrl = source.data.url || null;
+    }
+
     const genNode = {
       id: newId,
       type: 'generate',
@@ -2718,8 +2775,24 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         title: preset.nodeTitle,
         provider: defaultGen.provider,
         model: defaultGen.model,
-        extraPrompt: preset.prompt,
-        ...(preset.slot ? { inputSlot: { ...preset.slot } } : {}),
+        extraPrompt: isCharacterReplace
+          ? '正在识别原图中的人物位置与数量…'
+          : preset.prompt,
+        ...(isCharacterReplace
+          ? {
+              inputSlot: null,
+              inputSlots: [],
+              promptAutoManaged: true,
+              subjectDetection: {
+                status: 'detecting',
+                sourceAssetId,
+                sourceUrl,
+                subjects: [],
+              },
+            }
+          : preset.slot
+            ? { inputSlot: { ...preset.slot } }
+            : {}),
       }),
     } as CanvasNode;
 
@@ -2738,12 +2811,141 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       edges: [...get().edges, edge],
     });
     scheduleSave(get, set);
-    state.pushToast(
-      'info',
-      preset.slot
-        ? `已创建「${preset.label}」节点，连入「${preset.slot.label}」后即可生成`
-        : `已创建「${preset.label}」节点并关联原图`
+
+    if (isCharacterReplace) {
+      state.pushToast('info', '正在分析原图中的人物数量与位置…');
+      void get().detectNodeSubjects(newId, sourceNodeId, sourceAssetId);
+    } else {
+      state.pushToast(
+        'info',
+        preset.slot
+          ? `已创建「${preset.label}」节点，连入「${preset.slot.label}」后即可生成`
+          : `已创建「${preset.label}」节点并关联原图`
+      );
+    }
+  },
+
+  detectNodeSubjects: async (targetNodeId, sourceNodeId, assetId) => {
+    const curState = get();
+    const target = curState.nodes.find((n) => n.id === targetNodeId);
+    if (!target || target.type !== 'generate') return;
+
+    const resolvedSourceEdge = curState.edges.find(
+      (e) => e.target === targetNodeId && !isSlotHandle(e.targetHandle)
     );
+    const effectiveSourceNodeId = sourceNodeId || resolvedSourceEdge?.source || undefined;
+    const effectiveAssetId =
+      assetId || target.data.subjectDetection?.sourceAssetId || undefined;
+    const fallbackPreset = getImagePreset('replace-character');
+
+    curState.updateNodeData(targetNodeId, {
+      subjectDetection: {
+        ...(target.data.subjectDetection || { subjects: [] }),
+        status: 'detecting',
+        error: null,
+      },
+    });
+
+    try {
+      const res = await desktopClient.request<{
+        ok: boolean;
+        sourceAssetId: string;
+        sourceUrl: string;
+        subjects: DetectedPersonSubject[];
+        engine?: string;
+        model?: string;
+      }>('POST', '/api/board/detect-subjects', {
+        sourceNodeId: effectiveSourceNodeId,
+        assetId: effectiveAssetId,
+      });
+
+      const subjects = Array.isArray(res.subjects) ? res.subjects : [];
+      const latest = get();
+      const latestNode = latest.nodes.find((n) => n.id === targetNodeId);
+      if (!latestNode || latestNode.type !== 'generate') return;
+
+      if (subjects.length > 0) {
+        const inputSlots: GenerateInputSlot[] = subjects.map((s) => ({
+          kind: 'replace-character',
+          handleId: s.handleId,
+          label: s.label,
+          hint: `连入或上传替换「${s.label}」`,
+          subjectId: s.id,
+          subjectIndex: s.index,
+          region: s.region,
+        }));
+        const nextNodesRaw = latest.nodes.map((n) =>
+          n.id === targetNodeId && n.type === 'generate'
+            ? {
+                ...n,
+                data: {
+                  ...n.data,
+                  inputSlot: null,
+                  inputSlots,
+                  promptAutoManaged: true,
+                  subjectDetection: {
+                    status: 'done' as const,
+                    sourceAssetId: res.sourceAssetId,
+                    sourceUrl: res.sourceUrl,
+                    subjects,
+                    engine: res.engine,
+                    model: res.model,
+                    error: null,
+                    updatedAt: new Date().toISOString(),
+                  },
+                },
+              }
+            : n
+        );
+        const syncedNodes = syncAutoCharacterPrompts(nextNodesRaw, latest.edges);
+        set({ nodes: syncedNodes });
+        scheduleSave(get, set);
+        latest.pushToast(
+          'success',
+          `识别到 ${subjects.length} 位人物，连入对应人物插槽即可高亮定向替换`
+        );
+      } else {
+        latest.updateNodeData(targetNodeId, {
+          inputSlot: fallbackPreset?.slot ? { ...fallbackPreset.slot } : null,
+          inputSlots: null,
+          extraPrompt: fallbackPreset?.prompt || '',
+          subjectDetection: {
+            status: 'done',
+            sourceAssetId: res.sourceAssetId,
+            sourceUrl: res.sourceUrl,
+            subjects: [],
+            engine: res.engine,
+            model: res.model,
+            error: null,
+            updatedAt: new Date().toISOString(),
+          },
+        });
+        latest.pushToast('info', '未识别到明确人物，已保留默认单人替换插槽');
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const latest = get();
+      const latestNode = latest.nodes.find((n) => n.id === targetNodeId);
+      if (!latestNode || latestNode.type !== 'generate') return;
+      latest.updateNodeData(targetNodeId, {
+        inputSlot:
+          latestNode.data.inputSlots && latestNode.data.inputSlots.length > 0
+            ? null
+            : fallbackPreset?.slot
+              ? { ...fallbackPreset.slot }
+              : null,
+        extraPrompt:
+          latestNode.data.extraPrompt === '正在识别原图中的人物位置与数量…'
+            ? fallbackPreset?.prompt || ''
+            : latestNode.data.extraPrompt,
+        subjectDetection: {
+          ...(latestNode.data.subjectDetection || { subjects: [] }),
+          status: 'error',
+          error: msg,
+        },
+      });
+      latest.pushToast('error', `人物识别失败：${msg}（已回退默认替换插槽）`);
+    }
   },
 
   referenceAnalysisDimension: (imageNodeId, key) => {

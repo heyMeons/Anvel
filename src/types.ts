@@ -22,6 +22,37 @@ export interface GenerateInputSlot {
   handleId: string;
   label: string;
   hint: string;
+  subjectId?: string;
+  subjectIndex?: number;
+  region?: string;
+}
+
+export interface NormalizedBBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface DetectedPersonSubject {
+  id: string;
+  index: number;
+  handleId: string;
+  label: string;
+  region: string;
+  bbox: NormalizedBBox;
+  faceBbox?: NormalizedBBox | null;
+}
+
+export interface SubjectDetectionState {
+  status: 'idle' | 'detecting' | 'done' | 'error';
+  sourceAssetId?: string | null;
+  sourceUrl?: string | null;
+  subjects: DetectedPersonSubject[];
+  engine?: string;
+  model?: string;
+  error?: string | null;
+  updatedAt?: string;
 }
 
 export type SkillMode = 'local-script' | 'prompt' | 'analyze-then-generate';
@@ -122,6 +153,10 @@ export interface GenerateNodeData extends Record<string, unknown> {
   activeVersionId: string | null;
   analysis?: ImageAnalysis;
   inputSlot?: GenerateInputSlot | null;
+  inputSlots?: GenerateInputSlot[] | null;
+  subjectDetection?: SubjectDetectionState | null;
+  promptAutoManaged?: boolean;
+  cardWidth?: number | null;
   dismissedErrorJobId?: string | null;
 }
 

@@ -1,5 +1,15 @@
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent } from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ChangeEvent,
+  type DragEvent,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
+import { Handle, Position, useStore, type NodeProps } from '@xyflow/react';
 import {
   ArrowLeft,
   Camera,
@@ -108,13 +118,21 @@ function cliShortName(id: ProviderId | ''): string {
   return '未接入 CLI';
 }
 
+const DEFAULT_CARD_WIDTH = 360;
+const MIN_CARD_WIDTH = 180;
+const MAX_CARD_WIDTH = 960;
+
 export function GenerateNode({ id, data, selected }: NodeProps & { data: GenerateNodeData }) {
   const mainFileInputRef = useRef<HTMLInputElement | null>(null);
   const refFileInputRef = useRef<HTMLInputElement | null>(null);
+  const subjectBoxFileRef = useRef<HTMLInputElement | null>(null);
+  const pendingSubjectHandleRef = useRef<string | null>(null);
   const promptInputRef = useRef<PromptMentionInputHandle | null>(null);
+  const boardRef = useRef<HTMLDivElement | null>(null);
   const dockRef = useRef<HTMLDivElement | null>(null);
   const spreadRef = useRef<HTMLDivElement | null>(null);
   const { onPointerDown } = useClickVsDrag();
+  const canvasZoom = useStore((s) => s.transform[2] || 1);
 
   const nodes = useCanvasStore((s) => s.nodes);
   const edges = useCanvasStore((s) => s.edges);
@@ -131,6 +149,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const openLightbox = useCanvasStore((s) => s.openLightbox);
   const openChatWithNode = useCanvasStore((s) => s.openChatWithNode);
   const analyzeImageNode = useCanvasStore((s) => s.analyzeImageNode);
+  const detectNodeSubjects = useCanvasStore((s) => s.detectNodeSubjects);
   const toggleAnalysisExpanded = useCanvasStore((s) => s.toggleAnalysisExpanded);
   const isAnalyzing = data.analysis?.status === 'analyzing';
   const analysisExpanded = Boolean(data.analysis?.expanded);
@@ -139,6 +158,9 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const [dockPanel, setDockPanel] = useState<DockPanelState>(null);
   const [activeChip, setActiveChip] = useState<string | null>(null);
   const [versionsExpanded, setVersionsExpanded] = useState(false);
+  const [hoveredSlotHandle, setHoveredSlotHandle] = useState<string | null>(null);
+  const [bboxDisplayMode, setBboxDisplayMode] = useState<'body' | 'face'>('body');
+  const [resizingWidth, setResizingWidth] = useState<number | null>(null);
 
   const connectedSkills = useMemo(() => {
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
@@ -219,16 +241,45 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const activeVersion =
     versions.find((v) => v.id === data.activeVersionId) || versions[versions.length - 1] || null;
   const hasImage = Boolean(activeVersion?.url);
-  const hasSlotPanel = Boolean(data.inputSlot);
-  const slotConnectedItem = useMemo(
-    () =>
-      data.inputSlot
-        ? refItems.find((item) => item.slotHandle === data.inputSlot?.handleId) || null
-        : null,
-    [data.inputSlot, refItems]
+  const activeSlots = useMemo(() => {
+    if (Array.isArray(data.inputSlots) && data.inputSlots.length > 0) return data.inputSlots;
+    if (data.inputSlot) return [data.inputSlot];
+    return [];
+  }, [data.inputSlots, data.inputSlot]);
+  const hasSlotPanel = activeSlots.length > 0;
+  const connectedByHandle = useMemo(() => {
+    const map = new Map<string, (typeof refItems)[number]>();
+    for (const item of refItems) {
+      if (item.slotHandle) map.set(item.slotHandle, item);
+    }
+    return map;
+  }, [refItems]);
+  const subjectDetection = data.subjectDetection || null;
+  const detectedSubjects = subjectDetection?.subjects || [];
+  const isDetectingSubjects = subjectDetection?.status === 'detecting';
+  const previewSourceUrl = useMemo(() => {
+    if (hasImage || !subjectDetection) return null;
+    if (subjectDetection.sourceUrl) return subjectDetection.sourceUrl;
+    const baseRef = refItems.find((r) => !r.slotHandle && r.url);
+    return baseRef?.url || null;
+  }, [hasImage, subjectDetection, refItems]);
+  const hasVisualMedia = hasImage || Boolean(previewSourceUrl);
+  const anySubjectLinked = useMemo(
+    () => detectedSubjects.some((s) => connectedByHandle.has(s.handleId)),
+    [detectedSubjects, connectedByHandle]
+  );
+  const hasAnyFaceBbox = useMemo(
+    () => detectedSubjects.some((s) => Boolean(s.faceBbox)),
+    [detectedSubjects]
   );
   const panelVisible = hasImage && isAnalysisPanelVisible(data.analysis, linkedHandles);
   const hasBottomJoined = hasSlotPanel || panelVisible;
+
+  const effectiveCardWidth =
+    resizingWidth ??
+    (typeof data.cardWidth === 'number' && Number.isFinite(data.cardWidth) && data.cardWidth > 0
+      ? Math.max(MIN_CARD_WIDTH, Math.min(MAX_CARD_WIDTH, Math.round(data.cardWidth)))
+      : DEFAULT_CARD_WIDTH);
 
   const activeJob = useMemo(() => {
     const matching = Object.values(jobs).filter((j) => j.nodeId === id);
@@ -361,6 +412,69 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
     e.target.value = '';
   };
 
+  const handleSubjectBoxUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    const targetHandle = pendingSubjectHandleRef.current;
+    pendingSubjectHandleRef.current = null;
+    if (file && targetHandle) {
+      await uploadImageFile(file, {
+        connectToNodeId: id,
+        targetHandle,
+      });
+    }
+    e.target.value = '';
+  };
+
+  const handleResizePointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startW = effectiveCardWidth;
+    const rect = boardRef.current?.getBoundingClientRect();
+    const aspect =
+      rect && rect.height > 20 && rect.width > 20 ? rect.width / rect.height : 1;
+    const zoom = Math.max(0.15, canvasZoom);
+
+    let latestWidth = startW;
+    setResizingWidth(startW);
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = (ev.clientX - startX) / zoom;
+      const dy = (ev.clientY - startY) / zoom;
+      const projectedDelta =
+        Math.abs(dx) >= Math.abs(dy * aspect) ? dx : dy * aspect;
+      latestWidth = Math.max(
+        MIN_CARD_WIDTH,
+        Math.min(MAX_CARD_WIDTH, Math.round(startW + projectedDelta))
+      );
+      setResizingWidth(latestWidth);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      setResizingWidth(null);
+      if (latestWidth !== startW) {
+        updateNodeData(id, { cardWidth: latestWidth });
+      }
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  const handleResizeDoubleClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setResizingWidth(null);
+    updateNodeData(id, { cardWidth: null });
+  };
+
   const handleCardDrop = async (e: DragEvent<HTMLDivElement>) => {
     const file = Array.from(e.dataTransfer?.files || []).find((f) => f.type.startsWith('image/'));
     if (!file) return;
@@ -447,7 +561,8 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
 
   return (
     <div
-      className="nc-artboard-wrap"
+      className={`nc-artboard-wrap ${resizingWidth !== null ? 'is-resizing' : ''}`}
+      style={{ '--nc-card-w': `${effectiveCardWidth}px` } as CSSProperties}
       onDragOver={(e) => e.preventDefault()}
       onDrop={(e) => void handleCardDrop(e)}
     >
@@ -496,12 +611,13 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
         </div>
       )}
 
-      {/* Grounded matte artboard card (natural aspect ratio when image is loaded) */}
+      {/* Grounded matte artboard card (natural aspect ratio when image or subject-detection preview is loaded) */}
       <div
-        className={`nc-board nc-board-media ${hasImage ? 'has-image' : ''} ${selected ? 'is-selected' : ''} ${
+        ref={boardRef}
+        className={`nc-board nc-board-media ${hasVisualMedia ? 'has-image' : ''} ${selected ? 'is-selected' : ''} ${
           hasBottomJoined ? 'has-analysis-panel' : ''
         } ${isBusy ? 'is-generating' : ''}`}
-        style={hasImage ? undefined : { height: EMPTY_MEDIA_HEIGHT }}
+        style={hasVisualMedia ? undefined : { height: EMPTY_MEDIA_HEIGHT }}
       >
         <Handle
           type="target"
@@ -536,7 +652,16 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
           onChange={(e) => void handleUploadRefs(e)}
         />
 
-        <div className={`nc-media-stage ${hasImage ? 'has-image' : ''}`}>
+        <input
+          ref={subjectBoxFileRef}
+          data-role="subject-box-upload"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          style={{ display: 'none' }}
+          onChange={(e) => void handleSubjectBoxUpload(e)}
+        />
+
+        <div className={`nc-media-stage ${hasVisualMedia ? 'has-image' : ''} ${previewSourceUrl ? 'is-subject-preview' : ''}`}>
           {hasImage && activeVersion?.url ? (
             <img
               src={activeVersion.url}
@@ -546,6 +671,116 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               onPointerDown={onPointerDown}
               onDoubleClick={openMediaLightbox}
             />
+          ) : previewSourceUrl ? (
+            <div className="mc-subject-preview-wrap">
+              <img
+                src={previewSourceUrl}
+                alt={data.title || '原图人物预览'}
+                className="mc-subject-preview-img"
+                draggable={false}
+                decoding="async"
+              />
+
+              {/* Interactive person / face bounding boxes overlaid directly in exact image coordinates */}
+              <div className="mc-subject-overlay">
+                {isDetectingSubjects && (
+                  <div className="mc-subject-detecting-pill nc-glass" role="status">
+                    <Loader2 size={13} className="nc-spin" />
+                    <span>正在识别画面中的人物…</span>
+                  </div>
+                )}
+
+                {!isDetectingSubjects &&
+                  detectedSubjects.map((subject) => {
+                    const box =
+                      bboxDisplayMode === 'face' && subject.faceBbox
+                        ? subject.faceBbox
+                        : subject.bbox;
+                    const linkedItem = connectedByHandle.get(subject.handleId) || null;
+                    const isLinked = Boolean(linkedItem);
+                    const isHovered = hoveredSlotHandle === subject.handleId;
+                    const isDimmed = anySubjectLinked && !isLinked && !isHovered;
+
+                    return (
+                      <div
+                        key={subject.id}
+                        className={`mc-subject-box nodrag ${isLinked ? 'is-linked' : ''} ${
+                          isHovered ? 'is-hovered' : ''
+                        } ${isDimmed ? 'is-dimmed' : ''}`}
+                        data-subject-box={subject.handleId}
+                        data-subject-linked={isLinked ? 'true' : 'false'}
+                        style={{
+                          left: `${box.x * 100}%`,
+                          top: `${box.y * 100}%`,
+                          width: `${box.w * 100}%`,
+                          height: `${box.h * 100}%`,
+                        }}
+                        title={
+                          isLinked
+                            ? `已连入 @图${linkedItem!.index} 替换「${subject.label}」（点击更换）`
+                            : `人物 ${subject.index}：${subject.label}（点击上传替换人物图，或连入下方插槽）`
+                        }
+                        onMouseEnter={() => setHoveredSlotHandle(subject.handleId)}
+                        onMouseLeave={() => setHoveredSlotHandle(null)}
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          pendingSubjectHandleRef.current = subject.handleId;
+                          subjectBoxFileRef.current?.click();
+                        }}
+                      >
+                        <div className={`mc-subject-tag ${isLinked ? 'is-linked' : ''}`}>
+                          {isLinked && linkedItem?.url && (
+                            <img
+                              src={linkedItem.url}
+                              alt=""
+                              className="mc-subject-tag-thumb"
+                              draggable={false}
+                            />
+                          )}
+                          <span>
+                            {isLinked
+                              ? `${subject.index} → @图${linkedItem!.index}`
+                              : `${subject.index} · ${subject.label}`}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+
+              {/* Compact top-right controls on subject preview: body/face frame switch + re-detect */}
+              {!isBusy && !isDetectingSubjects && (
+                <div className="mc-subject-tools nodrag" onMouseDown={(e) => e.stopPropagation()}>
+                  {hasAnyFaceBbox && detectedSubjects.length > 0 && (
+                    <button
+                      type="button"
+                      className="nc-corner-pill nc-glass"
+                      data-action="toggle-bbox-mode"
+                      title={bboxDisplayMode === 'body' ? '切换为人脸框' : '切换为人形框'}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setBboxDisplayMode((m) => (m === 'body' ? 'face' : 'body'));
+                      }}
+                    >
+                      {bboxDisplayMode === 'body' ? '人形框' : '人脸框'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="nc-corner-pill nc-glass"
+                    data-action="redetect-subjects"
+                    title="重新识别原图中的人物位置"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void detectNodeSubjects(id);
+                    }}
+                  >
+                    <RotateCw size={10} /> 重识别
+                  </button>
+                </div>
+              )}
+            </div>
           ) : (
             !failure &&
             !isBusy && (
@@ -684,14 +919,51 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
             </div>
           </>
         )}
+
+        {/* Aspect-locked bottom-right corner resize indicator */}
+        {hasVisualMedia && !versionsExpanded && (
+          <>
+            <div
+              className={`nc-resize-corner nodrag nopan nowheel ${
+                resizingWidth !== null ? 'is-dragging' : ''
+              }`}
+              data-action="resize-card"
+              role="slider"
+              aria-label="拖动调整图片节点大小"
+              aria-valuemin={MIN_CARD_WIDTH}
+              aria-valuemax={MAX_CARD_WIDTH}
+              aria-valuenow={effectiveCardWidth}
+              title="拖动按原图比例调整大小（双击恢复默认宽度）"
+              onPointerDown={handleResizePointerDown}
+              onDoubleClick={handleResizeDoubleClick}
+            >
+              <svg viewBox="0 0 18 18" width="16" height="16" aria-hidden="true">
+                <path
+                  d="M15.5 6.5V11.5C15.5 13.7091 13.7091 15.5 11.5 15.5H6.5"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.1"
+                  strokeLinecap="round"
+                />
+              </svg>
+            </div>
+            {resizingWidth !== null && (
+              <div className="nc-resize-size-pill nc-glass" role="status">
+                {Math.round(resizingWidth)} px
+              </div>
+            )}
+          </>
+        )}
       </div>
 
-      {data.inputSlot && (
+      {hasSlotPanel && (
         <InputSlotPanel
           nodeId={id}
-          slot={data.inputSlot}
-          connectedItem={slotConnectedItem}
+          slots={activeSlots}
+          connectedByHandle={connectedByHandle}
           hasBelowPanel={panelVisible}
+          hoveredSlotHandle={hoveredSlotHandle}
+          onHoverSlot={setHoveredSlotHandle}
         />
       )}
 
@@ -922,7 +1194,12 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   ? '描述画面细节，点击 @图1 @图2 可快速切换引用图片...'
                   : '描述想生成的画面（⌘/Ctrl+Enter 生成）...'
               }
-              onValueChange={(extraPrompt) => updateNodeData(id, { extraPrompt })}
+              onValueChange={(extraPrompt) =>
+                updateNodeData(id, {
+                  extraPrompt,
+                  ...(data.promptAutoManaged ? { promptAutoManaged: false } : {}),
+                })
+              }
               onKeyDown={handleTextareaKeyDown}
               onAddRefImage={() => refFileInputRef.current?.click()}
             />

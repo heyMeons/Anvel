@@ -57,12 +57,23 @@ export function hydrateCanvasUrls(canvas, formatAssetUrl) {
             };
           })
         : [];
+      const rawDetect = node.data?.subjectDetection;
+      const hydratedDetection =
+        rawDetect && typeof rawDetect === 'object'
+          ? {
+              ...rawDetect,
+              ...(rawDetect.sourceAssetId
+                ? { sourceUrl: formatAssetUrl(rawDetect.sourceAssetId) }
+                : {}),
+            }
+          : rawDetect;
       return {
         ...node,
         data: {
           ...node.data,
           versions,
           inlineRefs,
+          ...(rawDetect !== undefined ? { subjectDetection: hydratedDetection } : {}),
         },
       };
     }

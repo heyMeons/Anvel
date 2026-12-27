@@ -319,7 +319,16 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
   const negativePrompt = promptResult.mergedNegative.trim();
 
   // Resolve image inputs (inlineRefs + ImageNode + upstream GenerateNode active output)
-  const slotLabel = genNode.data?.inputSlot?.label || '';
+  const declaredSlots =
+    Array.isArray(genNode.data?.inputSlots) && genNode.data.inputSlots.length > 0
+      ? genNode.data.inputSlots
+      : genNode.data?.inputSlot
+        ? [genNode.data.inputSlot]
+        : [];
+  const slotOrderMap = new Map(declaredSlots.map((s, idx) => [s.handleId, idx]));
+  const slotLabelMap = new Map(declaredSlots.map((s) => [s.handleId, s.label || 'replacement']));
+  const fallbackSlotLabel = genNode.data?.inputSlot?.label || 'replacement';
+
   const incomingImages = edges
     .filter((e) => {
       if (e.target !== generateNodeId) return false;
@@ -341,6 +350,15 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
       const aSlot = isSlotHandle(a.edge.targetHandle) ? 1 : 0;
       const bSlot = isSlotHandle(b.edge.targetHandle) ? 1 : 0;
       if (aSlot !== bSlot) return aSlot - bSlot;
+      if (aSlot === 1 && bSlot === 1) {
+        const ai = slotOrderMap.has(a.edge.targetHandle)
+          ? slotOrderMap.get(a.edge.targetHandle)
+          : Number.MAX_SAFE_INTEGER;
+        const bi = slotOrderMap.has(b.edge.targetHandle)
+          ? slotOrderMap.get(b.edge.targetHandle)
+          : Number.MAX_SAFE_INTEGER;
+        if (ai !== bi) return ai - bi;
+      }
       return compareNodesByPosition(a.sourceNode, b.sourceNode);
     });
 
@@ -351,20 +369,23 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
   // 1. Upstream wired image / generate nodes
   for (const { edge, sourceNode } of incomingImages) {
     const slotHandle = isSlotHandle(edge.targetHandle) ? String(edge.targetHandle) : null;
+    const resolvedSlotLabel = slotHandle
+      ? slotLabelMap.get(slotHandle) || fallbackSlotLabel
+      : '';
     let assetId = null;
     let role = 'reference';
     const title = sourceNode.data?.title || sourceNode.id;
 
     if (sourceNode.type === 'image') {
       assetId = sourceNode.data?.assetId || null;
-      role = slotHandle ? slotLabel || 'replacement' : sourceNode.data?.role || 'reference';
+      role = slotHandle ? resolvedSlotLabel || 'replacement' : sourceNode.data?.role || 'reference';
     } else if (sourceNode.type === 'generate') {
       const versions = Array.isArray(sourceNode.data?.versions) ? sourceNode.data.versions : [];
       const activeId = sourceNode.data?.activeVersionId;
       const activeVersion = versions.find((v) => v.id === activeId) || versions[versions.length - 1];
       const fallbackInline = Array.isArray(sourceNode.data?.inlineRefs) ? sourceNode.data.inlineRefs[0] : null;
       assetId = activeVersion?.assetId || fallbackInline?.assetId || null;
-      role = slotHandle ? slotLabel || 'replacement' : sourceNode.data?.role || 'upstream-output';
+      role = slotHandle ? resolvedSlotLabel || 'replacement' : sourceNode.data?.role || 'upstream-output';
     }
 
     if (!assetId) {
@@ -606,15 +627,24 @@ function resolveServerNodeSize(node, measuredSizes) {
     getPositiveNumber(node?.style?.height);
 
   let fallbackH = NODE_ESTIMATED_HEIGHT[node?.type] || 220;
+  let fallbackW = DEFAULT_NODE_WIDTH;
   if (node?.type === 'generate') {
-    if (node.data?.inputSlot) fallbackH += 40;
+    const customW = getPositiveNumber(node.data?.cardWidth);
+    if (customW) fallbackW = customW;
+    const slotCount =
+      Array.isArray(node.data?.inputSlots) && node.data.inputSlots.length > 0
+        ? node.data.inputSlots.length
+        : node.data?.inputSlot
+          ? 1
+          : 0;
+    if (slotCount > 0) fallbackH += slotCount * 40;
     if (node.data?.analysis?.expanded && (node.data.analysis.dimensions?.length || 0) > 0) {
       fallbackH += 220;
     }
   }
 
   return {
-    width: measuredW || DEFAULT_NODE_WIDTH,
+    width: measuredW || fallbackW,
     height: measuredH || fallbackH,
   };
 }

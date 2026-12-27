@@ -1,4 +1,4 @@
-import type { GenerateInputSlot, ImagePresetKind } from '../types';
+import type { DetectedPersonSubject, GenerateInputSlot, ImagePresetKind } from '../types';
 
 export interface ImagePresetSpec {
   kind: ImagePresetKind;
@@ -76,22 +76,53 @@ export const IMAGE_PRESETS: readonly ImagePresetSpec[] = [
       hint: '连入或上传目标滤镜风格图',
     },
   },
-  {
-    kind: 'upscale-hd',
-    label: '高清修复',
-    nodeTitle: '高清修复',
-    prompt:
-      '对 @图1 进行高保真高清修复与画质锐化增强，严格保持原图构图、人物五官、服饰细节与色彩关系完全一致，彻底去除模糊、噪点与压缩伪影，显著提升边缘锐度、材质微纹理与画面通透清晰度。',
-  },
-  {
-    kind: 'character-sheet',
-    label: '三视图',
-    nodeTitle: '三视图',
-    prompt:
-      '基于 @图1 中的角色生成标准角色设定三视图，在同一张画面中横向并排呈现正面、正侧面、背面三个完整全身站立视角，简洁纯色背景，严格保持角色五官、发型、服装配饰、色彩与身材比例在三个视角下完全统一。',
-  },
 ] as const;
 
 export function getImagePreset(kind: ImagePresetKind): ImagePresetSpec | undefined {
   return IMAGE_PRESETS.find((p) => p.kind === kind);
+}
+
+/**
+ * Compile a spatially targeted multi-person replacement prompt based on which detected person
+ * slots are currently connected (referencing exact live `@图N` indices).
+ */
+export function buildMultiCharacterReplacePrompt(
+  subjects: DetectedPersonSubject[],
+  linkedIndexByHandle: Map<string, number>
+): string {
+  if (!Array.isArray(subjects) || subjects.length === 0) {
+    return IMAGE_PRESETS[0].prompt;
+  }
+
+  const linked = subjects
+    .map((subject) => ({
+      subject,
+      refIndex: linkedIndexByHandle.get(subject.handleId) ?? null,
+    }))
+    .filter((entry): entry is { subject: DetectedPersonSubject; refIndex: number } => entry.refIndex !== null);
+
+  if (linked.length === 0) {
+    if (subjects.length === 1) {
+      const s = subjects[0];
+      return `保持 @图1 的场景、构图、光影氛围、滤镜色调、服装造型与整体画风不变，将 @图1 中位于「${s.region}」的「${s.label}」替换为 @图2 中的人物主体，严格保留 @图2 人物的五官长相、面部特征与身份辨识度，使人物透视与光影自然融入原画面。`;
+    }
+    return `保持 @图1 的场景、构图、光影氛围、滤镜色调与整体画风不变；已识别出画面中 ${subjects.length} 位人物，连入下方对应人物插槽后将自动锁定替换目标与位置。`;
+  }
+
+  const unlinked = subjects.filter((s) => !linkedIndexByHandle.has(s.handleId));
+  const keepOthersClause =
+    unlinked.length > 0
+      ? `、以及画面中其余未替换人物（${unlinked.map((u) => `人物 ${u.index}：${u.label}`).join('、')}）`
+      : '';
+
+  if (linked.length === 1) {
+    const { subject, refIndex } = linked[0];
+    return `保持 @图1 的场景、构图、光影氛围、滤镜色调、服装造型${keepOthersClause}与整体画风完全不变，仅将 @图1 中位于「${subject.region}」的「${subject.label}」替换为 @图${refIndex} 中的人物主体，严格保留 @图${refIndex} 人物的五官长相、面部特征与身份辨识度，使人物透视与光影自然融入原画面。`;
+  }
+
+  const parts = linked.map(
+    ({ subject, refIndex }, idx) =>
+      `${idx + 1}）将 @图1 中位于「${subject.region}」的「${subject.label}」替换为 @图${refIndex} 中的人物主体`
+  );
+  return `保持 @图1 的场景、构图、光影氛围、滤镜色调、服装造型${keepOthersClause}与整体画风不变，按位置分别替换以下人物：${parts.join('；')}。严格保留各自参考人物的五官长相、面部特征与身份辨识度，使人物透视与光影自然融入原画面。`;
 }

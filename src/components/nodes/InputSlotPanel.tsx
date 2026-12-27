@@ -7,131 +7,176 @@ import type { GenerateInputSlot } from '../../types';
 
 interface Props {
   nodeId: string;
-  slot: GenerateInputSlot;
-  connectedItem: ResolvedRefImageItem | null;
+  slots: GenerateInputSlot[];
+  connectedByHandle: Map<string, ResolvedRefImageItem>;
   hasBelowPanel?: boolean;
+  hoveredSlotHandle?: string | null;
+  onHoverSlot?: (handleId: string | null) => void;
 }
 
 /**
- * Joined replacement-image input slot docked seamlessly beneath GenerateNode.
- * Visually mirrors the compact collapsed row of ImageAnalysisPanel, with a left target handle
- * (`slot-in-replace`) whose visibility stays in lockstep with the main card's `+` handles.
+ * Joined replacement-image input slot(s) docked seamlessly beneath GenerateNode.
+ * Supports both single replacement slot (outfit / hair / pose / filter) and
+ * multi-person per-subject replacement slots with live highlight linkage.
  */
-export function InputSlotPanel({ nodeId, slot, connectedItem, hasBelowPanel = false }: Props) {
-  const fileRef = useRef<HTMLInputElement | null>(null);
+export function InputSlotPanel({
+  nodeId,
+  slots,
+  connectedByHandle,
+  hasBelowPanel = false,
+  hoveredSlotHandle = null,
+  onHoverSlot,
+}: Props) {
+  const fileRefs = useRef<Record<string, HTMLInputElement | null>>({});
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const removeEdges = useCanvasStore((s) => s.removeEdges);
 
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation();
 
-  const handleUpload = async (e: ChangeEvent<HTMLInputElement>) => {
+  const handleUpload = async (handleId: string, e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
       await uploadImageFile(file, {
         connectToNodeId: nodeId,
-        targetHandle: slot.handleId,
+        targetHandle: handleId,
       });
     }
     e.target.value = '';
   };
 
-  const handleDrop = async (e: DragEvent<HTMLDivElement>) => {
+  const handleDrop = async (handleId: string, e: DragEvent<HTMLDivElement>) => {
     const file = Array.from(e.dataTransfer?.files || []).find((f) => f.type.startsWith('image/'));
     if (!file) return;
     e.preventDefault();
     e.stopPropagation();
     await uploadImageFile(file, {
       connectToNodeId: nodeId,
-      targetHandle: slot.handleId,
+      targetHandle: handleId,
     });
   };
 
-  const tagIndex = connectedItem?.index ?? 2;
+  if (slots.length === 0) return null;
 
   return (
     <div
-      className={`mc-input-slot-panel ${hasBelowPanel ? 'has-below-panel' : ''}`}
-      data-slot-handle={slot.handleId}
-      onDragOver={(e) => {
-        e.preventDefault();
-        e.stopPropagation();
-      }}
-      onDrop={(e) => void handleDrop(e)}
+      className={`mc-input-slot-panel ${hasBelowPanel ? 'has-below-panel' : ''} ${
+        slots.length > 1 ? 'is-multi-slot' : ''
+      }`}
     >
-      <input
-        ref={fileRef}
-        data-role="slot-upload"
-        type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif"
-        style={{ display: 'none' }}
-        onChange={(e) => void handleUpload(e)}
-      />
+      {slots.map((slot, idx) => {
+        const connectedItem = connectedByHandle.get(slot.handleId) || null;
+        const isPersonSlot = typeof slot.subjectIndex === 'number';
+        const isHovered = hoveredSlotHandle === slot.handleId;
+        const tagIndex = connectedItem?.index ?? idx + 2;
 
-      <div className={`mc-input-slot-row ${connectedItem ? 'is-linked' : ''}`}>
-        <Handle
-          type="target"
-          position={Position.Left}
-          id={slot.handleId}
-          className="nc-plus-handle nc-plus-handle-image mc-slot-handle"
-          title={`连入「${slot.label}」作为 @图${tagIndex}`}
-        />
-
-        <span className="mc-slot-badge">@图{tagIndex}</span>
-        <span className="mc-slot-label">{slot.label}</span>
-
-        {connectedItem ? (
-          <div className="mc-slot-linked">
-            {connectedItem.url ? (
-              <img
-                src={connectedItem.url}
-                alt={connectedItem.title}
-                className="mc-slot-thumb"
-                draggable={false}
-              />
-            ) : (
-              <span className="mc-slot-thumb-placeholder">
-                <ImageIcon size={11} />
-              </span>
-            )}
-            <span className="mc-slot-linked-title" title={connectedItem.title}>
-              {connectedItem.title}
-            </span>
-          </div>
-        ) : (
-          <span className="mc-slot-hint">{slot.hint}</span>
-        )}
-
-        <div className="mc-slot-actions nodrag">
-          {connectedItem?.edgeId && (
-            <button
-              type="button"
-              className="nc-analysis-icon-btn"
-              title="断开替换图"
-              aria-label="断开替换图"
-              onMouseDown={stop}
-              onClick={(e) => {
-                stop(e);
-                removeEdges([connectedItem.edgeId!]);
-              }}
-            >
-              <X size={11} />
-            </button>
-          )}
-          <button
-            type="button"
-            className="nc-analysis-icon-btn is-labeled"
-            data-action="slot-upload"
-            title={`上传「${slot.label}」并自动连入`}
-            onMouseDown={stop}
-            onClick={(e) => {
-              stop(e);
-              fileRef.current?.click();
+        return (
+          <div
+            key={slot.handleId}
+            className={`mc-input-slot-row ${connectedItem ? 'is-linked' : ''} ${
+              isHovered ? 'is-hovered' : ''
+            }`}
+            data-slot-handle={slot.handleId}
+            data-slot-linked={connectedItem ? 'true' : 'false'}
+            onMouseEnter={() => onHoverSlot?.(slot.handleId)}
+            onMouseLeave={() => onHoverSlot?.(null)}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
             }}
+            onDrop={(e) => void handleDrop(slot.handleId, e)}
           >
-            <Upload size={11} /> {connectedItem ? '更换' : '上传'}
-          </button>
-        </div>
-      </div>
+            <input
+              ref={(el) => {
+                fileRefs.current[slot.handleId] = el;
+              }}
+              data-role={`slot-upload-${slot.handleId}`}
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              style={{ display: 'none' }}
+              onChange={(e) => void handleUpload(slot.handleId, e)}
+            />
+
+            <Handle
+              type="target"
+              position={Position.Left}
+              id={slot.handleId}
+              className="nc-plus-handle nc-plus-handle-image mc-slot-handle"
+              title={
+                isPersonSlot
+                  ? `连入替换「人物 ${slot.subjectIndex} · ${slot.label}」`
+                  : `连入「${slot.label}」作为 @图${tagIndex}`
+              }
+            />
+
+            {isPersonSlot ? (
+              <span
+                className={`mc-slot-badge mc-slot-person-badge ${connectedItem ? 'is-linked' : ''}`}
+              >
+                {connectedItem ? `${slot.subjectIndex} → @图${connectedItem.index}` : `人物 ${slot.subjectIndex}`}
+              </span>
+            ) : (
+              <span className="mc-slot-badge">@图{tagIndex}</span>
+            )}
+
+            <span className="mc-slot-label" title={slot.region ? `${slot.label}（${slot.region}）` : slot.label}>
+              {slot.label}
+            </span>
+
+            {connectedItem ? (
+              <div className="mc-slot-linked">
+                {connectedItem.url ? (
+                  <img
+                    src={connectedItem.url}
+                    alt={connectedItem.title}
+                    className="mc-slot-thumb"
+                    draggable={false}
+                  />
+                ) : (
+                  <span className="mc-slot-thumb-placeholder">
+                    <ImageIcon size={11} />
+                  </span>
+                )}
+                <span className="mc-slot-linked-title" title={connectedItem.title}>
+                  {connectedItem.title}
+                </span>
+              </div>
+            ) : (
+              <span className="mc-slot-hint">{slot.hint}</span>
+            )}
+
+            <div className="mc-slot-actions nodrag">
+              {connectedItem?.edgeId && (
+                <button
+                  type="button"
+                  className="nc-analysis-icon-btn"
+                  title="断开替换图"
+                  aria-label="断开替换图"
+                  onMouseDown={stop}
+                  onClick={(e) => {
+                    stop(e);
+                    removeEdges([connectedItem.edgeId!]);
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              )}
+              <button
+                type="button"
+                className="nc-analysis-icon-btn is-labeled"
+                data-action="slot-upload"
+                title={`上传「${slot.label}」并自动连入`}
+                onMouseDown={stop}
+                onClick={(e) => {
+                  stop(e);
+                  fileRefs.current[slot.handleId]?.click();
+                }}
+              >
+                <Upload size={11} /> {connectedItem ? '更换' : '上传'}
+              </button>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -619,17 +619,22 @@ export class JobRunner {
 
                   let finalFilePath = result.filePath;
                   let lockMetrics = null;
+                  const isHdUpscaleLock =
+                    skillExec?.skillId === 'hd-upscale' && skillExec?.params?.lockColor !== false;
                   const needsColorLock =
                     sourceImgForSkill?.filePath &&
                     (skillExec?.skillId === 'material-regen-denoise' ||
-                      skillExec?.skillId === 'gpt-clean-redraw');
+                      skillExec?.skillId === 'gpt-clean-redraw' ||
+                      isHdUpscaleLock);
 
                   if (needsColorLock) {
                     this.#updateJob(job.id, {
                       progress:
                         skillExec?.mode === 'analyze-then-generate'
                           ? `${prefix}阶段 3/3：锁定原图滤镜/色光/黑位并清除暗部颗粒与色带…`
-                          : `${prefix}正在锁定原图色彩与暗部去色带（无损 PNG）…`,
+                          : isHdUpscaleLock
+                            ? `${prefix}正在锁定原图色彩并输出无损超清 PNG…`
+                            : `${prefix}正在锁定原图色彩与暗部去色带（无损 PNG）…`,
                     });
                     try {
                       const lockedOutPath = path.join(shotDir, `skill-color-locked-${i}.png`);
@@ -637,7 +642,8 @@ export class JobRunner {
                         origPath: sourceImgForSkill.filePath,
                         genPath: result.filePath,
                         outPath: lockedOutPath,
-                        strength: 72,
+                        strength: isHdUpscaleLock ? 45 : 72,
+                        preserveHigherRes: isHdUpscaleLock,
                         signal: controller.signal,
                       });
                       if (locked?.filePath) {

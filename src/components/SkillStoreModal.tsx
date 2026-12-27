@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  Columns3,
   Loader2,
   Palette,
   Plus,
@@ -18,12 +19,14 @@ type StoreTab = 'all' | SkillCategory;
 const STORE_TABS: Array<{ id: StoreTab; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'repair', label: '图像修复' },
-  { id: 'enhance', label: '质感洗图' },
+  { id: 'enhance', label: '增强与衍生' },
 ];
 
 function renderSkillIcon(skill: SkillCatalogItem) {
   if (skill.id === 'gpt-demaze-local') return <Wand2 size={16} />;
   if (skill.id === 'material-regen-denoise') return <ScanSearch size={16} />;
+  if (skill.id === 'hd-upscale') return <Sparkles size={16} />;
+  if (skill.id === 'character-turnaround') return <Columns3 size={16} />;
   if (skill.id === 'banana-color-fix') return <Palette size={16} />;
   return <Sparkles size={16} />;
 }
@@ -113,7 +116,7 @@ export function SkillStoreModal() {
             <input
               type="text"
               className="nc-input mc-skill-search-input"
-              placeholder="搜索去噪、偏粉校色、洗图…"
+              placeholder="搜索去噪、高清修复、三视图、偏粉校色…"
               value={query}
               autoFocus
               onChange={(e) => setQuery(e.target.value)}
@@ -160,13 +163,21 @@ export function SkillStoreModal() {
                   ? '内置像素引擎'
                   : skill.mode === 'analyze-then-generate'
                     ? '识图+重绘'
-                    : '指令洗图';
+                    : skill.id === 'character-turnaround'
+                      ? '角色衍生'
+                      : skill.id === 'hd-upscale'
+                        ? '超清修复'
+                        : '指令洗图';
               const readyText =
                 skill.mode === 'local-script'
                   ? '官方内置 · 开箱即用'
                   : skill.mode === 'analyze-then-generate'
                     ? '官方内置 · 识图+锁色去噪'
-                    : '官方内置 · 锁色洗图';
+                    : skill.id === 'hd-upscale'
+                      ? '官方内置 · 原色超清'
+                      : skill.id === 'character-turnaround'
+                        ? '官方内置 · 三视图设定'
+                        : '官方内置 · 锁色洗图';
               return (
                 <article
                   key={skill.id}

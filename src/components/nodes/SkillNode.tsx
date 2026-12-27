@@ -24,6 +24,43 @@ const FALLBACK_PARAM_SCHEMAS: Record<string, SkillParamSchema[]> = {
     },
     { key: 'preferCrossModel', label: '优先跨模型', type: 'toggle', default: true },
   ],
+  'hd-upscale': [
+    {
+      key: 'clarity',
+      label: '锐化档位',
+      type: 'select',
+      default: 'high',
+      options: [
+        { value: 'natural', label: '自然' },
+        { value: 'high', label: '超清' },
+        { value: 'ultra', label: '极锐' },
+      ],
+    },
+    { key: 'lockColor', label: '锁定原色', type: 'toggle', default: true },
+  ],
+  'character-turnaround': [
+    {
+      key: 'bgStyle',
+      label: '设定背景',
+      type: 'select',
+      default: 'neutral',
+      options: [
+        { value: 'white', label: '纯白' },
+        { value: 'neutral', label: '浅灰' },
+        { value: 'dark', label: '深灰' },
+      ],
+    },
+    {
+      key: 'poseStyle',
+      label: '站立姿态',
+      type: 'select',
+      default: 'standing',
+      options: [
+        { value: 'standing', label: '自然站立' },
+        { value: 'a-pose', label: 'A-Pose' },
+      ],
+    },
+  ],
   'gpt-clean-redraw': [
     {
       key: 'detailLevel',
@@ -94,7 +131,11 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
       ? '内置像素'
       : data.mode === 'analyze-then-generate'
         ? '识图重绘'
-        : '指令洗图';
+        : data.skillId === 'hd-upscale'
+          ? '超清修复'
+          : data.skillId === 'character-turnaround'
+            ? '角色设定'
+            : '指令洗图';
 
   return (
     <div className="nc-artboard-wrap nc-skill-wrap">

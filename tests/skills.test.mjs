@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import {
+  buildPersonDetectionInstruction,
+  parsePersonDetectionOutput,
+} from '../server/analysis.mjs';
 import { resolveGenerateInputs, validateEdge } from '../server/dag.mjs';
 import { hydrateCanvasUrls } from '../server/graph-mutations.mjs';
 import { JobRunner } from '../server/job-runner.mjs';
@@ -437,18 +441,37 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
     process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'skills');
 
     const catalog = discoverSkillCatalog({ workspaceDir: tmpDir });
-    assert.equal(catalog.skills.length, 4, 'must expose ONLY the 4 curated built-in skills');
+    assert.equal(catalog.skills.length, 6, 'must expose ONLY the 6 curated built-in skills');
     for (const s of catalog.skills) {
       assert.equal(s.source, 'builtin');
       assert.equal(s.installed, true);
       assert.equal(s.installHint, null);
     }
     assert.ok(catalog.skills.some((s) => s.id === 'material-regen-denoise' && s.mode === 'analyze-then-generate'));
+    assert.ok(catalog.skills.some((s) => s.id === 'hd-upscale' && s.category === 'repair'));
+    assert.ok(catalog.skills.some((s) => s.id === 'character-turnaround' && s.category === 'enhance'));
     assert.equal(
       catalog.skills.some((s) => s.id.startsWith('local:') || s.name === 'Demo Film Polish'),
       false,
       'must never auto-scan or inject local SKILL.md files'
     );
+
+    const hdDir = buildPromptSkillDirectives(
+      catalog.skills.find((s) => s.id === 'hd-upscale'),
+      { clarity: 'ultra', lockColor: true },
+      ''
+    );
+    assert.match(hdDir.prompt, /高清修复/);
+    assert.match(hdDir.prompt, /商业印刷级超清/);
+
+    const turnDir = buildPromptSkillDirectives(
+      catalog.skills.find((s) => s.id === 'character-turnaround'),
+      { bgStyle: 'white', poseStyle: 'a-pose' },
+      ''
+    );
+    assert.match(turnDir.prompt, /三视图/);
+    assert.match(turnDir.prompt, /A-Pose/);
+    assert.match(turnDir.prompt, /纯白色/);
   } finally {
     if (prevEnv === undefined) delete process.env.MEON_SKILLS_DIR;
     else process.env.MEON_SKILLS_DIR = prevEnv;
@@ -840,4 +863,87 @@ test('material-regen-denoise enforces filter/style/lighting lock, verbatim claus
   } finally {
     safeRmDir(tmpDir);
   }
+});
+
+test('multi-person detection parser, coordinate clamping, multi-slot DAG ordering, and subjectDetection URL rehydration', () => {
+  const instr = buildPersonDetectionInstruction('/tmp/two-people.png');
+  assert.match(instr, /subjects/);
+  assert.match(instr, /faceBbox/);
+
+  // Test both 0..1 and 0..1000 coordinate normalization
+  const raw = JSON.stringify({
+    subjects: [
+      {
+        label: '上方光环男子',
+        region: '画面上方居中',
+        bbox: { x: 0.34, y: 0.04, w: 0.32, h: 0.34 },
+        faceBbox: { x: 0.42, y: 0.06, w: 0.15, h: 0.14 },
+      },
+      {
+        label: '前景黑衣牧师',
+        region: '画面下方前景',
+        bbox: { x: 160, y: 320, w: 680, h: 670 },
+        faceBbox: { x: 410, y: 330, w: 240, h: 220 },
+      },
+    ],
+  });
+  const parsed = parsePersonDetectionOutput(`分析结果：\n${raw}`);
+  assert.equal(parsed?.subjects.length, 2);
+  assert.equal(parsed.subjects[0].handleId, 'slot-in-character-1');
+  assert.equal(parsed.subjects[1].handleId, 'slot-in-character-2');
+  assert.equal(parsed.subjects[1].bbox.x, 0.16);
+  assert.equal(parsed.subjects[1].faceBbox.y, 0.33);
+
+  // Verify multi-slot DAG ordering follows declared `inputSlots` order deterministically
+  const nodes = [
+    { id: 'src', type: 'image', position: { x: 0, y: 0 }, data: { title: '原双人图', assetId: 'orig.png' } },
+    { id: 'rep2', type: 'image', position: { x: 0, y: 200 }, data: { title: '替换人2', assetId: 'p2.png' } },
+    { id: 'rep1', type: 'image', position: { x: 0, y: 500 }, data: { title: '替换人1', assetId: 'p1.png' } },
+    {
+      id: 'gen',
+      type: 'generate',
+      position: { x: 420, y: 0 },
+      data: {
+        title: '替换人物',
+        extraPrompt: 'replace both',
+        versions: [],
+        activeVersionId: null,
+        inputSlots: [
+          { kind: 'replace-character', handleId: 'slot-in-character-1', label: '上方光环男子', hint: '' },
+          { kind: 'replace-character', handleId: 'slot-in-character-2', label: '前景黑衣牧师', hint: '' },
+        ],
+        subjectDetection: {
+          status: 'done',
+          sourceAssetId: 'orig.png',
+          sourceUrl: 'http://127.0.0.1:1111/old',
+          subjects: parsed.subjects,
+        },
+      },
+    },
+  ];
+  const edges = [
+    { id: 'e-base', source: 'src', sourceHandle: 'image-out', target: 'gen', targetHandle: 'any-in' },
+    // Intentionally wire slot-2 BEFORE slot-1 (and rep2 at higher Y than rep1) to verify slot order wins!
+    { id: 'e-s2', source: 'rep2', sourceHandle: 'image-out', target: 'gen', targetHandle: 'slot-in-character-2' },
+    { id: 'e-s1', source: 'rep1', sourceHandle: 'image-out', target: 'gen', targetHandle: 'slot-in-character-1' },
+  ];
+  const resolved = resolveGenerateInputs(nodes, edges, 'gen', (aid) => ({
+    assetId: aid,
+    file: aid,
+    filePath: `/fake/${aid}`,
+    url: `http://127.0.0.1:9999/${aid}`,
+  }));
+  assert.equal(resolved.referenceImages.length, 3);
+  assert.equal(resolved.referenceImages[0].assetId, 'orig.png');
+  assert.equal(resolved.referenceImages[1].assetId, 'p1.png');
+  assert.equal(resolved.referenceImages[1].role, '上方光环男子');
+  assert.equal(resolved.referenceImages[2].assetId, 'p2.png');
+  assert.equal(resolved.referenceImages[2].role, '前景黑衣牧师');
+
+  // Verify hydrateCanvasUrls re-hydrates subjectDetection.sourceUrl across port changes
+  const hydrated = hydrateCanvasUrls({ nodes, edges }, (ref) => `http://127.0.0.1:3333/a?f=${ref}`);
+  assert.equal(
+    hydrated.nodes.find((n) => n.id === 'gen').data.subjectDetection.sourceUrl,
+    'http://127.0.0.1:3333/a?f=orig.png'
+  );
 });

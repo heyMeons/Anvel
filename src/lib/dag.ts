@@ -364,7 +364,17 @@ export function resolveImageInputsPreview(
 ): ResolvedRefImageItem[] {
   const nodeMap = new Map(nodes.map((n) => [n.id, n]));
   const target = nodeMap.get(targetNodeId);
-  const slotLabel = target?.type === 'generate' ? target.data.inputSlot?.label || '' : '';
+  const declaredSlots =
+    target?.type === 'generate'
+      ? Array.isArray(target.data.inputSlots) && target.data.inputSlots.length > 0
+        ? target.data.inputSlots
+        : target.data.inputSlot
+          ? [target.data.inputSlot]
+          : []
+      : [];
+  const slotOrderMap = new Map(declaredSlots.map((s, idx) => [s.handleId, idx]));
+  const slotLabelMap = new Map(declaredSlots.map((s) => [s.handleId, s.label || 'replacement']));
+  const fallbackSlotLabel = target?.type === 'generate' ? target.data.inputSlot?.label || 'replacement' : '';
 
   const incomingEntries = edges
     .filter((e) => {
@@ -386,6 +396,15 @@ export function resolveImageInputsPreview(
       const aSlot = isSlotHandle(a.edge.targetHandle) ? 1 : 0;
       const bSlot = isSlotHandle(b.edge.targetHandle) ? 1 : 0;
       if (aSlot !== bSlot) return aSlot - bSlot;
+      if (aSlot === 1 && bSlot === 1) {
+        const ai = slotOrderMap.has(String(a.edge.targetHandle))
+          ? slotOrderMap.get(String(a.edge.targetHandle))!
+          : Number.MAX_SAFE_INTEGER;
+        const bi = slotOrderMap.has(String(b.edge.targetHandle))
+          ? slotOrderMap.get(String(b.edge.targetHandle))!
+          : Number.MAX_SAFE_INTEGER;
+        if (ai !== bi) return ai - bi;
+      }
       return compareByPos(a.src, b.src);
     });
 
@@ -394,6 +413,9 @@ export function resolveImageInputsPreview(
 
   for (const { edge, src } of incomingEntries) {
     const slotHandle = isSlotHandle(edge.targetHandle) ? String(edge.targetHandle) : null;
+    const resolvedSlotLabel = slotHandle
+      ? slotLabelMap.get(slotHandle) || fallbackSlotLabel
+      : '';
     if (src.type === 'image') {
       const dedupeKey = src.data.assetId ? `${slotHandle || 'base'}:${src.data.assetId}` : '';
       if (dedupeKey) {
@@ -404,7 +426,7 @@ export function resolveImageInputsPreview(
         index: items.length + 1,
         nodeId: src.id,
         title: src.data.title || '参考图',
-        role: slotHandle ? slotLabel || 'replacement' : src.data.role || 'reference',
+        role: slotHandle ? resolvedSlotLabel || 'replacement' : src.data.role || 'reference',
         url: src.data.url,
         assetId: src.data.assetId,
         slotHandle,
@@ -425,7 +447,7 @@ export function resolveImageInputsPreview(
         index: items.length + 1,
         nodeId: src.id,
         title: src.data.title || '上游生图',
-        role: slotHandle ? slotLabel || 'replacement' : src.data.role || 'upstream-output',
+        role: slotHandle ? resolvedSlotLabel || 'replacement' : src.data.role || 'upstream-output',
         url,
         assetId,
         slotHandle,
@@ -498,15 +520,24 @@ export function resolveNodeLayoutSize(
     getPositiveNumber(rawNode.style?.height);
 
   let fallbackH = EST_HEIGHT[node.type] || 220;
+  let fallbackW = DEFAULT_NODE_WIDTH;
   if (node.type === 'generate') {
-    if (node.data?.inputSlot) fallbackH += 40;
+    const customW = getPositiveNumber(node.data?.cardWidth);
+    if (customW) fallbackW = customW;
+    const slotCount =
+      Array.isArray(node.data?.inputSlots) && node.data.inputSlots.length > 0
+        ? node.data.inputSlots.length
+        : node.data?.inputSlot
+          ? 1
+          : 0;
+    if (slotCount > 0) fallbackH += slotCount * 40;
     if (node.data?.analysis?.expanded && (node.data.analysis.dimensions?.length || 0) > 0) {
       fallbackH += 220;
     }
   }
 
   return {
-    width: measuredW || DEFAULT_NODE_WIDTH,
+    width: measuredW || fallbackW,
     height: measuredH || fallbackH,
   };
 }
