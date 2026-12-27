@@ -260,12 +260,15 @@ export interface ProviderModelOption {
   id: string;
   label: string;
   description?: string;
+  resolutions?: Array<Exclude<ImageResolution, 'auto'>>;
 }
 
 export interface ProviderCapabilities {
   imageGen: boolean;
   analysis: boolean;
   chat: boolean;
+  supportedResolutions?: Array<Exclude<ImageResolution, 'auto'>>;
+  resolutionNote?: string;
 }
 
 export interface ProviderInfo {

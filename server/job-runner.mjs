@@ -992,7 +992,16 @@ export class JobRunner {
                     prompt: shotPrompt,
                     negativePrompt: shotNegative,
                     aspectRatio: resolved.aspectRatio,
-                    resolution: resolved.resolution || 'auto',
+                    resolution: (() => {
+                      const reqRes = resolved.resolution || 'auto';
+                      if (reqRes === 'auto') return 'auto';
+                      const prov = this.getCatalog().find((p) => p.id === job.provider);
+                      const supported = prov?.capabilities?.supportedResolutions;
+                      if (Array.isArray(supported) && supported.length > 0 && !supported.includes(reqRes)) {
+                        return 'auto';
+                      }
+                      return reqRes;
+                    })(),
                     referenceImages: shotRefs,
                     model: job.model,
                     signal: controller.signal,

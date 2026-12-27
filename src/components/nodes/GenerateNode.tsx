@@ -601,8 +601,36 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       : null;
 
   const currentProviderId = (currentProvider?.id || data.provider || '') as ProviderId | '';
+  const currentModelMeta = useMemo(
+    () => currentModels.find((m) => m.id === data.model) || null,
+    [currentModels, data.model]
+  );
+  const supportedResolutions = useMemo(() => {
+    if (Array.isArray(currentModelMeta?.resolutions) && currentModelMeta.resolutions.length > 0) {
+      return currentModelMeta.resolutions;
+    }
+    const provRes = currentProvider?.capabilities?.supportedResolutions;
+    if (Array.isArray(provRes) && provRes.length > 0) {
+      return provRes;
+    }
+    return ['1K'] as Array<Exclude<ImageResolution, 'auto'>>;
+  }, [currentModelMeta, currentProvider]);
+
+  const availableResolutionOptions = useMemo(
+    () =>
+      RESOLUTION_OPTIONS.filter(
+        (opt) => opt.value === 'auto' || supportedResolutions.includes(opt.value)
+      ),
+    [supportedResolutions]
+  );
+  const resolutionLimitNote = currentProvider?.capabilities?.resolutionNote || '';
+
   const activeRatio = data.aspectRatio || 'auto';
-  const activeResolution: ImageResolution = data.resolution || 'auto';
+  const rawResolution: ImageResolution = data.resolution || 'auto';
+  const activeResolution: ImageResolution =
+    rawResolution !== 'auto' && !supportedResolutions.includes(rawResolution)
+      ? 'auto'
+      : rawResolution;
   const activeCount = (Math.min(4, Math.max(1, Number(data.count) || 1)) as ImageCount);
   const stackBehind =
     hasImage && versions.length > 1
@@ -1313,31 +1341,31 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               </div>
 
               <div className="nc-dock-tools-right">
-                {/* 1. Generation Image Count Trigger (1 / 2 / 3 / 4 张) */}
+                {/* 1. Generation Image Count Trigger (icon-only at default 1; shows text when > 1) */}
                 <button
                   type="button"
                   className={`nc-dock-ratio-btn nc-tip ${activeCount > 1 ? 'is-chosen' : ''} ${
                     dockPanel?.type === 'count' ? 'is-open' : ''
                   }`}
                   data-action="dock-count"
-                  data-tip={`生成张数: ${activeCount} 张`}
+                  data-tip={activeCount > 1 ? `生成张数: ${activeCount} 张` : '生成张数（默认 1 张）'}
                   aria-label={`生成张数 ${activeCount} 张`}
                   onClick={() =>
                     setDockPanel((prev) => (prev?.type === 'count' ? null : { type: 'count' }))
                   }
                 >
                   <Images size={13} />
-                  <span>{activeCount}张</span>
+                  {activeCount > 1 && <span>{activeCount}张</span>}
                 </button>
 
-                {/* 2. Aspect Ratio Trigger */}
+                {/* 2. Aspect Ratio Trigger (icon-only at default auto; shows text when chosen) */}
                 <button
                   type="button"
                   className={`nc-dock-ratio-btn nc-tip ${activeRatio !== 'auto' ? 'is-chosen' : ''} ${
                     dockPanel?.type === 'ratio' ? 'is-open' : ''
                   }`}
                   data-action="dock-ratio"
-                  data-tip={activeRatio === 'auto' ? '画面比例: 自动' : `画面比例: ${activeRatio}`}
+                  data-tip={activeRatio === 'auto' ? '画面比例（默认自动）' : `画面比例: ${activeRatio}`}
                   aria-label="画面比例"
                   onClick={() =>
                     setDockPanel((prev) => (prev?.type === 'ratio' ? null : { type: 'ratio' }))
@@ -1347,7 +1375,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   {activeRatio !== 'auto' && <span>{activeRatio}</span>}
                 </button>
 
-                {/* 3. Output Resolution Trigger (自动 / 1K / 2K / 4K) */}
+                {/* 3. Output Resolution Trigger (icon-only at default auto; hides unsupported tiers) */}
                 <button
                   type="button"
                   className={`nc-dock-ratio-btn nc-tip ${
@@ -1355,7 +1383,9 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   } ${dockPanel?.type === 'resolution' ? 'is-open' : ''}`}
                   data-action="dock-resolution"
                   data-tip={
-                    activeResolution === 'auto' ? '分辨率: 自动' : `分辨率: ${activeResolution}`
+                    activeResolution === 'auto'
+                      ? `分辨率（当前上限 ${supportedResolutions[supportedResolutions.length - 1] || '1K'}）`
+                      : `分辨率: ${activeResolution}`
                   }
                   aria-label="输出分辨率"
                   onClick={() =>
@@ -1365,7 +1395,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   }
                 >
                   <Scan size={13} />
-                  <span>{activeResolution === 'auto' ? '默认' : activeResolution}</span>
+                  {activeResolution !== 'auto' && <span>{activeResolution}</span>}
                 </button>
 
                 {/* 4. Primary Run / Cancel CTA */}
@@ -1654,14 +1684,17 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                 </div>
               )}
 
-              {/* Resolution Popover (自动 / 1K / 2K / 4K) */}
+              {/* Resolution Popover (dynamically hides resolutions unsupported by active model/CLI) */}
               {dockPanel?.type === 'resolution' && (
                 <div className="nc-dock-popover nc-glass">
                   <div className="nc-dock-popover-head">
                     <span>生成分辨率</span>
+                    <span className="nc-muted" style={{ fontSize: 10.5 }}>
+                      当前模型上限 {supportedResolutions[supportedResolutions.length - 1] || '1K'}
+                    </span>
                   </div>
                   <div className="nc-dock-pills">
-                    {RESOLUTION_OPTIONS.map((opt) => (
+                    {availableResolutionOptions.map((opt) => (
                       <button
                         key={opt.value}
                         type="button"
@@ -1676,6 +1709,10 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                       </button>
                     ))}
                   </div>
+                  {availableResolutionOptions.length < RESOLUTION_OPTIONS.length &&
+                    resolutionLimitNote && (
+                      <div className="nc-dock-res-note">{resolutionLimitNote}</div>
+                    )}
                 </div>
               )}
             </div>

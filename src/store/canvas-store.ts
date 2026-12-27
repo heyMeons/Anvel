@@ -42,7 +42,6 @@ import type {
   ImagePresetKind,
   LightboxState,
   ModelRole,
-  ProviderCapabilities,
   ProviderId,
   ProviderInfo,
   ProviderTestResult,
@@ -186,7 +185,7 @@ export function pickRecommendedModelClient(provider: ProviderInfo, role: ModelRo
 
 export function resolveDefaultProvider(
   providers: ProviderInfo[],
-  capability: keyof ProviderCapabilities,
+  capability: ModelRole,
   preferredId?: ProviderId | string | null,
   preferredModel?: string | null
 ): { provider: ProviderId | ''; model: string } {

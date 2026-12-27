@@ -1,12 +1,13 @@
 # 变更记录 (CHANGES.md)
 
-## 2026-12-28 03:06 — Anvel 1.17.1：生图节点底部工具栏左右重构、收窄模型选框并打通「分辨率（1K / 2K / 4K）」选择
+## 2026-12-28 03:18 — Anvel 1.17.1：生图节点底部工具栏重构、模型真实分辨率能力裁剪与默认态纯图标收敛
 - **改动步骤**：
-  1. **工具栏精简与左右分区编排（`GenerateNode.tsx`、`app.css`）**：移除底部工具栏的「配色」预设与「上传图片」按钮；左侧（`.nc-dock-tools-left`）收窄模型选框（`max-width: 94px`）并保留「风格 / 构图 / 相机」3 枚预设图标；右侧（`.nc-dock-tools-right`）自左向右依次排布「生成张数（`1–4张`）→ 画面比例（`自动 / 1:1 / 16:9 / 9:16 / 4:3 / 3:4`）→ 分辨率（`自动 / 1K / 2K / 4K`）→ 生成/取消」主行动点；并将参数选中态收敛为玻璃高光描边态，保持「生成」为唯一高对比 Primary CTA。
-  2. **分辨率参数全链路透传**：在 `src/types.ts`、`server/dag.mjs`、`server/job-runner.mjs`、`server/providers/antigravity-cli.mjs` 与 `server/providers/codex-cli.mjs` 贯通 `resolution` 字段，非 `auto` 时向生图指令注入明确目标分辨率说明（`1K / 2K / 4K`）；在 `tests/dag.test.mjs` 新增分辨率解析与双 CLI 指令单测。
-- **涉及范围**：`src/components/nodes/GenerateNode.tsx`、`src/styles/app.css`、`src/types.ts`、`server/dag.mjs`、`server/job-runner.mjs`、`server/providers/antigravity-cli.mjs`、`server/providers/codex-cli.mjs`、`tests/dag.test.mjs`、`package.json`、`CHANGES.md`。
+  1. **工具栏精简与左右分区编排（`GenerateNode.tsx`、`app.css`）**：移除底部工具栏的「配色」预设与「上传图片」按钮；左侧（`.nc-dock-tools-left`）收窄模型选框（`max-width: 94px`）并保留「风格 / 构图 / 相机」3 枚预设图标；右侧（`.nc-dock-tools-right`）自左向右依次排布「生成张数 → 画面比例 → 分辨率 → 生成/取消」。
+  2. **参数默认态纯图标收敛**：右侧「生成张数（`1张`）」「画面比例（`自动`）」「分辨率（`自动`）」在默认态下统一以不激活纯图标（`28×28`、无文字）呈现；仅在切换为非默认项（如 `2张 / 16:9 / 1K`）时展开精简文字标签与轻量玻璃描边高光，始终保持「生成」为唯一高对比 Primary CTA。
+  3. **真实 CLI 模型分辨率能力探测与动态隐藏（全链路防伪装）**：在 `src/types.ts`、`server/providers/index.mjs`、`server/dag.mjs`、`server/job-runner.mjs` 与双 CLI 适配器中打通 `resolution` 与 `supportedResolutions` 能力声明。经核验，当前订阅免额度路径的 `antigravity-cli`（`agy` 内置 `generate_image` 无 `ImageSize` 入参，实测上限 1K / `1024–1344px`）与 `codex-cli`（OAuth `image_generation` 自动归档约 1K–1.5K，不可控原生 2K/4K）均声明 `supportedResolutions: ['1K']`；前端据此自动隐藏不支持的 `2K / 4K` 选项并附诚实说明，后端同步做降级兜底；未来接入支持原生 `2K / 4K` 的模型或 Provider 时，对应档位将按能力元数据自动解锁展示。
+- **涉及范围**：`src/components/nodes/GenerateNode.tsx`、`src/store/canvas-store.ts`、`src/styles/app.css`、`src/types.ts`、`server/providers/index.mjs`、`server/dag.mjs`、`server/job-runner.mjs`、`server/providers/antigravity-cli.mjs`、`server/providers/codex-cli.mjs`、`tests/dag.test.mjs`、`package.json`、`CHANGES.md`。
 - **回档锚点**：Git 分支 `main`，基线 Commit `f96b15c`（`v1.17.0`；本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
-- **验证结果**：`npm run build` 与 `npm test` **52/52** 全通过；真实 Chromium 浏览器实测模型选框宽 `94px`、右侧 4 项严格增序单行对齐（全选 `2张 / 16:9 / 2K` 时左右仍留白 `53.1px` 零换行）及分辨率浮层切换正常；已重打 `v1.17.1` 热更新包与签名版 `Anvel.app` 并重启生效。
+- **验证结果**：`npm run build` 与 `npm test` 全通过；真实 Chromium 浏览器实测默认态三项 `textContent === ""` / `is-chosen === false` / `28×28`、分辨率浮层仅显「自动 / 1K · 标准」且 `2K`/`4K` 彻底隐藏、非默认选中 `2张 / 16:9 / 1K` 严格单行零换行且留白 `53.11px`、重置归位闭环无误且零控制台报错；已重打 `v1.17.1` 热更新包与签名版 `Anvel.app` 并重启生效。
 
 ## 2026-12-28 01:12 — Anvel 1.17.0：全屏预览图上画圈标注直出生图 + 全局胶囊四边等距设计规范（`DESIGN_SYSTEM.md`）+ 官方内置「移除背景」Skill
 - **改动步骤**：

@@ -1739,6 +1739,13 @@ html[data-theme='light'] .nc-corner-pill.is-open {
   font-weight: 600;
 }
 
+.nc-dock-res-note {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--nc-text-faint);
+  padding: 2px 2px 0;
+}
+
 .nc-preset-strip {
   display: flex;
   align-items: center;

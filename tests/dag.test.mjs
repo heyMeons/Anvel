@@ -8,6 +8,7 @@ import {
 } from '../server/dag.mjs';
 import { buildAgyInstruction } from '../server/providers/antigravity-cli.mjs';
 import { buildCodexInstruction } from '../server/providers/codex-cli.mjs';
+import { PROVIDER_SPECS } from '../server/providers/index.mjs';
 
 test('validateEdge enforces channel types and rejects cycles', () => {
   const nodes = [
@@ -464,4 +465,10 @@ test('resolveGenerateInputs and CLI builders propagate image resolution (1K/2K/4
     referenceImages: [],
   });
   assert.match(codex4k, /Target output resolution: 4K ultra-high resolution/);
+
+  // Provider capability specs accurately advertise native CLI max resolutions so UI hides unsupported 2K/4K
+  const agySpec = PROVIDER_SPECS.find((s) => s.id === 'antigravity-cli');
+  const codexSpec = PROVIDER_SPECS.find((s) => s.id === 'codex-cli');
+  assert.deepEqual(agySpec?.capabilities?.supportedResolutions, ['1K']);
+  assert.deepEqual(codexSpec?.capabilities?.supportedResolutions, ['1K']);
 });
