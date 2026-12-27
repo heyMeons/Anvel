@@ -18,16 +18,15 @@ import {
   ChevronRight,
   CircleAlert,
   Image as ImageIcon,
-  ImagePlus,
   Images,
   Layers,
   Loader2,
   Maximize2,
   MessageSquare,
   Minimize2,
-  Palette,
   RectangleHorizontal,
   RotateCw,
+  Scan,
   ScanSearch,
   Sparkles,
   Square,
@@ -53,7 +52,7 @@ import {
 } from '../../lib/model-groups';
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
-import type { AspectRatio, GenerateNodeData, ImageCount, ProviderId } from '../../types';
+import type { AspectRatio, GenerateNodeData, ImageCount, ImageResolution, ProviderId } from '../../types';
 import { ImeInput, isImeEvent } from '../ImeInputs';
 import { ModelBrandIcon } from '../ModelBrandIcon';
 import { PromptMentionInput, type PromptMentionInputHandle } from '../PromptMentionInput';
@@ -68,12 +67,6 @@ const PRESET_CATEGORIES = [
     label: '风格',
     icon: Sparkles,
     tags: ['电影感写实', '3D 盲盒渲染', '胶片颗粒', '日系赛璐璐', '极简工业设计', '赛博霓虹'],
-  },
-  {
-    id: 'palette',
-    label: '配色',
-    icon: Palette,
-    tags: ['冷调青橙', '低饱和莫兰迪', '暗调黑金', '柔和粉彩', '高对比霓虹', '暖阳焦糖'],
   },
   {
     id: 'composition',
@@ -98,6 +91,13 @@ const ASPECT_OPTIONS: Array<{ value: AspectRatio; label: string }> = [
   { value: '3:4', label: '3:4' },
 ];
 
+const RESOLUTION_OPTIONS: Array<{ value: ImageResolution; label: string; desc: string }> = [
+  { value: 'auto', label: '自动', desc: '按模型默认' },
+  { value: '1K', label: '1K', desc: '标准' },
+  { value: '2K', label: '2K', desc: '高清' },
+  { value: '4K', label: '4K', desc: '超清' },
+];
+
 const COUNT_OPTIONS: ImageCount[] = [1, 2, 3, 4];
 
 type DockPanelState =
@@ -106,6 +106,7 @@ type DockPanelState =
   | { type: 'model'; cliId: ProviderId }
   | { type: 'preset'; catId: (typeof PRESET_CATEGORIES)[number]['id'] }
   | { type: 'ratio' }
+  | { type: 'resolution' }
   | { type: 'count' };
 
 function escapeRegExp(str: string) {
@@ -601,6 +602,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
 
   const currentProviderId = (currentProvider?.id || data.provider || '') as ProviderId | '';
   const activeRatio = data.aspectRatio || 'auto';
+  const activeResolution: ImageResolution = data.resolution || 'auto';
   const activeCount = (Math.min(4, Math.max(1, Number(data.count) || 1)) as ImageCount);
   const stackBehind =
     hasImage && versions.length > 1
@@ -1253,15 +1255,16 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               onAddRefImage={() => refFileInputRef.current?.click()}
             />
 
-            {/* Single compact bottom toolbar: Merged CLI->Model picker + 4 preset icons + Ratio + Generate CTA */}
+            {/* Split Left/Right Bottom Toolbar: Left (Narrow Model + Presets) · Right (Count + Ratio + Resolution + Run) */}
             <div className="nc-dock-toolbar">
               <div className="nc-dock-tools-left">
-                {/* Merged CLI + Model Selector Icon Button */}
+                {/* Compact CLI + Model Selector Button */}
                 <button
                   type="button"
                   className={`nc-dock-model-btn nc-tip ${
                     dockPanel?.type === 'cli' || dockPanel?.type === 'model' ? 'is-open' : ''
                   } ${data.model || currentProvider ? 'is-chosen' : ''}`}
+                  data-action="dock-model"
                   data-tip={`${cliShortName(currentProviderId)} · ${activeModelLabel}`}
                   aria-label="选择生图 CLI 和模型"
                   onClick={() =>
@@ -1280,7 +1283,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
 
                 <div className="nc-divider" style={{ height: 14, margin: '0 1px' }} />
 
-                {/* 4 Icon-Only Preset Controls (Clear Chosen vs Unselected State) */}
+                {/* 3 Preset Controls (风格 / 构图 / 相机) */}
                 {PRESET_CATEGORIES.map((cat) => {
                   const Icon = cat.icon;
                   const isOpen = dockPanel?.type === 'preset' && dockPanel.catId === cat.id;
@@ -1292,6 +1295,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                       className={`nc-dock-icon-btn nc-tip ${isChosen ? 'is-chosen' : ''} ${
                         isOpen ? 'is-open' : ''
                       }`}
+                      data-action={`dock-preset-${cat.id}`}
                       data-tip={isChosen ? `${cat.label} (已选用)` : cat.label}
                       aria-label={cat.label}
                       onClick={() =>
@@ -1306,14 +1310,34 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     </button>
                   );
                 })}
+              </div>
 
-                {/* Aspect Ratio Icon Trigger */}
+              <div className="nc-dock-tools-right">
+                {/* 1. Generation Image Count Trigger (1 / 2 / 3 / 4 张) */}
+                <button
+                  type="button"
+                  className={`nc-dock-ratio-btn nc-tip ${activeCount > 1 ? 'is-chosen' : ''} ${
+                    dockPanel?.type === 'count' ? 'is-open' : ''
+                  }`}
+                  data-action="dock-count"
+                  data-tip={`生成张数: ${activeCount} 张`}
+                  aria-label={`生成张数 ${activeCount} 张`}
+                  onClick={() =>
+                    setDockPanel((prev) => (prev?.type === 'count' ? null : { type: 'count' }))
+                  }
+                >
+                  <Images size={13} />
+                  <span>{activeCount}张</span>
+                </button>
+
+                {/* 2. Aspect Ratio Trigger */}
                 <button
                   type="button"
                   className={`nc-dock-ratio-btn nc-tip ${activeRatio !== 'auto' ? 'is-chosen' : ''} ${
                     dockPanel?.type === 'ratio' ? 'is-open' : ''
                   }`}
-                  data-tip={activeRatio === 'auto' ? '画面比例' : `比例: ${activeRatio}`}
+                  data-action="dock-ratio"
+                  data-tip={activeRatio === 'auto' ? '画面比例: 自动' : `画面比例: ${activeRatio}`}
                   aria-label="画面比例"
                   onClick={() =>
                     setDockPanel((prev) => (prev?.type === 'ratio' ? null : { type: 'ratio' }))
@@ -1323,60 +1347,56 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   {activeRatio !== 'auto' && <span>{activeRatio}</span>}
                 </button>
 
-                {/* Generation Image Count Trigger (1 / 2 / 3 / 4 张) */}
+                {/* 3. Output Resolution Trigger (自动 / 1K / 2K / 4K) */}
                 <button
                   type="button"
-                  className={`nc-dock-ratio-btn nc-tip ${activeCount > 1 ? 'is-chosen' : ''} ${
-                    dockPanel?.type === 'count' ? 'is-open' : ''
-                  }`}
-                  data-tip={`生成数量: ${activeCount} 张`}
-                  aria-label={`生成数量 ${activeCount} 张`}
+                  className={`nc-dock-ratio-btn nc-tip ${
+                    activeResolution !== 'auto' ? 'is-chosen' : ''
+                  } ${dockPanel?.type === 'resolution' ? 'is-open' : ''}`}
+                  data-action="dock-resolution"
+                  data-tip={
+                    activeResolution === 'auto' ? '分辨率: 自动' : `分辨率: ${activeResolution}`
+                  }
+                  aria-label="输出分辨率"
                   onClick={() =>
-                    setDockPanel((prev) => (prev?.type === 'count' ? null : { type: 'count' }))
+                    setDockPanel((prev) =>
+                      prev?.type === 'resolution' ? null : { type: 'resolution' }
+                    )
                   }
                 >
-                  <Images size={13} />
-                  {activeCount > 1 && <span>{activeCount}张</span>}
+                  <Scan size={13} />
+                  <span>{activeResolution === 'auto' ? '默认' : activeResolution}</span>
                 </button>
 
-                {/* Upload & Auto-Connect Reference Image to Canvas */}
-                <button
-                  type="button"
-                  className="nc-dock-icon-btn nc-tip"
-                  data-action="dock-upload"
-                  data-tip="上传图片"
-                  aria-label="上传参考图片"
-                  onClick={() => refFileInputRef.current?.click()}
-                >
-                  <ImagePlus size={13} />
-                </button>
+                {/* 4. Primary Run / Cancel CTA */}
+                {isBusy && activeJob ? (
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-danger nodrag"
+                    data-action="dock-cancel"
+                    onClick={() => void cancelJob(activeJob.id)}
+                  >
+                    <Square size={11} /> 取消
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-cta nodrag"
+                    data-action="dock-run"
+                    onClick={() => void runNodes([id])}
+                  >
+                    {connectedSkills.length > 0 ? (
+                      <>
+                        <Wand2 size={12} /> 应用 Skill
+                      </>
+                    ) : (
+                      <>
+                        <Zap size={12} /> 生成
+                      </>
+                    )}
+                  </button>
+                )}
               </div>
-
-              {isBusy && activeJob ? (
-                <button
-                  type="button"
-                  className="nc-btn nc-btn-danger nodrag"
-                  onClick={() => void cancelJob(activeJob.id)}
-                >
-                  <Square size={11} /> 取消
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="nc-btn nc-btn-cta nodrag"
-                  onClick={() => void runNodes([id])}
-                >
-                  {connectedSkills.length > 0 ? (
-                    <>
-                      <Wand2 size={12} /> 应用 Skill
-                    </>
-                  ) : (
-                    <>
-                      <Zap size={12} /> 生成
-                    </>
-                  )}
-                </button>
-              )}
 
               {/* Step 1 Popover: Choose CLI Runtime */}
               {dockPanel?.type === 'cli' && (
@@ -1614,7 +1634,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               {dockPanel?.type === 'count' && (
                 <div className="nc-dock-popover nc-glass">
                   <div className="nc-dock-popover-head">
-                    <span>生成数量</span>
+                    <span>生成张数</span>
                   </div>
                   <div className="nc-dock-pills">
                     {COUNT_OPTIONS.map((n) => (
@@ -1628,6 +1648,31 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                         }}
                       >
                         {n} 张
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Resolution Popover (自动 / 1K / 2K / 4K) */}
+              {dockPanel?.type === 'resolution' && (
+                <div className="nc-dock-popover nc-glass">
+                  <div className="nc-dock-popover-head">
+                    <span>生成分辨率</span>
+                  </div>
+                  <div className="nc-dock-pills">
+                    {RESOLUTION_OPTIONS.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`nc-dock-pill ${activeResolution === opt.value ? 'active' : ''}`}
+                        onClick={() => {
+                          updateNodeData(id, { resolution: opt.value });
+                          setDockPanel(null);
+                        }}
+                      >
+                        {opt.label}
+                        {opt.value !== 'auto' ? ` · ${opt.desc}` : ''}
                       </button>
                     ))}
                   </div>

@@ -4,6 +4,7 @@ export type PromptRole = 'main' | 'style' | 'composition' | 'detail' | 'negative
 export type ImageRole = 'reference' | 'subject' | 'style' | 'composition' | 'base';
 export type ProviderId = 'antigravity-cli' | 'codex-cli' | 'claude-cli' | 'gemini-cli';
 export type AspectRatio = 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
+export type ImageResolution = 'auto' | '1K' | '2K' | '4K';
 export type ImageCount = 1 | 2 | 3 | 4;
 export type DesktopView = 'launcher' | 'projects' | 'canvas';
 export type ModelRole = 'chat' | 'analysis' | 'imageGen';
@@ -156,6 +157,7 @@ export interface GenerateNodeData extends Record<string, unknown> {
   provider: ProviderId | '';
   model: string;
   aspectRatio: AspectRatio;
+  resolution?: ImageResolution;
   count?: ImageCount;
   extraPrompt: string;
   inlineRefs?: InlineRefImage[];
@@ -381,6 +383,7 @@ export interface GenerationJob {
     mergedPrompt: string;
     negativePrompt: string;
     aspectRatio: string;
+    resolution?: string;
     referenceImages: Array<{
       nodeId: string;
       title: string;

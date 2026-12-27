@@ -6,6 +6,8 @@ import {
   topoSortGenerateNodes,
   validateEdge,
 } from '../server/dag.mjs';
+import { buildAgyInstruction } from '../server/providers/antigravity-cli.mjs';
+import { buildCodexInstruction } from '../server/providers/codex-cli.mjs';
 
 test('validateEdge enforces channel types and rejects cycles', () => {
   const nodes = [
@@ -418,4 +420,48 @@ test('slot-in-* target handle validates image channel and deterministically orde
       { index: 2, assetId: 'a-rep', slotHandle: 'slot-in-replace', role: '新人物图' },
     ]
   );
+});
+
+test('resolveGenerateInputs and CLI builders propagate image resolution (1K/2K/4K) cleanly', () => {
+  const nodes = [
+    {
+      id: 'g-res',
+      type: 'generate',
+      position: { x: 0, y: 0 },
+      data: {
+        title: '高清测试',
+        extraPrompt: 'minimalist lamp',
+        aspectRatio: '16:9',
+        resolution: '2K',
+        count: 2,
+      },
+    },
+  ];
+  const resolved = resolveGenerateInputs(nodes, [], 'g-res', () => null);
+  assert.equal(resolved.resolution, '2K');
+  assert.equal(resolved.aspectRatio, '16:9');
+  assert.equal(resolved.count, 2);
+
+  const agy2k = buildAgyInstruction({
+    prompt: 'minimalist lamp',
+    aspectRatio: '16:9',
+    resolution: '2K',
+    referenceImages: [],
+  });
+  assert.match(agy2k, /Target output resolution: 2K high resolution/);
+  const agyAuto = buildAgyInstruction({
+    prompt: 'minimalist lamp',
+    aspectRatio: 'auto',
+    resolution: 'auto',
+    referenceImages: [],
+  });
+  assert.doesNotMatch(agyAuto, /Target output resolution/);
+
+  const codex4k = buildCodexInstruction({
+    prompt: 'minimalist lamp',
+    aspectRatio: '16:9',
+    resolution: '4K',
+    referenceImages: [],
+  });
+  assert.match(codex4k, /Target output resolution: 4K ultra-high resolution/);
 });

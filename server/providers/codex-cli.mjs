@@ -146,7 +146,19 @@ export async function probeCodexVersion(bin = findCodexBinary()) {
   return probeCliVersion(bin, ['--version'], 3_500);
 }
 
-export function buildCodexInstruction({ prompt, negativePrompt, aspectRatio, referenceImages }) {
+const CODEX_RESOLUTION_HINTS = {
+  '1K': '1K standard resolution (~1024px)',
+  '2K': '2K high resolution (~2048px, crisp fine detail)',
+  '4K': '4K ultra-high resolution (~4096px, maximum micro-detail)',
+};
+
+export function buildCodexInstruction({
+  prompt,
+  negativePrompt,
+  aspectRatio,
+  resolution = 'auto',
+  referenceImages,
+}) {
   const lines = [
     'FAST IMAGE PASSTHROUGH: Do NOT think at length, do NOT rewrite or expand the user prompt.',
     'On your very first step, immediately call your built-in `image_generation` tool once with the user prompt below.',
@@ -161,6 +173,9 @@ export function buildCodexInstruction({ prompt, negativePrompt, aspectRatio, ref
   }
   if (aspectRatio && aspectRatio !== 'auto') {
     lines.push('', `Preferred aspect ratio: ${aspectRatio}`);
+  }
+  if (resolution && resolution !== 'auto') {
+    lines.push('', `Target output resolution: ${CODEX_RESOLUTION_HINTS[resolution] || resolution}`);
   }
   if (Array.isArray(referenceImages) && referenceImages.length > 0) {
     lines.push(
@@ -265,6 +280,7 @@ export async function generateWithCodexCli({
   prompt,
   negativePrompt,
   aspectRatio,
+  resolution = 'auto',
   referenceImages,
   model = 'gpt-6.1-terra',
   codexGenRoot = path.join(os.homedir(), '.codex', 'generated_images'),
@@ -282,6 +298,7 @@ export async function generateWithCodexCli({
     prompt,
     negativePrompt,
     aspectRatio,
+    resolution,
     referenceImages,
   });
 

@@ -251,13 +251,28 @@ export async function probeAgyVersion(bin = findAgyBinary()) {
   return probeCliVersion(bin, ['--version'], 3_500);
 }
 
-export function buildAgyInstruction({ prompt, negativePrompt, aspectRatio, referenceImages }) {
+const RESOLUTION_HINTS = {
+  '1K': '1K standard resolution (~1024px)',
+  '2K': '2K high resolution (~2048px, crisp fine detail)',
+  '4K': '4K ultra-high resolution (~4096px, maximum micro-detail)',
+};
+
+export function buildAgyInstruction({
+  prompt,
+  negativePrompt,
+  aspectRatio,
+  resolution = 'auto',
+  referenceImages,
+}) {
   const refs = (Array.isArray(referenceImages) ? referenceImages : []).filter((r) => r?.filePath);
   const imagePaths = refs.map((r) => r.filePath);
 
   const innerPromptLines = [prompt || 'Create a high-quality visual artwork.'];
   const auxRule = auxReferenceRule(prompt, refs);
   if (auxRule) innerPromptLines.push(auxRule);
+  if (resolution && resolution !== 'auto') {
+    innerPromptLines.push(`Target output resolution: ${RESOLUTION_HINTS[resolution] || resolution}`);
+  }
   if (negativePrompt) innerPromptLines.push(`Avoid: ${negativePrompt}`);
   if (refs.length > 0) {
     innerPromptLines.push(
@@ -302,6 +317,7 @@ export async function generateWithAntigravityCli({
   prompt,
   negativePrompt,
   aspectRatio,
+  resolution = 'auto',
   referenceImages,
   model = 'gemini-4-hydrogen-low',
   brainRoot = path.join(os.homedir(), '.gemini', 'antigravity-cli', 'brain'),
@@ -318,6 +334,7 @@ export async function generateWithAntigravityCli({
     prompt,
     negativePrompt,
     aspectRatio,
+    resolution,
     referenceImages,
   });
 

@@ -1,5 +1,13 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-28 03:06 — Anvel 1.17.1：生图节点底部工具栏左右重构、收窄模型选框并打通「分辨率（1K / 2K / 4K）」选择
+- **改动步骤**：
+  1. **工具栏精简与左右分区编排（`GenerateNode.tsx`、`app.css`）**：移除底部工具栏的「配色」预设与「上传图片」按钮；左侧（`.nc-dock-tools-left`）收窄模型选框（`max-width: 94px`）并保留「风格 / 构图 / 相机」3 枚预设图标；右侧（`.nc-dock-tools-right`）自左向右依次排布「生成张数（`1–4张`）→ 画面比例（`自动 / 1:1 / 16:9 / 9:16 / 4:3 / 3:4`）→ 分辨率（`自动 / 1K / 2K / 4K`）→ 生成/取消」主行动点；并将参数选中态收敛为玻璃高光描边态，保持「生成」为唯一高对比 Primary CTA。
+  2. **分辨率参数全链路透传**：在 `src/types.ts`、`server/dag.mjs`、`server/job-runner.mjs`、`server/providers/antigravity-cli.mjs` 与 `server/providers/codex-cli.mjs` 贯通 `resolution` 字段，非 `auto` 时向生图指令注入明确目标分辨率说明（`1K / 2K / 4K`）；在 `tests/dag.test.mjs` 新增分辨率解析与双 CLI 指令单测。
+- **涉及范围**：`src/components/nodes/GenerateNode.tsx`、`src/styles/app.css`、`src/types.ts`、`server/dag.mjs`、`server/job-runner.mjs`、`server/providers/antigravity-cli.mjs`、`server/providers/codex-cli.mjs`、`tests/dag.test.mjs`、`package.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `f96b15c`（`v1.17.0`；本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 与 `npm test` **52/52** 全通过；真实 Chromium 浏览器实测模型选框宽 `94px`、右侧 4 项严格增序单行对齐（全选 `2张 / 16:9 / 2K` 时左右仍留白 `53.1px` 零换行）及分辨率浮层切换正常；已重打 `v1.17.1` 热更新包与签名版 `Anvel.app` 并重启生效。
+
 ## 2026-12-28 01:12 — Anvel 1.17.0：全屏预览图上画圈标注直出生图 + 全局胶囊四边等距设计规范（`DESIGN_SYSTEM.md`）+ 官方内置「移除背景」Skill
 - **改动步骤**：
   1. **全屏预览升级为图上画圈标注 + 单行精修工作台**：重构 `src/components/LightboxModal.tsx` 并新增 `src/lib/annotation-canvas.ts`，将原跳转式 Agent 入口替换为沉浸式双层悬浮控台——上层为精简胶囊工具栏（「标注」自由画圈/笔触粗细/撤销/清空 + 右侧缩放百分比 `- 100% +`），下层为 `44px` 单行精修输入框（左：内联红点标注徽章 + 单行输入；右：CLI/模型切换 + 圆形发送/停止按钮）。画布叠加层与图片共享归一化 `[0..1]` 坐标系，缩放至任意倍率仍 `< 0.001px` 贴合；支持不关闭预览实时挂载新版本并自动展开中轴线前后对比。

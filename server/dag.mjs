@@ -607,6 +607,7 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
     inPlaceSource,
     baseAnchorSource,
     aspectRatio: genNode.data?.aspectRatio || 'auto',
+    resolution: genNode.data?.resolution || 'auto',
     count: Math.min(4, Math.max(1, Math.round(Number(genNode.data?.count) || 1))),
     provider: genNode.data?.provider || '',
     model: genNode.data?.model || '',
