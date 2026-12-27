@@ -41,9 +41,11 @@ import type {
   GenerationJob,
   ImagePresetKind,
   LightboxState,
+  LocalRuntimeStatus,
   ModelRole,
   ProviderId,
   ProviderInfo,
+  ProviderSetupState,
   ProviderTestResult,
   RuntimeInfo,
   SettingsTab,
@@ -160,6 +162,8 @@ const ROLE_MODEL_PRIORITY: Record<ModelRole, RegExp[]> = {
     /\blow\b|-low$/i,
   ],
   imageGen: [
+    /seedream_5\.5/i,
+    /seedream_5\.0_pro/i,
     /hydrogen-low/i,
     /hydrogen-medium/i,
     /carbon-medium/i,
@@ -266,6 +270,7 @@ interface CanvasStoreState {
   refreshingProviders: boolean;
   testingProviderId: ProviderId | null;
   lastTestResult: Record<string, ProviderTestResult | undefined>;
+  providerSetupStates: Partial<Record<ProviderId, ProviderSetupState>>;
   shortcutsOpen: boolean;
   searchOpen: boolean;
   settingsOpen: boolean;
@@ -275,6 +280,7 @@ interface CanvasStoreState {
   skillsRegistryMeta: SkillRegistryMeta | null;
   skillStoreOpen: boolean;
   skillStoreSpawnPos: { x: number; y: number } | null;
+  localRuntimes: LocalRuntimeStatus[];
   runtimeInfo: RuntimeInfo | null;
   past: GraphSnapshot[];
   future: GraphSnapshot[];
@@ -325,6 +331,16 @@ interface CanvasStoreState {
   disconnectProvider: (providerId: ProviderId) => Promise<void>;
   connectAllProviders: () => Promise<void>;
   testProvider: (providerId: ProviderId, customPath?: string | null) => Promise<ProviderTestResult | null>;
+  fetchProviderSetupStatus: () => Promise<void>;
+  startProviderSetup: (providerId: ProviderId, customPath?: string | null) => Promise<void>;
+  cancelProviderSetup: (providerId: ProviderId) => Promise<void>;
+  verifyProviderSetup: (providerId: ProviderId, customPath?: string | null) => Promise<void>;
+  openProviderTerminalLogin: (providerId: ProviderId, customPath?: string | null) => Promise<void>;
+  handleSseProviderSetup: (payload: {
+    setup?: ProviderSetupState;
+    providers?: ProviderInfo[];
+    config?: AppConfig;
+  }) => void;
 
   // Canvas actions
   applyFsListPayload: (payload: FsListPayload) => void;
@@ -438,6 +454,10 @@ interface CanvasStoreState {
   closeLightbox: () => void;
 
   fetchSkillsCatalog: (forceRemote?: boolean) => Promise<void>;
+  fetchLocalRuntimes: () => Promise<void>;
+  prepareLocalRuntime: (runtimeId?: string) => Promise<void>;
+  cancelLocalRuntime: (runtimeId?: string) => Promise<void>;
+  handleSseRuntimesUpdated: (runtimes: LocalRuntimeStatus[]) => void;
   openSkillStore: (spawnPos?: { x: number; y: number } | null) => void;
   closeSkillStore: () => void;
   addSkillNodeFromCatalog: (skill: SkillCatalogItem, pos?: { x: number; y: number } | null) => CanvasNode;
@@ -453,7 +473,27 @@ let inflightSavePromise: Promise<void> | null = null;
 let hasPendingDirty = false;
 let lastSavedViewport: Viewport | null = null;
 let eventSource: EventSource | null = null;
+let setupPollTimer: ReturnType<typeof setInterval> | null = null;
 let unsubs: Array<() => void> = [];
+
+const ACTIVE_SETUP_PHASES = new Set([
+  'checking',
+  'installing',
+  'awaiting_qr',
+  'awaiting_login',
+  'verifying',
+]);
+
+function hasAnyActiveSetup(states: Partial<Record<ProviderId, ProviderSetupState>>): boolean {
+  return Object.values(states || {}).some((st) => Boolean(st && ACTIVE_SETUP_PHASES.has(st.phase)));
+}
+
+function stopSetupPolling() {
+  if (setupPollTimer) {
+    clearInterval(setupPollTimer);
+    setupPollTimer = null;
+  }
+}
 let boardTransitionSeq = 0;
 
 function waitForCanvasReadyFrame(minDurationMs: number, startedAt: number): Promise<void> {
@@ -505,7 +545,13 @@ function connectSse(
   onCanvasUpdated: (canvas: CanvasDocument, source?: string) => void,
   onJobUpdated: (job: GenerationJob) => void,
   onChatUpdated: (session: ChatSession) => void,
-  onChatDelta: (delta: { canvasId: string; messageId: string; text: string }) => void
+  onChatDelta: (delta: { canvasId: string; messageId: string; text: string }) => void,
+  onProviderSetup?: (payload: {
+    setup?: ProviderSetupState;
+    providers?: ProviderInfo[];
+    config?: AppConfig;
+  }) => void,
+  onRuntimesUpdated?: (runtimes: LocalRuntimeStatus[]) => void
 ) {
   disconnectSse();
   const url = `${httpOrigin}/api/events?token=${encodeURIComponent(token)}`;
@@ -542,6 +588,28 @@ function connectSse(
         text: string;
       };
       if (delta?.messageId) onChatDelta(delta);
+    } catch {
+      // ignore
+    }
+  });
+  es.addEventListener('provider:setup', (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent).data) as {
+        setup?: ProviderSetupState;
+        providers?: ProviderInfo[];
+        config?: AppConfig;
+      };
+      if (payload?.setup) onProviderSetup?.(payload);
+    } catch {
+      // ignore
+    }
+  });
+  es.addEventListener('runtime:updated', (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent).data) as {
+        runtimes?: LocalRuntimeStatus[];
+      };
+      if (Array.isArray(payload?.runtimes)) onRuntimesUpdated?.(payload.runtimes);
     } catch {
       // ignore
     }
@@ -973,6 +1041,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   refreshingProviders: false,
   testingProviderId: null,
   lastTestResult: {},
+  providerSetupStates: {},
   shortcutsOpen: false,
   searchOpen: false,
   settingsOpen: false,
@@ -982,6 +1051,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   skillsRegistryMeta: null,
   skillStoreOpen: false,
   skillStoreSpawnPos: null,
+  localRuntimes: [],
   runtimeInfo: null,
   past: [],
   future: [],
@@ -1338,6 +1408,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       config: payload.config,
       providers: payload.providers || [],
       runtimeInfo: payload.runtimeInfo,
+      localRuntimes: Array.isArray(payload.localRuntimes)
+        ? payload.localRuntimes
+        : get().localRuntimes,
       theme,
       projectsLoading: false,
       chatProvider: defaultChat.provider,
@@ -1863,11 +1936,26 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       chatModel: resolvedChatModel,
       chatFocusedNodeIds: [],
       runtimeInfo: payload.runtimeInfo ?? get().runtimeInfo,
+      localRuntimes: Array.isArray(payload.localRuntimes)
+        ? payload.localRuntimes
+        : get().localRuntimes,
       past: [],
       future: [],
     });
 
     if (migrated.changed) scheduleSave(get, set);
+
+    // Proactively download local super-resolution engine if board uses hd-upscale and cache isn't ready
+    const hasHdUpscale = migrated.nodes.some(
+      (n) => n.type === 'skill' && (n.data as { skillId?: string })?.skillId === 'hd-upscale'
+    );
+    const currentRuntimes = Array.isArray(payload.localRuntimes)
+      ? payload.localRuntimes
+      : get().localRuntimes;
+    const esrganRt = currentRuntimes.find((r) => r.id === 'realesrgan');
+    if (hasHdUpscale && esrganRt && esrganRt.status === 'idle') {
+      void get().prepareLocalRuntime('realesrgan');
+    }
 
     if (
       payload.httpOrigin &&
@@ -1880,7 +1968,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         (canvas, source) => get().handleSseCanvasUpdated(canvas, source),
         (job) => get().handleSseJobUpdated(job),
         (session) => get().handleSseChatUpdated(session),
-        (delta) => get().handleSseChatDelta(delta)
+        (delta) => get().handleSseChatDelta(delta),
+        (setupPayload) => get().handleSseProviderSetup(setupPayload),
+        (runtimes) => get().handleSseRuntimesUpdated(runtimes)
       );
     }
   },
@@ -3471,6 +3561,188 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
+  handleSseProviderSetup: (payload) => {
+    const setup = payload?.setup;
+    if (!setup?.providerId) return;
+    const prevState = get().providerSetupStates[setup.providerId];
+    const nextStates: Partial<Record<ProviderId, ProviderSetupState>> = {
+      ...get().providerSetupStates,
+      [setup.providerId]: setup,
+    };
+    const nextProviders = Array.isArray(payload.providers) ? payload.providers : get().providers;
+    const nextConfig = payload.config ?? get().config;
+    const chatDef = resolveDefaultProvider(
+      nextProviders,
+      'chat',
+      nextConfig?.chatProvider || get().chatProvider,
+      nextConfig?.chatModel || get().chatModel
+    );
+    const becameConnected =
+      setup.phase === 'connected' && prevState?.phase !== 'connected';
+    const backfilled = becameConnected
+      ? backfillEmptyGenerateNodes(get().nodes, nextProviders, nextConfig)
+      : { nodes: get().nodes, changed: false };
+
+    set({
+      providerSetupStates: nextStates,
+      ...(payload.providers ? { providers: nextProviders } : {}),
+      ...(payload.config ? { config: nextConfig } : {}),
+      ...(payload.providers || payload.config
+        ? { chatProvider: chatDef.provider, chatModel: chatDef.model }
+        : {}),
+      ...(backfilled.changed ? { nodes: backfilled.nodes } : {}),
+    });
+
+    if (backfilled.changed && get().activeBoard) {
+      scheduleSave(get, set);
+    }
+    if (becameConnected) {
+      const pName =
+        nextProviders.find((p) => p.id === setup.providerId)?.name || setup.providerId;
+      get().pushToast('success', `已成功接入 ${pName}`);
+    }
+    if (!hasAnyActiveSetup(nextStates)) {
+      stopSetupPolling();
+    }
+  },
+
+  fetchProviderSetupStatus: async () => {
+    if (!get().httpOrigin || !get().token) return;
+    try {
+      const res = await desktopClient.request<{
+        states: Partial<Record<ProviderId, ProviderSetupState>>;
+        providers?: ProviderInfo[];
+        config?: AppConfig;
+      }>('GET', '/api/providers/setup/status');
+      const prevStates = get().providerSetupStates;
+      const incoming = res.states || {};
+      const nextProviders = Array.isArray(res.providers) ? res.providers : get().providers;
+      const nextConfig = res.config ?? get().config;
+      const newlyConnectedIds = Object.keys(incoming).filter((id) => {
+        const pid = id as ProviderId;
+        return incoming[pid]?.phase === 'connected' && prevStates[pid]?.phase !== 'connected';
+      }) as ProviderId[];
+
+      const chatDef = resolveDefaultProvider(
+        nextProviders,
+        'chat',
+        nextConfig?.chatProvider || get().chatProvider,
+        nextConfig?.chatModel || get().chatModel
+      );
+      const backfilled =
+        newlyConnectedIds.length > 0
+          ? backfillEmptyGenerateNodes(get().nodes, nextProviders, nextConfig)
+          : { nodes: get().nodes, changed: false };
+
+      set({
+        providerSetupStates: incoming,
+        ...(res.providers ? { providers: nextProviders } : {}),
+        ...(res.config ? { config: nextConfig } : {}),
+        ...(res.providers || res.config
+          ? { chatProvider: chatDef.provider, chatModel: chatDef.model }
+          : {}),
+        ...(backfilled.changed ? { nodes: backfilled.nodes } : {}),
+      });
+      if (backfilled.changed && get().activeBoard) {
+        scheduleSave(get, set);
+      }
+      for (const pid of newlyConnectedIds) {
+        const pName = nextProviders.find((p) => p.id === pid)?.name || pid;
+        get().pushToast('success', `已成功接入 ${pName}`);
+      }
+      if (hasAnyActiveSetup(incoming)) {
+        if (!setupPollTimer) {
+          setupPollTimer = setInterval(() => {
+            void get().fetchProviderSetupStatus();
+          }, 1000);
+        }
+      } else {
+        stopSetupPolling();
+      }
+    } catch {
+      // ignore transient poll errors
+    }
+  },
+
+  startProviderSetup: async (providerId, customPath) => {
+    try {
+      const res = await desktopClient.request<{
+        setup: ProviderSetupState;
+        states: Partial<Record<ProviderId, ProviderSetupState>>;
+      }>('POST', '/api/providers/setup/start', {
+        providerId,
+        ...(customPath !== undefined ? { customPath } : {}),
+      });
+      const nextStates = res.states || {
+        ...get().providerSetupStates,
+        [providerId]: res.setup,
+      };
+      set({ providerSetupStates: nextStates });
+      if (hasAnyActiveSetup(nextStates) && !setupPollTimer) {
+        setupPollTimer = setInterval(() => {
+          void get().fetchProviderSetupStatus();
+        }, 1000);
+      }
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  cancelProviderSetup: async (providerId) => {
+    try {
+      const res = await desktopClient.request<{
+        setup: ProviderSetupState | null;
+        states: Partial<Record<ProviderId, ProviderSetupState>>;
+      }>('POST', '/api/providers/setup/cancel', { providerId });
+      const nextStates = res.states || { ...get().providerSetupStates };
+      if (!res.setup) {
+        delete nextStates[providerId];
+      }
+      set({ providerSetupStates: nextStates });
+      if (!hasAnyActiveSetup(nextStates)) {
+        stopSetupPolling();
+      }
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  verifyProviderSetup: async (providerId, customPath) => {
+    try {
+      const res = await desktopClient.request<{
+        setup: ProviderSetupState;
+        states: Partial<Record<ProviderId, ProviderSetupState>>;
+        providers?: ProviderInfo[];
+        config?: AppConfig;
+      }>('POST', '/api/providers/setup/verify', {
+        providerId,
+        ...(customPath !== undefined ? { customPath } : {}),
+      });
+      get().handleSseProviderSetup({
+        setup: res.setup,
+        providers: res.providers,
+        config: res.config,
+      });
+      if (res.setup.phase === 'awaiting_login') {
+        get().pushToast('info', res.setup.detail || '尚未检测到登录完成，请先在终端或浏览器完成登录');
+      }
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
+  openProviderTerminalLogin: async (providerId, customPath) => {
+    try {
+      await desktopClient.request<{ ok: boolean }>('POST', '/api/providers/setup/open-terminal', {
+        providerId,
+        ...(customPath !== undefined ? { customPath } : {}),
+      });
+      get().pushToast('info', '已拉起终端窗口，请在终端中完成账号登录');
+    } catch (err) {
+      get().pushToast('error', err instanceof Error ? err.message : String(err));
+    }
+  },
+
   openLightbox: (lightbox) => set({ lightbox }),
   closeLightbox: () => set({ lightbox: null }),
 
@@ -3544,6 +3816,66 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
   closeSkillStore: () => set({ skillStoreOpen: false, skillStoreSpawnPos: null }),
 
+  fetchLocalRuntimes: async () => {
+    try {
+      const res = await desktopClient.request<{ runtimes: LocalRuntimeStatus[] }>('GET', '/api/runtimes');
+      if (Array.isArray(res?.runtimes)) {
+        set({ localRuntimes: res.runtimes });
+      }
+    } catch {
+      // ignore transient poll error
+    }
+  },
+
+  prepareLocalRuntime: async (runtimeId = 'realesrgan') => {
+    try {
+      const res = await desktopClient.request<{
+        ok: boolean;
+        started: boolean;
+        runtimes: LocalRuntimeStatus[];
+      }>('POST', '/api/runtimes/prepare', { runtimeId });
+      if (Array.isArray(res?.runtimes)) {
+        set({ localRuntimes: res.runtimes });
+      }
+    } catch (err) {
+      get().pushToast(
+        'error',
+        `启动本地引擎下载失败：${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+  },
+
+  cancelLocalRuntime: async (runtimeId = 'realesrgan') => {
+    try {
+      const res = await desktopClient.request<{
+        ok: boolean;
+        runtimes: LocalRuntimeStatus[];
+      }>('POST', '/api/runtimes/cancel', { runtimeId });
+      if (Array.isArray(res?.runtimes)) {
+        set({ localRuntimes: res.runtimes });
+      }
+      get().pushToast('info', '已取消本地超分引擎下载');
+    } catch {
+      // ignore
+    }
+  },
+
+  handleSseRuntimesUpdated: (runtimes) => {
+    const prev = get().localRuntimes;
+    set({ localRuntimes: runtimes });
+    for (const nextRt of runtimes) {
+      const prevRt = prev.find((r) => r.id === nextRt.id);
+      const wasBusy =
+        prevRt &&
+        (prevRt.status === 'downloading' ||
+          prevRt.status === 'verifying' ||
+          prevRt.status === 'extracting');
+      if (wasBusy && nextRt.status === 'ready') {
+        get().pushToast('success', `${nextRt.name}下载完成，现在可以使用「高清修复」`);
+      }
+    }
+  },
+
   addSkillNodeFromCatalog: (skill, pos = null) => {
     const spawnPos = pos || get().skillStoreSpawnPos || getCenterFlowPos();
     const defaultParams: Record<string, string | number | boolean> = {};
@@ -3568,6 +3900,19 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       { select: true }
     );
     set({ skillStoreOpen: false, skillStoreSpawnPos: null });
+
+    if (skill.id === 'hd-upscale') {
+      const rt = get().localRuntimes.find((r) => r.id === 'realesrgan');
+      if (!rt || rt.status !== 'ready') {
+        void get().prepareLocalRuntime('realesrgan');
+        get().pushToast(
+          'info',
+          '已添加「高清修复」，正在右上角后台下载本地超分引擎，请等待下载完成后使用'
+        );
+        return created;
+      }
+    }
+
     get().pushToast(
       'info',
       skill.supportsPersonSlot || skill.id === 'expression-adjust'

@@ -3,7 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { atomicWriteJson, createHttpError, readJsonSafe } from './fs-utils.mjs';
 
-export const CLI_PROVIDER_IDS = ['antigravity-cli', 'codex-cli', 'claude-cli', 'gemini-cli'];
+export const CLI_PROVIDER_IDS = [
+  'antigravity-cli',
+  'codex-cli',
+  'doubao-cli',
+  'claude-cli',
+  'gemini-cli',
+];
 
 export function getPointerFilePath() {
   if (process.platform === 'win32') {

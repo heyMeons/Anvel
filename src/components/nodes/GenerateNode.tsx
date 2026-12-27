@@ -116,6 +116,7 @@ function escapeRegExp(str: string) {
 function cliShortName(id: ProviderId | ''): string {
   if (id === 'antigravity-cli') return 'AGY';
   if (id === 'codex-cli') return 'Codex';
+  if (id === 'doubao-cli') return '豆包';
   if (id === 'claude-cli') return 'Claude';
   if (id === 'gemini-cli') return 'Gemini';
   return '未接入 CLI';
@@ -141,6 +142,8 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const edges = useCanvasStore((s) => s.edges);
   const jobs = useCanvasStore((s) => s.jobs);
   const providers = useCanvasStore((s) => s.providers);
+  const localRuntimes = useCanvasStore((s) => s.localRuntimes);
+  const prepareLocalRuntime = useCanvasStore((s) => s.prepareLocalRuntime);
   const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
 
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
@@ -329,6 +332,17 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
     (typeof data.cardWidth === 'number' && Number.isFinite(data.cardWidth) && data.cardWidth > 0
       ? Math.max(MIN_CARD_WIDTH, Math.min(MAX_CARD_WIDTH, Math.round(data.cardWidth)))
       : DEFAULT_CARD_WIDTH);
+
+  const connectedHasHdUpscale = connectedSkills.some((s) => s.skillId === 'hd-upscale');
+  const hdRuntime = connectedHasHdUpscale
+    ? localRuntimes.find((r) => r.id === 'realesrgan') || null
+    : null;
+  const isHdRuntimeDownloading = Boolean(
+    hdRuntime &&
+      (hdRuntime.status === 'downloading' ||
+        hdRuntime.status === 'verifying' ||
+        hdRuntime.status === 'extracting')
+  );
 
   const activeJob = useMemo(() => {
     const matching = Object.values(jobs).filter((j) => j.nodeId === id);
@@ -1408,12 +1422,28 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   >
                     <Square size={11} /> 取消
                   </button>
+                ) : isHdRuntimeDownloading && hdRuntime ? (
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-ghost nodrag"
+                    data-action="dock-run-blocked"
+                    disabled
+                    title="请等待右上角本地超分引擎下载完成后再运行"
+                  >
+                    <Loader2 size={12} className="nc-spin" /> 下载中 {Math.round(hdRuntime.progress || 0)}%
+                  </button>
                 ) : (
                   <button
                     type="button"
                     className="nc-btn nc-btn-cta nodrag"
                     data-action="dock-run"
-                    onClick={() => void runNodes([id])}
+                    onClick={() => {
+                      if (connectedHasHdUpscale && hdRuntime && hdRuntime.status !== 'ready') {
+                        void prepareLocalRuntime('realesrgan');
+                        return;
+                      }
+                      void runNodes([id]);
+                    }}
                   >
                     {connectedSkills.length > 0 ? (
                       <>

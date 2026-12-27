@@ -6,6 +6,11 @@ import { resolveGenerateInputs, topoSortGenerateNodes } from './dag.mjs';
 import { hydrateCanvasUrls } from './graph-mutations.mjs';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 import {
+  REALESRGAN_RUNTIME_ID,
+  getUpscalerRuntimeStatus,
+  startRuntimePreparation,
+} from './local-upscaler.mjs';
+import {
   compositeAnnotationStrokesRgba,
   compositeTargetedRegionsRgba,
   renderTargetedReplaceMaskRgba,
@@ -548,6 +553,20 @@ export class JobRunner {
               throw new Error(
                 `节点「${resolved.title}」还没有可处理的图片，请先上传或生成图片后再应用 Skill「${primarySkill.skillName}」`
               );
+            }
+            if (primarySkill.skillId === 'hd-upscale') {
+              const rt = getUpscalerRuntimeStatus();
+              if (rt.status === 'downloading' || rt.status === 'verifying' || rt.status === 'extracting') {
+                throw new Error(
+                  `本地超分引擎正在准备中（${rt.progress}%），请等待右上角下载完成后再运行「高清修复」`
+                );
+              }
+              if (rt.status !== 'ready') {
+                startRuntimePreparation(REALESRGAN_RUNTIME_ID);
+                throw new Error(
+                  `首次使用「高清修复」需先下载本地超分引擎（约 ${rt.sizeMB || 45} MB），已开始在右上角后台下载，请等待完成后点击运行`
+                );
+              }
             }
             if (primarySkill.skillId === 'banana-color-fix') {
               const baseAnchor =

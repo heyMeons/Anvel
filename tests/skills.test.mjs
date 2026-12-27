@@ -16,10 +16,15 @@ import { startDesktopServer } from '../server/desktop-server.mjs';
 import { hydrateCanvasUrls } from '../server/graph-mutations.mjs';
 import { JobRunner } from '../server/job-runner.mjs';
 import {
+  analyzeImageSignal,
   computeUpscalePlan,
+  detectBlackOrCollapsedOutput,
   ensureRealEsrganRuntime,
   extractZipBufferToDir,
   getInstalledRealEsrganRuntime,
+  parseVulkanDevices,
+  rankVulkanDevices,
+  resetRuntimeStateForTests,
   resizeRgbaLanczos3,
   runLocalSuperResolution,
 } from '../server/local-upscaler.mjs';
@@ -2084,9 +2089,259 @@ echo "100.00%" >&2
       assert.equal(finalImg.height, 1152);
     }
   } finally {
+    resetRuntimeStateForTests();
     if (prevEnvDir === undefined) delete process.env.ANVEL_UPSCALE_RUNTIME_DIR;
     else process.env.ANVEL_UPSCALE_RUNTIME_DIR = prevEnvDir;
     if (mockServer) await new Promise((r) => mockServer.close(() => r()));
+    safeRmDir(tmpDir);
+  }
+});
+
+test('local-upscaler detects Intel Arc silent black frames, self-heals via FP32/CPU fallback, and blocks runs while downloading', async () => {
+  // 1. Signal & black-frame detector unit checks
+  const bright = new Uint8Array(32 * 32 * 4);
+  const allBlack = new Uint8Array(32 * 32 * 4);
+  for (let i = 0; i < bright.length; i += 4) {
+    bright[i] = 150;
+    bright[i + 1] = 130;
+    bright[i + 2] = 110;
+    bright[i + 3] = 255;
+    allBlack[i + 3] = 255; // RGB = 0,0,0, alpha = 255
+  }
+  const srcSig = analyzeImageSignal(bright, 32, 32);
+  const blackSig = analyzeImageSignal(allBlack, 32, 32);
+  assert.equal(detectBlackOrCollapsedOutput(srcSig, blackSig).invalid, true);
+  assert.equal(detectBlackOrCollapsedOutput(srcSig, srcSig).invalid, false);
+  // Genuine all-black source image must NOT be falsely rejected
+  assert.equal(detectBlackOrCollapsedOutput(blackSig, blackSig).invalid, false);
+
+  // 2. Vulkan GPU ranking: discrete GPU ahead of Intel Arc/UHD, software renderers excluded
+  const parsed = parseVulkanDevices(
+    `[0 Intel(R) Arc(TM) Graphics]\n[1 NVIDIA GeForce RTX 4060]\n[2 Microsoft Basic Render Driver]\n[3 llvmpipe]`
+  );
+  assert.equal(parsed.length, 4);
+  const ranked = rankVulkanDevices(parsed);
+  assert.deepEqual(
+    ranked.map((d) => d.id),
+    [1, 0],
+    'discrete NVIDIA GPU must rank ahead of Intel Arc and software renderers must be excluded'
+  );
+
+  if (process.platform === 'win32') return;
+
+  const tmpDir = makeTempDir('meon-sr-heal-');
+  const prevEnvDir = process.env.ANVEL_UPSCALE_RUNTIME_DIR;
+  const prevUrl = process.env.ANVEL_UPSCALE_DOWNLOAD_URL;
+  let slowServer = null;
+  let desktopSrv = null;
+
+  try {
+    resetRuntimeStateForTests();
+
+    // 3. Simulate v2 binary where GPU fp16 AND GPU fp32 both output silent all-black PNG (exit 0),
+    //    and CPU fallback (-g -1) outputs real bright image!
+    const runtimeDir = path.join(tmpDir, 'runtime-v2');
+    fs.mkdirSync(path.join(runtimeDir, 'models'), { recursive: true });
+    for (const f of [
+      'realesrgan-x4plus.bin',
+      'realesrgan-x4plus.param',
+      'realesrgan-x4plus-anime.bin',
+      'realesrgan-x4plus-anime.param',
+      'realesr-animevideov3-x2.bin',
+      'realesr-animevideov3-x2.param',
+      'realesr-animevideov3-x4.bin',
+      'realesr-animevideov3-x4.param',
+    ]) {
+      fs.writeFileSync(path.join(runtimeDir, 'models', f), 'm');
+    }
+    fs.writeFileSync(
+      path.join(runtimeDir, 'anvel-runtime.json'),
+      JSON.stringify({ runtimeVersion: '2.0.0', supportsFp32: true, supportsCpu: true })
+    );
+
+    const blackSample = path.join(tmpDir, 'black-64x36.png');
+    const brightSample = path.join(tmpDir, 'bright-64x36.png');
+    const sW = 64;
+    const sH = 36;
+    const bRgba = new Uint8Array(sW * sH * 4);
+    const kRgba = new Uint8Array(sW * sH * 4);
+    for (let i = 0; i < bRgba.length; i += 4) {
+      bRgba[i] = 180;
+      bRgba[i + 1] = 140;
+      bRgba[i + 2] = 95;
+      bRgba[i + 3] = 255;
+      kRgba[i + 3] = 255;
+    }
+    encodeImageFile(brightSample, { data: bRgba, width: sW, height: sH, format: 'png' });
+    encodeImageFile(blackSample, { data: kRgba, width: sW, height: sH, format: 'png' });
+
+    const invocationsLog = path.join(tmpDir, 'invocations.log');
+    const mockBin = path.join(runtimeDir, 'realesrgan-ncnn-vulkan');
+    fs.writeFileSync(
+      mockBin,
+      `#!/bin/sh
+echo "$*" >> "${invocationsLog}"
+IN=""
+OUT=""
+GPU="auto"
+FP32="0"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -i) IN="$2"; shift 2 ;;
+    -o) OUT="$2"; shift 2 ;;
+    -g) GPU="$2"; shift 2 ;;
+    -p) FP32="1"; shift 1 ;;
+    *) shift 1 ;;
+  esac
+done
+if [ "$GPU" = "-1" ]; then
+  echo "50.00%" >&2
+  cp "$IN" "$OUT"
+  exit 0
+fi
+echo "[0 Intel(R) Arc(TM) Graphics] ready" >&2
+echo "100.00%" >&2
+# Simulate Intel Arc silent all-black output with exit 0!
+cp "${blackSample}" "$OUT"
+exit 0
+`,
+      { mode: 0o755 }
+    );
+
+    const outPath = path.join(tmpDir, 'healed-2k.png');
+    const healed = await runLocalSuperResolution({
+      inputPath: brightSample,
+      outPath,
+      targetRes: '2K',
+      model: 'realesrgan-x4plus',
+      runtimeDir,
+    });
+    assert.equal(healed.metrics.backend, 'cpu', 'must self-heal from silent GPU black frame to CPU mode');
+    assert.equal(healed.metrics.fallbackCount, 2, 'must try default GPU + FP32 GPU before CPU fallback');
+    const healedImg = decodeImageFile(healed.filePath);
+    assert.equal(healedImg.width, 2048);
+    assert.equal(healedImg.height, 1152);
+    const healedSig = analyzeImageSignal(healedImg.data, healedImg.width, healedImg.height);
+    assert.ok(healedSig.meanLuma > 100, `healed output must be non-black (got meanLuma=${healedSig.meanLuma})`);
+
+    const loggedCalls = fs.readFileSync(invocationsLog, 'utf8').trim().split('\n');
+    assert.equal(loggedCalls.length, 3);
+    assert.match(loggedCalls[1], /-p\b/, '2nd attempt must pass -p FP32 safe mode');
+    assert.match(loggedCalls[2], /-g -1\b/, '3rd attempt must pass -g -1 CPU fallback');
+
+    // 4. Legacy binary (no CPU fallback) MUST reject black output and NEVER write black image
+    fs.writeFileSync(
+      path.join(runtimeDir, 'anvel-runtime.json'),
+      JSON.stringify({ runtimeVersion: '0.2.5.0', supportsFp32: false, supportsCpu: false })
+    );
+    const rejectedOut = path.join(tmpDir, 'must-not-exist.png');
+    await assert.rejects(
+      () =>
+        runLocalSuperResolution({
+          inputPath: brightSample,
+          outPath: rejectedOut,
+          targetRes: '2K',
+          model: 'realesrgan-x4plus',
+          runtimeDir,
+        }),
+      /拦截异常黑图.*Intel\(R\) Arc/
+    );
+    assert.equal(fs.existsSync(rejectedOut), false, 'black image MUST NEVER be written to output path');
+
+    // 5. Runtime API & Download-Wait Guard: while runtime is downloading, JobRunner MUST block hd-upscale
+    resetRuntimeStateForTests();
+    const emptyRuntimeDir = path.join(tmpDir, 'empty-runtime');
+    process.env.ANVEL_UPSCALE_RUNTIME_DIR = emptyRuntimeDir;
+
+    let releaseSlowDownload = null;
+    slowServer = http.createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': '1048576' });
+      res.write(Buffer.alloc(16384));
+      releaseSlowDownload = () => {
+        try {
+          res.end();
+        } catch {
+          // ignore
+        }
+      };
+    });
+    await new Promise((r) => slowServer.listen(0, '127.0.0.1', r));
+    process.env.ANVEL_UPSCALE_DOWNLOAD_URL = `http://127.0.0.1:${slowServer.address().port}/slow.zip`;
+
+    const wsDir = path.join(tmpDir, 'ws');
+    fs.mkdirSync(wsDir, { recursive: true });
+    desktopSrv = await startDesktopServer({
+      workspaceDir: wsDir,
+      port: 0,
+      token: 'rt-guard-token',
+      skillsCachePath: path.join(tmpDir, 'skills-cache.json'),
+    });
+
+    const authHeaders = { 'X-Canvas-Token': 'rt-guard-token', 'Content-Type': 'application/json' };
+    const initRt = await fetch(`${desktopSrv.origin}/api/runtimes`, { headers: authHeaders }).then((r) => r.json());
+    assert.equal(initRt.runtimes[0].status, 'idle');
+
+    // Start background download via /api/runtimes/prepare
+    const prepRes = await fetch(`${desktopSrv.origin}/api/runtimes/prepare`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ runtimeId: 'realesrgan' }),
+    }).then((r) => r.json());
+    assert.equal(prepRes.ok, true);
+    assert.equal(prepRes.runtimes[0].status, 'downloading');
+
+    // Attempting to run hd-upscale via JobRunner while downloading MUST throw wait-guard error
+    const guardBoard = new BoardStorage(path.join(tmpDir, 'guard-board'));
+    const imp = guardBoard.importAssetFromFile(brightSample, { filename: 'p.png', bucket: 'uploads' });
+    guardBoard.saveCanvas({
+      version: 1,
+      name: 'Guard Board',
+      nodes: [
+        {
+          id: 'sk-hd',
+          type: 'skill',
+          position: { x: 0, y: 0 },
+          data: { title: '高清修复', skillId: 'hd-upscale', skillName: '高清修复', mode: 'local-script', params: { targetRes: '2K' } },
+        },
+        {
+          id: 'g-1',
+          type: 'generate',
+          position: { x: 280, y: 0 },
+          data: {
+            title: '原图',
+            versions: [{ id: 'v1', assetId: imp.assetId, file: imp.assetId, url: 'http://127.0.0.1/a.png', createdAt: new Date().toISOString(), provider: 'upload', model: 'upload' }],
+            activeVersionId: 'v1',
+          },
+        },
+      ],
+      edges: [{ id: 'e1', source: 'sk-hd', sourceHandle: 'skill-out', target: 'g-1', targetHandle: 'any-in' }],
+    });
+    const guardRunner = new JobRunner({
+      storage: guardBoard,
+      configStore: null,
+      getCatalog: () => [],
+      broadcast: () => {},
+      formatAssetUrl: (f) => f,
+    });
+    await assert.rejects(() => guardRunner.runNodes(['g-1']), /正在准备中.*等待右上角下载完成/);
+
+    // Cancel download cleanly
+    const cancelRes = await fetch(`${desktopSrv.origin}/api/runtimes/cancel`, {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({ runtimeId: 'realesrgan' }),
+    }).then((r) => r.json());
+    assert.equal(cancelRes.cancelled, true);
+    assert.equal(cancelRes.runtimes[0].status, 'idle');
+    releaseSlowDownload?.();
+  } finally {
+    resetRuntimeStateForTests();
+    if (desktopSrv) await desktopSrv.close();
+    if (slowServer) await new Promise((r) => slowServer.close(() => r()));
+    if (prevEnvDir === undefined) delete process.env.ANVEL_UPSCALE_RUNTIME_DIR;
+    else process.env.ANVEL_UPSCALE_RUNTIME_DIR = prevEnvDir;
+    if (prevUrl === undefined) delete process.env.ANVEL_UPSCALE_DOWNLOAD_URL;
+    else process.env.ANVEL_UPSCALE_DOWNLOAD_URL = prevUrl;
     safeRmDir(tmpDir);
   }
 });

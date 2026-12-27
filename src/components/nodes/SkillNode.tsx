@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Play, RotateCcw, Scissors, Smile, Sparkles, Wand2 } from 'lucide-react';
+import { Download, Loader2, Play, RefreshCw, RotateCcw, Scissors, Smile, Sparkles, Wand2 } from 'lucide-react';
 import { formatExpressionParamsSummary } from '../../lib/image-presets';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { SkillNodeData, SkillParamSchema } from '../../types';
@@ -125,8 +125,24 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
   const nodes = useCanvasStore((s) => s.nodes);
   const jobs = useCanvasStore((s) => s.jobs);
   const skillsCatalog = useCanvasStore((s) => s.skillsCatalog);
+  const localRuntimes = useCanvasStore((s) => s.localRuntimes);
+  const prepareLocalRuntime = useCanvasStore((s) => s.prepareLocalRuntime);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const runNodes = useCanvasStore((s) => s.runNodes);
+
+  const hdRuntime = useMemo(
+    () =>
+      data.skillId === 'hd-upscale'
+        ? localRuntimes.find((r) => r.id === 'realesrgan') || null
+        : null,
+    [data.skillId, localRuntimes]
+  );
+  const isHdDownloading =
+    hdRuntime?.status === 'downloading' ||
+    hdRuntime?.status === 'verifying' ||
+    hdRuntime?.status === 'extracting';
+  const isHdError = hdRuntime?.status === 'error';
+  const isHdNotReady = Boolean(data.skillId === 'hd-upscale' && hdRuntime && hdRuntime.status !== 'ready');
 
   const catalogItem = useMemo(
     () => skillsCatalog.find((s) => s.id === data.skillId) || null,
@@ -342,23 +358,108 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
             </div>
           )}
 
+          {isHdNotReady && hdRuntime && (
+            <div
+              className={`nc-skill-runtime-notice nodrag ${isHdError ? 'is-error' : ''}`}
+              data-testid="skill-runtime-guard"
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="nc-skill-runtime-head">
+                <span>
+                  {isHdDownloading
+                    ? hdRuntime.status === 'verifying'
+                      ? '正在校验模型…'
+                      : hdRuntime.status === 'extracting'
+                        ? '正在解压引擎…'
+                        : '超分引擎下载中，完成后可用'
+                    : isHdError
+                      ? '本地超分引擎下载失败'
+                      : `首次使用需下载本地引擎（约 ${hdRuntime.sizeMB || 45} MB）`}
+                </span>
+                {isHdDownloading && <span>{Math.round(hdRuntime.progress || 0)}%</span>}
+              </div>
+              {isHdDownloading && (
+                <div className="nc-runtime-bar-track" aria-hidden="true">
+                  <div
+                    className="nc-runtime-bar-fill"
+                    style={{ width: `${Math.max(4, Math.round(hdRuntime.progress || 0))}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="nc-skill-footer">
             {connectedTargetIds.length > 0 ? (
               <>
                 <span className="nc-skill-conn-status">
                   <Sparkles size={11} /> 已连 {connectedTargetIds.length} 个目标
                 </span>
+                {isHdDownloading && hdRuntime ? (
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-ghost nc-skill-run-btn nodrag"
+                    disabled
+                    data-action="skill-run-blocked"
+                    title="请等待右上角本地超分引擎下载完成后再运行"
+                    onMouseDown={(e) => e.stopPropagation()}
+                  >
+                    <Loader2 size={10} className="nc-spin" /> 下载中 {Math.round(hdRuntime.progress || 0)}%
+                  </button>
+                ) : isHdError ? (
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-cta nc-skill-run-btn nodrag"
+                    data-action="skill-retry-runtime"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void prepareLocalRuntime('realesrgan');
+                    }}
+                  >
+                    <RefreshCw size={10} /> 重试下载
+                  </button>
+                ) : isHdNotReady ? (
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-cta nc-skill-run-btn nodrag"
+                    data-action="skill-prepare-runtime"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void prepareLocalRuntime('realesrgan');
+                    }}
+                  >
+                    <Download size={10} /> 下载引擎
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-cta nc-skill-run-btn nodrag"
+                    disabled={anyTargetBusy}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void runNodes(connectedTargetIds);
+                    }}
+                  >
+                    <Play size={10} fill="currentColor" /> {anyTargetBusy ? '处理中…' : '运行'}
+                  </button>
+                )}
+              </>
+            ) : isHdError ? (
+              <>
+                <span className="nc-skill-conn-hint">下载中断，请重试</span>
                 <button
                   type="button"
                   className="nc-btn nc-btn-cta nc-skill-run-btn nodrag"
-                  disabled={anyTargetBusy}
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void runNodes(connectedTargetIds);
+                    void prepareLocalRuntime('realesrgan');
                   }}
                 >
-                  <Play size={10} fill="currentColor" /> {anyTargetBusy ? '处理中…' : '运行'}
+                  <RefreshCw size={10} /> 重试
                 </button>
               </>
             ) : (

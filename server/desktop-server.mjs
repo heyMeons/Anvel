@@ -20,10 +20,21 @@ import {
 } from './graph-mutations.mjs';
 import { JobRunner } from './job-runner.mjs';
 import {
+  PROVIDER_SPECS,
   discoverProviderCatalog,
   getProviderCatalog,
   testProviderConnection,
 } from './providers/index.mjs';
+import {
+  CliSetupManager,
+  launchInteractiveTerminalForCli,
+} from './providers/setup-manager.mjs';
+import {
+  cancelRuntimePreparation,
+  getLocalRuntimeStates,
+  startRuntimePreparation,
+  subscribeRuntimeState,
+} from './local-upscaler.mjs';
 import { discoverSkillCatalog, refreshSkillCatalogFromRemote } from './skills.mjs';
 import { BoardStorage, hydrateJobUrls, readBoardAsset } from './storage.mjs';
 import {
@@ -191,6 +202,13 @@ export async function startDesktopServer({
     }
   }
 
+  const setupManager = new CliSetupManager({
+    configStore,
+    broadcast,
+    getSpec: (id) => PROVIDER_SPECS.find((s) => s.id === id) || null,
+    refreshCatalog: ({ forceRefresh }) => discoverProviderCatalog({ forceRefresh, configStore }),
+  });
+
   function formatBoardAssetUrl(boardRelPath, relFile) {
     return `${origin}/api/board/asset?board=${encodeURIComponent(boardRelPath)}&file=${encodeURIComponent(relFile)}&token=${encodeURIComponent(token)}`;
   }
@@ -325,6 +343,7 @@ export async function startDesktopServer({
       config: configStore.getConfig(),
       providers: getProviderCatalog(configStore),
       runtimeInfo: buildRuntimeInfo(),
+      localRuntimes: getLocalRuntimeStates(),
     };
   }
 
@@ -353,9 +372,14 @@ export async function startDesktopServer({
       config: configStore.getConfig(),
       chatSession: chatRunner.getSession(),
       runtimeInfo: buildRuntimeInfo(),
+      localRuntimes: getLocalRuntimeStates(),
       newlyImportedCount: syncRes.newlyImportedCount,
     };
   }
+
+  const unsubscribeRuntimes = subscribeRuntimeState((runtimes) => {
+    broadcast('runtime:updated', { runtimes });
+  });
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -732,6 +756,33 @@ export async function startDesktopServer({
         return;
       }
 
+      // ---- Local Model Runtime Cache & Download Progress API ----
+      if (pathname === '/api/runtimes' && req.method === 'GET') {
+        sendJson(req, res, 200, { runtimes: getLocalRuntimeStates() });
+        return;
+      }
+
+      if (pathname === '/api/runtimes/prepare' && req.method === 'POST') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const runtimeId = String(body?.runtimeId || 'realesrgan').trim();
+        const prep = startRuntimePreparation(runtimeId);
+        sendJson(req, res, 200, {
+          ok: true,
+          started: prep.started,
+          runtime: prep.status,
+          runtimes: getLocalRuntimeStates(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/runtimes/cancel' && req.method === 'POST') {
+        const body = await readJsonBody(req).catch(() => ({}));
+        const runtimeId = String(body?.runtimeId || 'realesrgan').trim();
+        const cancelled = cancelRuntimePreparation(runtimeId);
+        sendJson(req, res, 200, { ok: true, ...cancelled });
+        return;
+      }
+
       // ---- Skills Store Catalog (curated built-in baseline + online hot-refresh registry) ----
       if (pathname === '/api/skills' && req.method === 'GET') {
         const forceRefresh = parsedUrl.searchParams.get('refresh') === '1';
@@ -903,6 +954,64 @@ export async function startDesktopServer({
         }
         const providers = getProviderCatalog(configStore);
         sendJson(req, res, 200, { test, providers, config: configStore.getConfig() });
+        return;
+      }
+
+      if (pathname === '/api/providers/setup/status' && req.method === 'GET') {
+        sendJson(req, res, 200, {
+          states: setupManager.getAllStates(),
+          providers: getProviderCatalog(configStore),
+          config: configStore.getConfig(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/providers/setup/start' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const setup = await setupManager.start(body.providerId, {
+          customPath: body.customPath,
+        });
+        sendJson(req, res, 200, {
+          setup,
+          states: setupManager.getAllStates(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/providers/setup/cancel' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const setup = setupManager.cancel(body.providerId);
+        sendJson(req, res, 200, {
+          setup,
+          states: setupManager.getAllStates(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/providers/setup/verify' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const setup = await setupManager.verifyAndConnect(body.providerId, {
+          customPath: body.customPath,
+        });
+        sendJson(req, res, 200, {
+          setup,
+          states: setupManager.getAllStates(),
+          providers: getProviderCatalog(configStore),
+          config: configStore.getConfig(),
+        });
+        return;
+      }
+
+      if (pathname === '/api/providers/setup/open-terminal' && req.method === 'POST') {
+        const body = await readJsonBody(req);
+        const spec = PROVIDER_SPECS.find((s) => s.id === body.providerId);
+        if (!spec) throw createHttpError(`未知 CLI 提供方: ${body.providerId}`, 400);
+        const integration = configStore.getCliIntegration(body.providerId);
+        const effCustom = body.customPath !== undefined ? body.customPath : integration?.customPath || null;
+        const bin = spec.findBinary(effCustom);
+        if (!bin) throw createHttpError(`尚未安装 ${spec.name}，请先点击一键接入`, 400);
+        launchInteractiveTerminalForCli(bin);
+        sendJson(req, res, 200, { ok: true });
         return;
       }
 
@@ -1078,7 +1187,9 @@ export async function startDesktopServer({
     workspaceFs,
     broadcast,
     close: async () => {
+      unsubscribeRuntimes();
       abortActiveRunners();
+      setupManager.cancelAll();
       clearInterval(heartbeat);
       for (const res of sseClients) {
         try {

@@ -19,11 +19,18 @@ import {
   probeCodexVersion,
 } from './codex-cli.mjs';
 import {
+  DOUBAO_CLI_MODELS,
+  findDoubaoBinary,
+  generateWithDoubaoCli,
+  probeDoubaoVersion,
+} from './doubao-cli.mjs';
+import {
   GEMINI_CLI_MODELS,
   discoverGeminiModels,
   findGeminiBinary,
   probeGeminiVersion,
 } from './gemini-cli.mjs';
+import { PROVIDER_SETUP_META, probeProviderAuth } from './setup-manager.mjs';
 
 const CATALOG_TTL_MS = 3 * 60 * 1000;
 let cachedScan = null;
@@ -66,6 +73,24 @@ export const PROVIDER_SPECS = [
     findBinary: findCodexBinary,
     probeVersion: probeCodexVersion,
     defaultModels: () => discoverCodexModels(),
+  },
+  {
+    id: 'doubao-cli',
+    name: '豆包 CLI',
+    shortName: '豆包',
+    command: 'doubao',
+    description: '免 API Key 调用本机豆包 CLI 内置 Seedream 生图（支持文生图、多图融合改图与透明背景）。',
+    sourceHint: 'Seedream 内置引擎',
+    capabilities: {
+      imageGen: true,
+      analysis: false,
+      chat: false,
+      supportedResolutions: ['1K'],
+      resolutionNote: '当前豆包 CLI 内置 Seedream 原生上限约 1.5K（总像素 2.36M，1:1 为 1536×1536、16:9 为 2048×1152），2K/4K 走本地超分',
+    },
+    findBinary: findDoubaoBinary,
+    probeVersion: probeDoubaoVersion,
+    defaultModels: () => DOUBAO_CLI_MODELS,
   },
   {
     id: 'claude-cli',
@@ -117,6 +142,13 @@ function mergeCatalogWithIntegrations(scan, configStore) {
     const models = Array.isArray(scanned.models) && scanned.models.length > 0
       ? scanned.models
       : spec.defaultModels();
+    const setupMeta = PROVIDER_SETUP_META[spec.id] || {
+      canAutoInstall: false,
+      loginMode: 'terminal',
+      installSummary: null,
+      loginSummary: null,
+      docsUrl: null,
+    };
 
     return {
       id: spec.id,
@@ -129,6 +161,9 @@ function mergeCatalogWithIntegrations(scan, configStore) {
       installed,
       connected,
       available: connected,
+      authenticated: scanned.authenticated ?? null,
+      authMessage: scanned.authMessage ?? null,
+      setup: { ...setupMeta },
       binaryPath: binaryPath || null,
       customPath: entry.customPath || null,
       connectedAt: entry.connectedAt || null,
@@ -155,28 +190,79 @@ export async function discoverProviderCatalog({ forceRefresh = false, configStor
   inflightScan = (async () => {
     const agyCustom = integrations['antigravity-cli']?.customPath || null;
     const codexCustom = integrations['codex-cli']?.customPath || null;
+    const doubaoCustom = integrations['doubao-cli']?.customPath || null;
     const claudeCustom = integrations['claude-cli']?.customPath || null;
     const geminiCustom = integrations['gemini-cli']?.customPath || null;
 
     const agyBin = findAgyBinary(agyCustom);
     const codexBin = findCodexBinary(codexCustom);
+    const doubaoBin = findDoubaoBinary(doubaoCustom);
     const claudeBin = findClaudeBinary(claudeCustom);
     const geminiBin = findGeminiBinary(geminiCustom);
 
-    const [agyModels, agyVer, codexVer, claudeVer, geminiVer] = await Promise.all([
+    const [
+      agyModels,
+      agyVer,
+      codexVer,
+      doubaoVer,
+      claudeVer,
+      geminiVer,
+      agyAuth,
+      codexAuth,
+      doubaoAuth,
+      claudeAuth,
+      geminiAuth,
+    ] = await Promise.all([
       agyBin ? discoverAgyModels({ timeoutMs: 10_000, binaryPath: agyBin }) : Promise.resolve(ANTIGRAVITY_CLI_MODELS),
       agyBin ? probeAgyVersion(agyBin) : Promise.resolve(null),
       codexBin ? probeCodexVersion(codexBin) : Promise.resolve(null),
+      doubaoBin ? probeDoubaoVersion(doubaoBin) : Promise.resolve(null),
       claudeBin ? probeClaudeVersion(claudeBin) : Promise.resolve(null),
       geminiBin ? probeGeminiVersion(geminiBin) : Promise.resolve(null),
+      agyBin ? probeProviderAuth('antigravity-cli', agyBin) : Promise.resolve({ authenticated: false, message: null }),
+      codexBin ? probeProviderAuth('codex-cli', codexBin) : Promise.resolve({ authenticated: false, message: null }),
+      doubaoBin ? probeProviderAuth('doubao-cli', doubaoBin) : Promise.resolve({ authenticated: false, message: null }),
+      claudeBin ? probeProviderAuth('claude-cli', claudeBin) : Promise.resolve({ authenticated: false, message: null }),
+      geminiBin ? probeProviderAuth('gemini-cli', geminiBin) : Promise.resolve({ authenticated: false, message: null }),
     ]);
 
     const scan = {
       __sig: sig,
-      'antigravity-cli': { binaryPath: agyBin, version: agyVer, models: agyModels },
-      'codex-cli': { binaryPath: codexBin, version: codexVer, models: discoverCodexModels() },
-      'claude-cli': { binaryPath: claudeBin, version: claudeVer, models: discoverClaudeModels() },
-      'gemini-cli': { binaryPath: geminiBin, version: geminiVer, models: discoverGeminiModels() },
+      'antigravity-cli': {
+        binaryPath: agyBin,
+        version: agyVer,
+        models: agyModels,
+        authenticated: agyAuth.authenticated,
+        authMessage: agyAuth.message,
+      },
+      'codex-cli': {
+        binaryPath: codexBin,
+        version: codexVer,
+        models: discoverCodexModels(),
+        authenticated: codexAuth.authenticated,
+        authMessage: codexAuth.message,
+      },
+      'doubao-cli': {
+        binaryPath: doubaoBin,
+        version: doubaoVer,
+        models: DOUBAO_CLI_MODELS,
+        authenticated: doubaoAuth.authenticated,
+        authMessage: doubaoAuth.message,
+      },
+      'claude-cli': {
+        binaryPath: claudeBin,
+        version: claudeVer,
+        models: discoverClaudeModels(),
+        authenticated: claudeAuth.authenticated,
+        authMessage: claudeAuth.message,
+      },
+      'gemini-cli': {
+        binaryPath: geminiBin,
+        version: geminiVer,
+        models: discoverGeminiModels(),
+        authenticated: geminiAuth.authenticated,
+        authMessage: geminiAuth.message,
+      },
     };
 
     cachedScan = scan;
@@ -215,7 +301,10 @@ export async function testProviderConnection(providerId, { customPath = undefine
     };
   }
 
-  const version = await spec.probeVersion(binaryPath);
+  const [version, auth] = await Promise.all([
+    spec.probeVersion(binaryPath),
+    probeProviderAuth(providerId, binaryPath),
+  ]);
   const latencyMs = Date.now() - startedAt;
 
   // Update cached scan entry for instant UI feedback
@@ -224,11 +313,26 @@ export async function testProviderConnection(providerId, { customPath = undefine
       ...(cachedScan[providerId] || {}),
       binaryPath,
       version,
+      authenticated: auth.authenticated,
+      authMessage: auth.message,
+    };
+  }
+
+  if (auth.authenticated === false) {
+    return {
+      ok: true,
+      authenticated: false,
+      providerId,
+      binaryPath,
+      version,
+      latencyMs,
+      message: `${version ? `v${version} · ` : ''}${auth.message || '尚未登录，请先完成登录'}`,
     };
   }
 
   return {
     ok: true,
+    authenticated: auth.authenticated,
     providerId,
     binaryPath,
     version,
@@ -280,6 +384,8 @@ const ROLE_MODEL_PRIORITY = {
     /\blow\b|-low$/i,
   ],
   imageGen: [
+    /seedream_5\.5/i,
+    /seedream_5\.0_pro/i,
     /hydrogen-low/i,
     /hydrogen-medium/i,
     /carbon-medium/i,
@@ -329,6 +435,9 @@ export async function runCliProvider(providerId, params) {
   }
   if (providerId === 'codex-cli') {
     return generateWithCodexCli(params);
+  }
+  if (providerId === 'doubao-cli') {
+    return generateWithDoubaoCli(params);
   }
   throw new Error(`该 CLI 暂不支持图像生成: ${providerId}`);
 }

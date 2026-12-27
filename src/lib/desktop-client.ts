@@ -342,9 +342,14 @@ class DesktopClient {
       await window.meonDesktop.openUpdateReleaseUrl(url);
       return;
     }
-    if (url && /^https:\/\//i.test(url)) {
+    if (url && /^https?:\/\//i.test(url)) {
       window.open(url, '_blank', 'noopener,noreferrer');
     }
+  }
+
+  async openExternalUrl(url: string): Promise<void> {
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    await this.openUpdateReleaseUrl(url);
   }
 
   onUpdateState(cb: (state: UpdateState) => void): () => void {

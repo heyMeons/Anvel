@@ -2,7 +2,12 @@ import type { Edge, Node, Viewport } from '@xyflow/react';
 
 export type PromptRole = 'main' | 'style' | 'composition' | 'detail' | 'negative';
 export type ImageRole = 'reference' | 'subject' | 'style' | 'composition' | 'base';
-export type ProviderId = 'antigravity-cli' | 'codex-cli' | 'claude-cli' | 'gemini-cli';
+export type ProviderId =
+  | 'antigravity-cli'
+  | 'codex-cli'
+  | 'doubao-cli'
+  | 'claude-cli'
+  | 'gemini-cli';
 export type AspectRatio = 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 export type ImageResolution = 'auto' | '1K' | '2K' | '4K';
 export type ImageCount = 1 | 2 | 3 | 4;
@@ -271,6 +276,37 @@ export interface ProviderCapabilities {
   resolutionNote?: string;
 }
 
+export type ProviderSetupPhase =
+  | 'idle'
+  | 'checking'
+  | 'installing'
+  | 'awaiting_qr'
+  | 'awaiting_login'
+  | 'verifying'
+  | 'connected'
+  | 'error';
+
+export interface ProviderSetupMeta {
+  canAutoInstall: boolean;
+  loginMode: 'qr' | 'browser' | 'terminal';
+  installSummary?: string | null;
+  loginSummary?: string | null;
+  docsUrl?: string | null;
+}
+
+export interface ProviderSetupState {
+  providerId: ProviderId;
+  phase: ProviderSetupPhase;
+  stepLabel: string;
+  detail?: string | null;
+  logs: string[];
+  qrDataUrl?: string | null;
+  loginUrl?: string | null;
+  manualUrl?: string | null;
+  manualCommand?: string | null;
+  updatedAt: string;
+}
+
 export interface ProviderInfo {
   id: ProviderId;
   name: string;
@@ -280,6 +316,9 @@ export interface ProviderInfo {
   installed: boolean;
   connected: boolean;
   available: boolean;
+  authenticated?: boolean | null;
+  authMessage?: string | null;
+  setup?: ProviderSetupMeta;
   binaryPath?: string | null;
   customPath?: string | null;
   connectedAt?: string | null;
@@ -292,6 +331,7 @@ export interface ProviderInfo {
 
 export interface ProviderTestResult {
   ok: boolean;
+  authenticated?: boolean | null;
   providerId: ProviderId;
   binaryPath: string | null;
   version: string | null;
@@ -352,6 +392,23 @@ export interface ServiceStatus {
   serverSource?: 'local-source' | 'bundled';
 }
 
+export interface LocalRuntimeStatus {
+  id: string;
+  name: string;
+  skillIds: string[];
+  status: 'idle' | 'downloading' | 'verifying' | 'extracting' | 'ready' | 'error';
+  progress: number;
+  loadedMB: number;
+  totalMB: number;
+  sizeMB: number;
+  message: string;
+  error?: string | null;
+  version: string;
+  supportsFp32?: boolean;
+  supportsCpu?: boolean;
+  updatedAt?: string;
+}
+
 export interface FsListPayload {
   workspaceDir: string;
   currentPath: string;
@@ -363,6 +420,7 @@ export interface FsListPayload {
   config: AppConfig;
   providers: ProviderInfo[];
   runtimeInfo: RuntimeInfo;
+  localRuntimes?: LocalRuntimeStatus[];
 }
 
 export interface GenerationJob {
@@ -447,6 +505,7 @@ export interface BoardBootstrapPayload {
   config: AppConfig;
   chatSession?: ChatSession | null;
   runtimeInfo?: RuntimeInfo;
+  localRuntimes?: LocalRuntimeStatus[];
   newlyImportedCount?: number;
 }
 

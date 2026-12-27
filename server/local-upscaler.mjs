@@ -7,7 +7,12 @@ import zlib from 'node:zlib';
 import { getPointerFilePath } from './config-store.mjs';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 
-export const REALESRGAN_VERSION = '0.2.5.0';
+export const REALESRGAN_RUNTIME_ID = 'realesrgan';
+export const REALESRGAN_VERSION = '2.0.0';
+export const REALESRGAN_LEGACY_VERSION = '0.2.5.0';
+
+const DEFAULT_RUNTIME_REPO = 'heyMeons/meon-canvas';
+const DEFAULT_RUNTIME_RELEASE_TAG = 'upscaler-runtime-v2';
 
 export const UPSCALE_MODELS = {
   'realesrgan-x4plus': {
@@ -24,6 +29,30 @@ export const UPSCALE_MODELS = {
     id: 'realesr-animevideov3',
     label: '极速轻量',
     nativeScales: [2, 3, 4],
+  },
+};
+
+export const REALESRGAN_V2_PLATFORM_ASSETS = {
+  darwin: {
+    filename: 'anvel-realesrgan-v2-darwin.zip',
+    binaryName: 'realesrgan-ncnn-vulkan',
+    url: `https://github.com/${DEFAULT_RUNTIME_REPO}/releases/download/${DEFAULT_RUNTIME_RELEASE_TAG}/anvel-realesrgan-v2-darwin.zip`,
+    checksumsUrl: `https://github.com/${DEFAULT_RUNTIME_REPO}/releases/download/${DEFAULT_RUNTIME_RELEASE_TAG}/checksums.json`,
+    sizeMB: 49.0,
+  },
+  win32: {
+    filename: 'anvel-realesrgan-v2-win32.zip',
+    binaryName: 'realesrgan-ncnn-vulkan.exe',
+    url: `https://github.com/${DEFAULT_RUNTIME_REPO}/releases/download/${DEFAULT_RUNTIME_RELEASE_TAG}/anvel-realesrgan-v2-win32.zip`,
+    checksumsUrl: `https://github.com/${DEFAULT_RUNTIME_REPO}/releases/download/${DEFAULT_RUNTIME_RELEASE_TAG}/checksums.json`,
+    sizeMB: 44.0,
+  },
+  linux: {
+    filename: 'anvel-realesrgan-v2-linux.zip',
+    binaryName: 'realesrgan-ncnn-vulkan',
+    url: `https://github.com/${DEFAULT_RUNTIME_REPO}/releases/download/${DEFAULT_RUNTIME_RELEASE_TAG}/anvel-realesrgan-v2-linux.zip`,
+    checksumsUrl: `https://github.com/${DEFAULT_RUNTIME_REPO}/releases/download/${DEFAULT_RUNTIME_RELEASE_TAG}/checksums.json`,
+    sizeMB: 45.0,
   },
 };
 
@@ -67,6 +96,25 @@ const MAX_ZIP_UNCOMPRESSED_BYTES = 260 * 1024 * 1024;
 const MAX_NEURAL_OUT_LONG_EDGE = 6400;
 
 const inflightDownloads = new Map();
+const activeDownloadControllers = new Map();
+const runtimeListeners = new Set();
+
+let runtimeProgressState = {
+  id: REALESRGAN_RUNTIME_ID,
+  name: '本地超分引擎',
+  skillIds: ['hd-upscale'],
+  status: 'idle', // 'idle' | 'downloading' | 'verifying' | 'extracting' | 'ready' | 'error'
+  progress: 0,
+  loadedMB: 0,
+  totalMB: REALESRGAN_V2_PLATFORM_ASSETS[process.platform]?.sizeMB || 45,
+  sizeMB: REALESRGAN_V2_PLATFORM_ASSETS[process.platform]?.sizeMB || 45,
+  message: '首次使用「高清修复」需下载本地超分引擎，完成后可永久离线使用',
+  error: null,
+  version: REALESRGAN_VERSION,
+  supportsFp32: false,
+  supportsCpu: false,
+  updatedAt: new Date().toISOString(),
+};
 
 function checkAbort(signal) {
   if (signal?.aborted) {
@@ -80,6 +128,72 @@ function isFileSafe(filePath) {
   } catch {
     return false;
   }
+}
+
+function readJsonSafe(filePath) {
+  try {
+    if (!isFileSafe(filePath)) return null;
+    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+function emitRuntimeStates() {
+  const snapshot = getLocalRuntimeStates();
+  for (const fn of runtimeListeners) {
+    try {
+      fn(snapshot);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+function patchRuntimeProgressState(patch) {
+  runtimeProgressState = {
+    ...runtimeProgressState,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  emitRuntimeStates();
+}
+
+export function subscribeRuntimeState(listener) {
+  if (typeof listener !== 'function') return () => {};
+  runtimeListeners.add(listener);
+  return () => {
+    runtimeListeners.delete(listener);
+  };
+}
+
+export function resetRuntimeStateForTests() {
+  for (const ctrl of activeDownloadControllers.values()) {
+    try {
+      ctrl.abort();
+    } catch {
+      // ignore
+    }
+  }
+  activeDownloadControllers.clear();
+  inflightDownloads.clear();
+  const defaultSize = REALESRGAN_V2_PLATFORM_ASSETS[process.platform]?.sizeMB || 45;
+  runtimeProgressState = {
+    id: REALESRGAN_RUNTIME_ID,
+    name: '本地超分引擎',
+    skillIds: ['hd-upscale'],
+    status: 'idle',
+    progress: 0,
+    loadedMB: 0,
+    totalMB: defaultSize,
+    sizeMB: defaultSize,
+    message: '首次使用「高清修复」需下载本地超分引擎，完成后可永久离线使用',
+    error: null,
+    version: REALESRGAN_VERSION,
+    supportsFp32: false,
+    supportsCpu: false,
+    updatedAt: new Date().toISOString(),
+  };
 }
 
 export function getUpscaleRuntimeDir(overrideDir = null) {
@@ -101,22 +215,169 @@ export function getInstalledRealEsrganRuntime(overrideDir = null, platform = pro
   const runtimeDir = getUpscaleRuntimeDir(overrideDir);
   const spec = REALESRGAN_PLATFORM_ASSETS[platform];
   if (!spec) {
-    return { ready: false, runtimeDir, binPath: null, modelsDir: null };
+    return {
+      ready: false,
+      runtimeDir,
+      binPath: null,
+      modelsDir: null,
+      runtimeVersion: null,
+      supportsFp32: false,
+      supportsCpu: false,
+    };
   }
   const binPath = path.join(runtimeDir, spec.binaryName);
   const modelsDir = path.join(runtimeDir, 'models');
   if (!isFileSafe(binPath)) {
-    return { ready: false, runtimeDir, binPath, modelsDir };
-  }
-  if (platform === 'win32' && !isFileSafe(path.join(runtimeDir, 'vcomp140.dll'))) {
-    return { ready: false, runtimeDir, binPath, modelsDir };
+    return {
+      ready: false,
+      runtimeDir,
+      binPath,
+      modelsDir,
+      runtimeVersion: null,
+      supportsFp32: false,
+      supportsCpu: false,
+    };
   }
   for (const rel of REQUIRED_MODEL_FILES) {
     if (!isFileSafe(path.join(modelsDir, rel))) {
-      return { ready: false, runtimeDir, binPath, modelsDir };
+      return {
+        ready: false,
+        runtimeDir,
+        binPath,
+        modelsDir,
+        runtimeVersion: null,
+        supportsFp32: false,
+        supportsCpu: false,
+      };
     }
   }
-  return { ready: true, runtimeDir, binPath, modelsDir };
+
+  const meta = readJsonSafe(path.join(runtimeDir, 'anvel-runtime.json'));
+  const isV2 = Boolean(meta && String(meta.runtimeVersion || '').startsWith('2.'));
+  // Legacy v0.2.5.0 Windows build requires bundled vcomp140.dll; static MSVC v2 build does not
+  if (platform === 'win32' && !isV2 && !isFileSafe(path.join(runtimeDir, 'vcomp140.dll'))) {
+    return {
+      ready: false,
+      runtimeDir,
+      binPath,
+      modelsDir,
+      runtimeVersion: null,
+      supportsFp32: false,
+      supportsCpu: false,
+    };
+  }
+
+  return {
+    ready: true,
+    runtimeDir,
+    binPath,
+    modelsDir,
+    runtimeVersion: String(meta?.runtimeVersion || REALESRGAN_LEGACY_VERSION),
+    supportsFp32: Boolean(meta?.supportsFp32),
+    supportsCpu: Boolean(meta?.supportsCpu),
+  };
+}
+
+export function getUpscalerRuntimeStatus(overrideDir = null) {
+  const installed = getInstalledRealEsrganRuntime(overrideDir);
+  const isActive =
+    runtimeProgressState.status === 'downloading' ||
+    runtimeProgressState.status === 'verifying' ||
+    runtimeProgressState.status === 'extracting';
+  if (isActive) {
+    return { ...runtimeProgressState };
+  }
+  if (installed.ready) {
+    return {
+      ...runtimeProgressState,
+      status: 'ready',
+      progress: 100,
+      error: null,
+      version: installed.runtimeVersion || REALESRGAN_VERSION,
+      supportsFp32: installed.supportsFp32,
+      supportsCpu: installed.supportsCpu,
+      message: '本地超分引擎已就绪（离线可用）',
+    };
+  }
+  if (runtimeProgressState.status === 'error') {
+    return { ...runtimeProgressState };
+  }
+  const sizeMB = REALESRGAN_V2_PLATFORM_ASSETS[process.platform]?.sizeMB || 45;
+  return {
+    ...runtimeProgressState,
+    status: 'idle',
+    progress: 0,
+    loadedMB: 0,
+    totalMB: sizeMB,
+    sizeMB,
+    error: null,
+    supportsFp32: false,
+    supportsCpu: false,
+    message: `首次使用「高清修复」需下载本地超分引擎（约 ${sizeMB} MB），下载完成后永久离线可用`,
+  };
+}
+
+export function getLocalRuntimeStates(overrideDir = null) {
+  return [getUpscalerRuntimeStatus(overrideDir)];
+}
+
+export function startRuntimePreparation(runtimeId = REALESRGAN_RUNTIME_ID, opts = {}) {
+  if (runtimeId !== REALESRGAN_RUNTIME_ID) {
+    throw new Error(`未知的本地运行环境：${runtimeId}`);
+  }
+  const current = getUpscalerRuntimeStatus(opts.runtimeDir || null);
+  if (current.status === 'ready') {
+    return { status: current, started: false };
+  }
+  if (
+    current.status === 'downloading' ||
+    current.status === 'verifying' ||
+    current.status === 'extracting'
+  ) {
+    return { status: current, started: false };
+  }
+
+  const controller = new AbortController();
+  activeDownloadControllers.set(REALESRGAN_RUNTIME_ID, controller);
+
+  void ensureRealEsrganRuntime({
+    ...opts,
+    signal: controller.signal,
+  })
+    .catch(() => {
+      // error state is already emitted via patchRuntimeProgressState
+    })
+    .finally(() => {
+      if (activeDownloadControllers.get(REALESRGAN_RUNTIME_ID) === controller) {
+        activeDownloadControllers.delete(REALESRGAN_RUNTIME_ID);
+      }
+    });
+
+  return { status: getUpscalerRuntimeStatus(opts.runtimeDir || null), started: true };
+}
+
+export function cancelRuntimePreparation(runtimeId = REALESRGAN_RUNTIME_ID) {
+  if (runtimeId !== REALESRGAN_RUNTIME_ID) return { cancelled: false, runtimes: getLocalRuntimeStates() };
+  const ctrl = activeDownloadControllers.get(REALESRGAN_RUNTIME_ID);
+  if (ctrl) {
+    try {
+      ctrl.abort();
+    } catch {
+      // ignore
+    }
+    activeDownloadControllers.delete(REALESRGAN_RUNTIME_ID);
+    const sizeMB = REALESRGAN_V2_PLATFORM_ASSETS[process.platform]?.sizeMB || 45;
+    patchRuntimeProgressState({
+      status: 'idle',
+      progress: 0,
+      loadedMB: 0,
+      totalMB: sizeMB,
+      error: null,
+      message: '已取消下载，下次使用「高清修复」时可重新开始',
+    });
+    return { cancelled: true, runtimes: getLocalRuntimeStates() };
+  }
+  return { cancelled: false, runtimes: getLocalRuntimeStates() };
 }
 
 function sanitizeZipEntryPath(rawName) {
@@ -147,7 +408,6 @@ export function extractZipBufferToDir(zipBuffer, destDir) {
     throw new Error('超分引擎压缩包数据不完整');
   }
 
-  // Locate End of Central Directory (EOCD: 0x06054b50)
   const minOffset = Math.max(0, buf.length - 65557);
   let eocdOffset = -1;
   for (let pos = buf.length - 22; pos >= minOffset; pos -= 1) {
@@ -287,11 +547,13 @@ async function downloadBufferWithProgress(url, { signal, onDownloadProgress }) {
     redirect: 'follow',
     signal,
     headers: {
-      'User-Agent': 'Anvel-LocalUpscaler/1.0',
+      'User-Agent': 'Anvel-LocalUpscaler/2.0',
     },
   });
   if (!response.ok) {
-    throw new Error(`HTTP ${response.status} ${response.statusText || ''}`.trim());
+    const err = new Error(`HTTP ${response.status} ${response.statusText || ''}`.trim());
+    err.httpStatus = response.status;
+    throw err;
   }
 
   const contentLength = Number(response.headers.get('content-length') || 0);
@@ -327,7 +589,7 @@ async function downloadBufferWithProgress(url, { signal, onDownloadProgress }) {
     }
     chunks.push(Buffer.from(value));
     const now = Date.now();
-    if (now - lastReportMs >= 160) {
+    if (now - lastReportMs >= 140) {
       lastReportMs = now;
       onDownloadProgress?.(loaded, contentLength);
     }
@@ -337,9 +599,26 @@ async function downloadBufferWithProgress(url, { signal, onDownloadProgress }) {
   return Buffer.concat(chunks, loaded);
 }
 
+async function fetchV2ExpectedSha256(checksumsUrl, filename, signal) {
+  try {
+    const res = await fetch(checksumsUrl, {
+      redirect: 'follow',
+      signal,
+      headers: { 'User-Agent': 'Anvel-LocalUpscaler/2.0' },
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    const sha = json?.assets?.[filename]?.sha256;
+    return typeof sha === 'string' && /^[a-f0-9]{64}$/i.test(sha) ? sha.toLowerCase() : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Ensure the MIT-licensed Real-ESRGAN NCNN Vulkan binary & models are cached locally.
- * Downloads once (~43-49 MB) on first use with cryptographic SHA-256 verification, then runs 100% offline.
+ * Prefers Anvel v2 (2026 ncnn + FP32 + multi-core CPU fallback), seamlessly falling back
+ * to official xinntao v0.2.5.0 if the v2 runtime release is unavailable.
  */
 export async function ensureRealEsrganRuntime({
   runtimeDir = null,
@@ -354,17 +633,18 @@ export async function ensureRealEsrganRuntime({
     return { ...existing, downloaded: false };
   }
 
-  const spec = getPlatformAssetSpec(platform);
+  const legacySpec = getPlatformAssetSpec(platform);
+  const v2Spec = REALESRGAN_V2_PLATFORM_ASSETS[platform] || null;
   const targetDir = existing.runtimeDir;
-  const resolvedUrl =
+
+  const customUrl =
     (typeof downloadUrl === 'string' && downloadUrl.trim()) ||
     process.env.ANVEL_UPSCALE_DOWNLOAD_URL?.trim() ||
-    spec.url;
-  const shouldVerifySha = !skipShaVerify && resolvedUrl === spec.url;
+    null;
 
   const inflightKey = `${platform}::${targetDir}`;
   if (inflightDownloads.has(inflightKey)) {
-    onProgress?.('正在等待首次超分引擎下载完成…');
+    onProgress?.('正在等待本地超分引擎下载完成…');
     return inflightDownloads.get(inflightKey);
   }
 
@@ -374,62 +654,135 @@ export async function ensureRealEsrganRuntime({
     fs.mkdirSync(parentDir, { recursive: true });
     const stagingDir = path.join(parentDir, `.realesrgan-stage-${process.pid}-${crypto.randomUUID()}`);
 
+    const estMB = v2Spec?.sizeMB || legacySpec.sizeMB;
+    patchRuntimeProgressState({
+      status: 'downloading',
+      progress: 0,
+      loadedMB: 0,
+      totalMB: estMB,
+      sizeMB: estMB,
+      error: null,
+      message: '正在下载本地超分引擎，下载完成后即可使用「高清修复」',
+    });
+
     try {
-      onProgress?.(`首次使用：正在自动下载本地超分模型（约 ${spec.sizeMB} MB，仅下载一次）…`);
-      let zipBuf;
-      try {
-        zipBuf = await downloadBufferWithProgress(resolvedUrl, {
-          signal,
-          onDownloadProgress: (loaded, total) => {
-            const loadedMB = (loaded / (1024 * 1024)).toFixed(1);
-            if (total > 0) {
-              const totalMB = (total / (1024 * 1024)).toFixed(1);
-              const pct = Math.min(99, Math.round((loaded / total) * 100));
-              onProgress?.(
-                `首次使用：正在下载本地超分模型（${loadedMB}/${totalMB} MB · ${pct}%，仅下载一次）…`
-              );
-            } else {
-              onProgress?.(`首次使用：正在下载本地超分模型（已下载 ${loadedMB} MB）…`);
-            }
-          },
+      const reportChunk = (loaded, total) => {
+        const loadedMB = Number((loaded / (1024 * 1024)).toFixed(1));
+        const totalMB = total > 0 ? Number((total / (1024 * 1024)).toFixed(1)) : estMB;
+        const pct = total > 0 ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
+        patchRuntimeProgressState({
+          status: 'downloading',
+          progress: pct,
+          loadedMB,
+          totalMB,
+          error: null,
+          message: `正在下载本地超分引擎（${loadedMB}/${totalMB} MB），请等待完成后使用`,
         });
-      } catch (err) {
-        if (signal?.aborted) throw new Error('本地超分任务已取消');
-        throw new Error(
-          `首次下载本地 Real-ESRGAN 超分模型失败（${err instanceof Error ? err.message : String(err)}）。请检查网络或代理后重试；下载一次后即可永久离线使用。`
-        );
+        onProgress?.(`首次使用：正在下载本地超分模型（${loadedMB}/${totalMB} MB · ${pct}%）…`);
+      };
+
+      let zipBuf = null;
+      let expectedSha = null;
+      let usedV2 = false;
+
+      if (customUrl) {
+        onProgress?.(`正在下载本地超分模型（约 ${estMB} MB）…`);
+        zipBuf = await downloadBufferWithProgress(customUrl, {
+          signal,
+          onDownloadProgress: reportChunk,
+        });
+        expectedSha = !skipShaVerify && customUrl === legacySpec.url ? legacySpec.sha256 : null;
+      } else {
+        // Try Anvel v2 (2026 ncnn + FP32 + CPU fallback) first
+        if (v2Spec) {
+          try {
+            const v2Sha = skipShaVerify
+              ? null
+              : await fetchV2ExpectedSha256(v2Spec.checksumsUrl, v2Spec.filename, signal);
+            zipBuf = await downloadBufferWithProgress(v2Spec.url, {
+              signal,
+              onDownloadProgress: reportChunk,
+            });
+            expectedSha = v2Sha;
+            usedV2 = true;
+          } catch (err) {
+            if (signal?.aborted) throw new Error('本地超分任务已取消');
+            // Fall back to official upstream release when v2 tag is not yet published (404)
+            if (err?.httpStatus !== 404) {
+              // Network failure on v2 — still attempt upstream fallback once
+            }
+          }
+        }
+
+        if (!zipBuf) {
+          zipBuf = await downloadBufferWithProgress(legacySpec.url, {
+            signal,
+            onDownloadProgress: reportChunk,
+          });
+          expectedSha = skipShaVerify ? null : legacySpec.sha256;
+          usedV2 = false;
+        }
       }
 
       checkAbort(signal);
 
-      if (shouldVerifySha) {
+      if (expectedSha) {
+        patchRuntimeProgressState({
+          status: 'verifying',
+          progress: 99,
+          message: '正在校验超分模型完整性（SHA-256）…',
+        });
         onProgress?.('正在校验本地超分模型完整性（SHA-256）…');
         const actualSha = crypto.createHash('sha256').update(zipBuf).digest('hex');
-        if (actualSha !== spec.sha256) {
+        if (actualSha !== expectedSha) {
           throw new Error(
-            `本地超分引擎 SHA-256 校验失败（期望 ${spec.sha256.slice(0, 12)}…，实得 ${actualSha.slice(0, 12)}…），请稍后重试`
+            `本地超分引擎 SHA-256 校验失败（期望 ${expectedSha.slice(0, 12)}…，实得 ${actualSha.slice(0, 12)}…），请稍后重试`
           );
         }
       }
 
-      onProgress?.('正在解压并初始化本地 GPU 超分引擎…');
+      patchRuntimeProgressState({
+        status: 'extracting',
+        progress: 99,
+        message: '正在解压并初始化本地超分引擎…',
+      });
+      onProgress?.('正在解压并初始化本地超分引擎…');
       extractZipBufferToDir(zipBuf, stagingDir);
 
-      // Ensure executable bit on POSIX
+      // Flatten if archive wrapped files inside a single top-level folder
+      let sourceDir = stagingDir;
+      if (!isFileSafe(path.join(stagingDir, legacySpec.binaryName))) {
+        const children = fs.readdirSync(stagingDir, { withFileTypes: true }).filter((d) => d.isDirectory());
+        if (children.length === 1 && isFileSafe(path.join(stagingDir, children[0].name, legacySpec.binaryName))) {
+          sourceDir = path.join(stagingDir, children[0].name);
+        }
+      }
+
       if (platform !== 'win32') {
-        const stagedBin = path.join(stagingDir, spec.binaryName);
+        const stagedBin = path.join(sourceDir, legacySpec.binaryName);
         if (isFileSafe(stagedBin)) {
           fs.chmodSync(stagedBin, 0o755);
         }
       }
 
-      // Flatten if archive ever wrapped files inside a single top-level folder
-      let sourceDir = stagingDir;
-      if (!isFileSafe(path.join(stagingDir, spec.binaryName))) {
-        const children = fs.readdirSync(stagingDir, { withFileTypes: true }).filter((d) => d.isDirectory());
-        if (children.length === 1 && isFileSafe(path.join(stagingDir, children[0].name, spec.binaryName))) {
-          sourceDir = path.join(stagingDir, children[0].name);
-        }
+      // Write runtime metadata marker if absent
+      const metaPath = path.join(sourceDir, 'anvel-runtime.json');
+      if (!isFileSafe(metaPath)) {
+        fs.writeFileSync(
+          metaPath,
+          JSON.stringify(
+            {
+              engine: 'realesrgan-ncnn-vulkan',
+              runtimeVersion: usedV2 ? REALESRGAN_VERSION : REALESRGAN_LEGACY_VERSION,
+              supportsFp32: usedV2,
+              supportsCpu: usedV2,
+              license: 'MIT',
+            },
+            null,
+            2
+          ),
+          'utf8'
+        );
       }
 
       safeMoveDir(sourceDir, targetDir);
@@ -441,6 +794,16 @@ export async function ensureRealEsrganRuntime({
       if (!installed.ready) {
         throw new Error('本地超分引擎解压后缺少必需的可执行文件或模型权重');
       }
+
+      patchRuntimeProgressState({
+        status: 'ready',
+        progress: 100,
+        error: null,
+        version: installed.runtimeVersion || REALESRGAN_VERSION,
+        supportsFp32: installed.supportsFp32,
+        supportsCpu: installed.supportsCpu,
+        message: '本地超分引擎已就绪，现在可以使用「高清修复」',
+      });
       return { ...installed, downloaded: true };
     } catch (err) {
       try {
@@ -448,7 +811,29 @@ export async function ensureRealEsrganRuntime({
       } catch {
         // ignore cleanup
       }
-      throw err;
+      if (signal?.aborted) {
+        patchRuntimeProgressState({
+          status: 'idle',
+          progress: 0,
+          loadedMB: 0,
+          error: null,
+          message: '已取消下载',
+        });
+        throw new Error('本地超分任务已取消');
+      }
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : String(err);
+      const wrappedMsg = errMsg.includes('首次下载') || errMsg.includes('SHA-256') || errMsg.includes('解压')
+        ? errMsg
+        : `首次下载本地超分引擎失败（${errMsg}），请检查网络或代理后重试`;
+      patchRuntimeProgressState({
+        status: 'error',
+        error: wrappedMsg,
+        message: wrappedMsg,
+      });
+      throw new Error(wrappedMsg);
     } finally {
       inflightDownloads.delete(inflightKey);
     }
@@ -456,6 +841,100 @@ export async function ensureRealEsrganRuntime({
 
   inflightDownloads.set(inflightKey, promise);
   return promise;
+}
+
+/**
+ * Sample up to ~16K evenly distributed pixels (< 2ms on 4K) to measure luminance & alpha signal.
+ */
+export function analyzeImageSignal(rgba, width, height) {
+  const totalPixels = Math.max(1, width * height);
+  const step = Math.max(1, Math.floor(totalPixels / 16384));
+  let sampled = 0;
+  let sumLuma = 0;
+  let maxLuma = 0;
+  let nonZeroRgb = 0;
+  let opaqueCount = 0;
+
+  for (let p = 0; p < totalPixels; p += step) {
+    const i = p * 4;
+    const r = rgba[i];
+    const g = rgba[i + 1];
+    const b = rgba[i + 2];
+    const a = rgba[i + 3];
+    const luma = 0.299 * r + 0.587 * g + 0.114 * b;
+    sumLuma += luma;
+    if (luma > maxLuma) maxLuma = luma;
+    if (r > 3 || g > 3 || b > 3) nonZeroRgb += 1;
+    if (a > 8) opaqueCount += 1;
+    sampled += 1;
+  }
+
+  return {
+    sampled,
+    meanLuma: sampled > 0 ? sumLuma / sampled : 0,
+    maxLuma,
+    nonZeroRatio: sampled > 0 ? nonZeroRgb / sampled : 0,
+    opaqueRatio: sampled > 0 ? opaqueCount / sampled : 0,
+  };
+}
+
+/**
+ * Detect silent GPU Vulkan failures where realesrgan-ncnn-vulkan exits 0 but writes an
+ * all-black or all-transparent image when the source image had visible content.
+ */
+export function detectBlackOrCollapsedOutput(srcSignal, outSignal) {
+  const srcHasVisibleContent = srcSignal.meanLuma > 6 && srcSignal.nonZeroRatio > 0.03;
+  if (!srcHasVisibleContent) {
+    return { invalid: false, reason: null };
+  }
+  if (srcSignal.opaqueRatio > 0.05 && outSignal.opaqueRatio < 0.01) {
+    return { invalid: true, reason: '输出画面全透明（GPU Vulkan 管线异常）' };
+  }
+  if (outSignal.meanLuma < 1.5 || outSignal.nonZeroRatio < 0.01) {
+    return { invalid: true, reason: '输出画面全黑（GPU Vulkan 着色器计算异常）' };
+  }
+  if (srcSignal.maxLuma > 32 && outSignal.maxLuma < 6) {
+    return { invalid: true, reason: '输出像素异常坍缩为纯黑' };
+  }
+  return { invalid: false, reason: null };
+}
+
+/**
+ * Parse unique Vulkan devices printed by ncnn (e.g. "[0 Intel(R) Arc(TM) Graphics]").
+ */
+export function parseVulkanDevices(logText) {
+  const devices = new Map();
+  const lines = String(logText || '').split(/[\r\n]+/);
+  for (const raw of lines) {
+    const m = raw.trim().match(/^\[(\d+)\s+([^\]]+)\]/);
+    if (!m) continue;
+    const id = Number.parseInt(m[1], 10);
+    const name = m[2].trim();
+    if (Number.isFinite(id) && name && !devices.has(id)) {
+      devices.set(id, { id, name });
+    }
+  }
+  return Array.from(devices.values());
+}
+
+/**
+ * Rank Vulkan devices: discrete/Apple GPUs first, integrated GPUs next, skip software renderers.
+ */
+export function rankVulkanDevices(devices) {
+  const scoreDevice = (name) => {
+    const low = String(name || '').toLowerCase();
+    if (/llvmpipe|swiftshader|microsoft basic render|warp|lavapipe/.test(low)) return -100;
+    if (/nvidia|geforce|rtx|gtx|quadro|tesla|apple\s+m\d|radeon\s+rx|radeon\s+pro|radeon\s+vii/.test(low)) {
+      return 100;
+    }
+    if (/intel|arc|uhd|iris|radeon\(tm\)\s+graphics|vega/.test(low)) return 20;
+    return 50;
+  };
+
+  return [...devices]
+    .map((d) => ({ ...d, score: scoreDevice(d.name) }))
+    .filter((d) => d.score >= 0)
+    .sort((a, b) => b.score - a.score || a.id - b.id);
 }
 
 /**
@@ -568,7 +1047,6 @@ function clampByte(v) {
 
 /**
  * Pure-JS high-precision separable 2-pass Lanczos-3 RGBA resampler.
- * Supports crisp supersampled downscaling (e.g. 4096 -> 2048) with zero moire.
  */
 export function resizeRgbaLanczos3(srcData, srcW, srcH, dstW, dstH) {
   if (srcW === dstW && srcH === dstH) {
@@ -577,7 +1055,6 @@ export function resizeRgbaLanczos3(srcData, srcW, srcH, dstW, dstH) {
   const hTable = buildLanczosTable(srcW, dstW, 3);
   const vTable = buildLanczosTable(srcH, dstH, 3);
 
-  // Pass 1: Horizontal (srcW x srcH -> dstW x srcH, Float32 RGBA)
   const tmp = new Float32Array(dstW * srcH * 4);
   const { offsets: hOff, counts: hCnt, weights: hW, maxTaps: hMax } = hTable;
 
@@ -609,7 +1086,6 @@ export function resizeRgbaLanczos3(srcData, srcW, srcH, dstW, dstH) {
     }
   }
 
-  // Pass 2: Vertical (dstW x srcH -> dstW x dstH, Uint8 RGBA)
   const out = new Uint8Array(dstW * dstH * 4);
   const { offsets: vOff, counts: vCnt, weights: vW, maxTaps: vMax } = vTable;
   const rowStride = dstW * 4;
@@ -651,6 +1127,9 @@ function spawnRealEsrganProcess({
   outputPath,
   model,
   scale,
+  gpuId = null,
+  tileSize = null,
+  fp32Mode = false,
   signal,
   onPercent,
   onGpuDetected,
@@ -671,6 +1150,15 @@ function spawnRealEsrganProcess({
       '-f',
       'png',
     ];
+    if (gpuId !== null && gpuId !== undefined) {
+      args.push('-g', String(gpuId));
+    }
+    if (tileSize !== null && tileSize !== undefined && Number(tileSize) >= 0) {
+      args.push('-t', String(tileSize));
+    }
+    if (fp32Mode) {
+      args.push('-p');
+    }
 
     const child = spawn(binPath, args, {
       cwd: runtimeDir,
@@ -726,9 +1214,9 @@ function spawnRealEsrganProcess({
         const line = rawLine.trim();
         if (!line) continue;
         if (!gpuName) {
-          const gpuMatch = line.match(/^\[0\s+([^\]]+)\]/);
-          if (gpuMatch) {
-            gpuName = gpuMatch[1].trim();
+          const gpuMatch = line.match(/^\[(\d+)\s+([^\]]+)\]/);
+          if (gpuMatch && (gpuId === null || Number(gpuMatch[1]) === Number(gpuId))) {
+            gpuName = gpuMatch[2].trim();
             onGpuDetected?.(gpuName);
           }
         }
@@ -751,6 +1239,7 @@ function spawnRealEsrganProcess({
     });
 
     child.on('close', (code) => {
+      const devices = parseVulkanDevices(`${stderrBuf}\n${stdoutBuf}`);
       if (code !== 0) {
         const snippet = (stderrBuf || stdoutBuf)
           .split(/\r?\n/)
@@ -758,47 +1247,25 @@ function spawnRealEsrganProcess({
           .filter(Boolean)
           .slice(-4)
           .join(' | ');
-        const hint = /vkCreateInstance|vulkan|gpu/i.test(snippet)
-          ? '（当前显卡驱动未启用 Vulkan 或显存不足，请检查显卡驱动后重试）'
-          : '';
-        finish(
-          new Error(`本地超分推理退出异常（exit ${code}）${hint}${snippet ? `：${snippet}` : ''}`)
-        );
+        const err = new Error(`本地超分推理退出异常（exit ${code}）${snippet ? `：${snippet}` : ''}`);
+        err.exitCode = code;
+        err.devices = devices;
+        err.stderr = stderrBuf;
+        finish(err);
         return;
       }
-      finish(null, { gpuName, stdout: stdoutBuf, stderr: stderrBuf });
+      finish(null, { gpuName, devices, stdout: stdoutBuf, stderr: stderrBuf });
     });
   });
 }
 
-function readPngDimensions(filePath) {
-  try {
-    const fd = fs.openSync(filePath, 'r');
-    try {
-      const hdr = Buffer.alloc(24);
-      const read = fs.readSync(fd, hdr, 0, 24, 0);
-      if (
-        read === 24 &&
-        hdr[0] === 0x89 &&
-        hdr[1] === 0x50 &&
-        hdr[2] === 0x4e &&
-        hdr[3] === 0x47 &&
-        hdr.toString('ascii', 12, 16) === 'IHDR'
-      ) {
-        return { width: hdr.readUInt32BE(16), height: hdr.readUInt32BE(20) };
-      }
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    // fall through to full decode
-  }
-  return null;
-}
-
 /**
- * Run local neural super-resolution via MIT-licensed Real-ESRGAN NCNN Vulkan
- * and fit cleanly to exact 2K (2048px) or 4K (4096px) lossless PNG.
+ * Run local neural super-resolution via MIT-licensed Real-ESRGAN NCNN Vulkan with
+ * 4-stage black-frame & GPU-failure self-healing:
+ *   1. Fast GPU (-t 200)
+ *   2. Pixel-level black/collapse frame verification (< 2ms)
+ *   3. Safe FP32 GPU (-p -t 128) + alternate discrete/secondary GPU retry
+ *   4. Multi-core CPU fallback (-g -1 -t 200) when supported by runtime v2
  */
 export async function runLocalSuperResolution({
   inputPath,
@@ -818,7 +1285,6 @@ export async function runLocalSuperResolution({
     throw new Error('缺少待放大的原图文件，请先上传或生成一张图片');
   }
 
-  // Step 1: Ensure MIT Real-ESRGAN binary & models are cached locally
   const runtime = await ensureRealEsrganRuntime({
     runtimeDir,
     downloadUrl,
@@ -828,11 +1294,11 @@ export async function runLocalSuperResolution({
   });
   checkAbort(signal);
 
-  // Step 2: Decode input dimensions and plan exact 2K / 4K geometry
   onProgress?.('正在解析原图尺寸并规划超分参数…');
   const srcImg = decodeImageFile(inputPath);
   checkAbort(signal);
 
+  const srcSignal = analyzeImageSignal(srcImg.data, srcImg.width, srcImg.height);
   const plan = computeUpscalePlan({
     srcWidth: srcImg.width,
     srcHeight: srcImg.height,
@@ -840,10 +1306,9 @@ export async function runLocalSuperResolution({
     model,
   });
 
-  // Stage in ASCII-only temp dir so Windows non-ASCII project paths never break native C++ I/O
+  // ASCII-safe staging dir prevents non-ASCII Windows user/project paths from breaking native C++ I/O
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'anvel-sr-'));
   const stageIn = path.join(stageDir, 'in.png');
-  const stageOut = path.join(stageDir, 'out.png');
 
   try {
     if (plan.needsPreResize) {
@@ -872,81 +1337,210 @@ export async function runLocalSuperResolution({
     }
     checkAbort(signal);
 
-    let detectedGpu = null;
-    onProgress?.(`本地超分推理中（${plan.modelLabel} · 目标 ${plan.targetRes}）… 0%`);
-    const procRes = await spawnRealEsrganProcess({
-      binPath: runtime.binPath,
-      runtimeDir: runtime.runtimeDir,
-      inputPath: stageIn,
-      outputPath: stageOut,
-      model: plan.model,
-      scale: plan.ncnnScale,
-      signal,
-      onGpuDetected: (gpu) => {
-        detectedGpu = gpu;
-      },
-      onPercent: (pct) => {
-        onProgress?.(`本地超分推理中（${plan.modelLabel} · 目标 ${plan.targetRes}）… ${pct}%`);
-      },
-    });
-    detectedGpu = procRes.gpuName || detectedGpu;
-    checkAbort(signal);
+    const discoveredDevices = new Map();
+    const recordDevices = (list) => {
+      for (const d of list || []) {
+        if (!discoveredDevices.has(d.id)) discoveredDevices.set(d.id, d);
+      }
+    };
 
-    if (!isFileSafe(stageOut)) {
-      throw new Error('本地超分推理已完成但未生成输出图片');
-    }
+    const runValidatedAttempt = async ({ label, gpuId, tileSize, fp32Mode, attemptTag }) => {
+      const stageOut = path.join(stageDir, `out-${attemptTag}.png`);
+      try {
+        fs.rmSync(stageOut, { force: true });
+      } catch {
+        // ignore
+      }
+      onProgress?.(`${label}… 0%`);
+      let detectedGpu = gpuId === -1 ? 'CPU 多核模式' : null;
+      const procRes = await spawnRealEsrganProcess({
+        binPath: runtime.binPath,
+        runtimeDir: runtime.runtimeDir,
+        inputPath: stageIn,
+        outputPath: stageOut,
+        model: plan.model,
+        scale: plan.ncnnScale,
+        gpuId,
+        tileSize,
+        fp32Mode,
+        signal,
+        onGpuDetected: (g) => {
+          if (gpuId !== -1) detectedGpu = g;
+        },
+        onPercent: (pct) => {
+          onProgress?.(`${label}… ${pct}%`);
+        },
+      });
+      recordDevices(procRes.devices);
+      detectedGpu = gpuId === -1 ? 'CPU 多核模式' : procRes.gpuName || detectedGpu;
+      checkAbort(signal);
 
-    fs.mkdirSync(path.dirname(outPath), { recursive: true });
-    const headerDims = readPngDimensions(stageOut);
-    let finalW = headerDims?.width || 0;
-    let finalH = headerDims?.height || 0;
+      if (!isFileSafe(stageOut)) {
+        return { ok: false, reason: '未生成输出图片', gpuName: detectedGpu, stageOut };
+      }
 
-    if (finalW === plan.dstWidth && finalH === plan.dstHeight) {
-      fs.copyFileSync(stageOut, outPath);
-    } else {
       const rawOut = decodeImageFile(stageOut);
       checkAbort(signal);
-      if (rawOut.width === plan.dstWidth && rawOut.height === plan.dstHeight) {
-        fs.copyFileSync(stageOut, outPath);
-        finalW = rawOut.width;
-        finalH = rawOut.height;
-      } else {
-        onProgress?.(`正在执行 Lanczos-3 超采样定标（${plan.dstWidth}×${plan.dstHeight}）…`);
-        const fitted = resizeRgbaLanczos3(
-          rawOut.data,
-          rawOut.width,
-          rawOut.height,
-          plan.dstWidth,
-          plan.dstHeight
-        );
-        encodeImageFile(outPath, {
-          data: fitted,
-          width: plan.dstWidth,
-          height: plan.dstHeight,
-          format: 'png',
-        });
-        finalW = plan.dstWidth;
-        finalH = plan.dstHeight;
+      const outSignal = analyzeImageSignal(rawOut.data, rawOut.width, rawOut.height);
+      const blackCheck = detectBlackOrCollapsedOutput(srcSignal, outSignal);
+      if (blackCheck.invalid) {
+        return {
+          ok: false,
+          reason: blackCheck.reason,
+          blackFrame: true,
+          gpuName: detectedGpu,
+          stageOut,
+        };
+      }
+
+      return {
+        ok: true,
+        stageOut,
+        rawOut,
+        gpuName: detectedGpu,
+        backend: gpuId === -1 ? 'cpu' : fp32Mode ? 'vulkan-fp32' : 'vulkan-fp16',
+      };
+    };
+
+    const triedKeys = new Set();
+    const failureNotes = [];
+    let winner = null;
+
+    const tryAttempt = async (spec) => {
+      if (winner) return;
+      const key = `${spec.gpuId ?? 'auto'}|${spec.tileSize ?? 0}|${spec.fp32Mode ? 'fp32' : 'fp16'}`;
+      if (triedKeys.has(key)) return;
+      triedKeys.add(key);
+      try {
+        const res = await runValidatedAttempt(spec);
+        if (res.ok) {
+          winner = res;
+        } else {
+          failureNotes.push(`${spec.shortName}: ${res.reason}`);
+        }
+      } catch (err) {
+        if (signal?.aborted) throw err;
+        recordDevices(err?.devices);
+        failureNotes.push(`${spec.shortName}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    };
+
+    // Stage 1: Primary GPU (safe tile 200 prevents low-VRAM OOM on 4-6GB Windows GPUs)
+    await tryAttempt({
+      attemptTag: 'gpu-fast',
+      shortName: '默认 GPU',
+      label: `本地超分推理中（${plan.modelLabel} · 目标 ${plan.targetRes}）`,
+      gpuId: null,
+      tileSize: 200,
+      fp32Mode: false,
+    });
+
+    // Stage 2: Ranked GPUs with FP32 safe mode (fixes Intel Arc / GTX 16xx silent black frames) or smaller tile
+    if (!winner) {
+      const ranked = rankVulkanDevices(Array.from(discoveredDevices.values()));
+      const candidates = ranked.length > 0 ? ranked : [{ id: 0, name: 'GPU 0' }];
+
+      for (let i = 0; i < candidates.length && !winner; i += 1) {
+        const dev = candidates[i];
+        if (runtime.supportsFp32) {
+          await tryAttempt({
+            attemptTag: `gpu-${dev.id}-fp32`,
+            shortName: `GPU[${dev.id}] FP32`,
+            label: `检测到显卡渲染异常，自动切换 FP32 安全模式（${dev.name}）`,
+            gpuId: dev.id,
+            tileSize: 128,
+            fp32Mode: true,
+          });
+        } else {
+          await tryAttempt({
+            attemptTag: `gpu-${dev.id}-t64`,
+            shortName: `GPU[${dev.id}] 小分块`,
+            label: `检测到显卡输出异常，尝试切小分块重试（${dev.name}）`,
+            gpuId: dev.id,
+            tileSize: 64,
+            fp32Mode: false,
+          });
+        }
       }
     }
 
+    // Stage 3: Bulletproof multi-core CPU fallback (v2 runtime only)
+    if (!winner && runtime.supportsCpu) {
+      await tryAttempt({
+        attemptTag: 'cpu-fallback',
+        shortName: 'CPU 多核兜底',
+        label: `显卡 Vulkan 异常，已自动切换多核 CPU 稳定超分（${plan.modelLabel} · ${plan.targetRes}）`,
+        gpuId: -1,
+        tileSize: 200,
+        fp32Mode: false,
+      });
+    }
+
+    if (!winner) {
+      const gpuListText =
+        discoveredDevices.size > 0
+          ? Array.from(discoveredDevices.values())
+              .map((d) => `[${d.id} ${d.name}]`)
+              .join('、')
+          : '未识别到可用 Vulkan 显卡';
+      throw new Error(
+        `本地超分未通过画质校验（已拦截异常黑图，未覆盖原画布）。检测设备：${gpuListText}；尝试记录：${failureNotes.slice(-3).join('；')}。请升级至最新版 Anvel 超分引擎或更新显卡驱动后重试。`
+      );
+    }
+
+    fs.mkdirSync(path.dirname(outPath), { recursive: true });
+    const rawOut = winner.rawOut;
+    let finalW = rawOut.width;
+    let finalH = rawOut.height;
+
+    if (rawOut.width === plan.dstWidth && rawOut.height === plan.dstHeight) {
+      fs.copyFileSync(winner.stageOut, outPath);
+    } else {
+      onProgress?.(`正在执行 Lanczos-3 超采样定标（${plan.dstWidth}×${plan.dstHeight}）…`);
+      const fitted = resizeRgbaLanczos3(
+        rawOut.data,
+        rawOut.width,
+        rawOut.height,
+        plan.dstWidth,
+        plan.dstHeight
+      );
+      encodeImageFile(outPath, {
+        data: fitted,
+        width: plan.dstWidth,
+        height: plan.dstHeight,
+        format: 'png',
+      });
+      finalW = plan.dstWidth;
+      finalH = plan.dstHeight;
+    }
+
     const seconds = Number(((Date.now() - t0) / 1000).toFixed(1));
+    const backendLabel =
+      winner.backend === 'cpu'
+        ? 'CPU 稳定模式'
+        : winner.backend === 'vulkan-fp32'
+          ? `${winner.gpuName || 'GPU'} · FP32`
+          : winner.gpuName || 'GPU';
+
     return {
       filePath: outPath,
       modelLabel: `本地超分 · ${plan.modelLabel} ${plan.targetRes}`,
-      summary: `${plan.srcWidth}×${plan.srcHeight} → ${finalW}×${finalH}（${plan.modelLabel}${detectedGpu ? ` · ${detectedGpu}` : ''} · ${seconds}s）`,
+      summary: `${plan.srcWidth}×${plan.srcHeight} → ${finalW}×${finalH}（${plan.modelLabel} · ${backendLabel} · ${seconds}s）`,
       metrics: {
         engine: 'realesrgan-ncnn-vulkan',
+        runtimeVersion: runtime.runtimeVersion,
+        backend: winner.backend,
         model: plan.model,
         modelLabel: plan.modelLabel,
         targetRes: plan.targetRes,
-        gpu: detectedGpu,
+        gpu: winner.gpuName,
         srcWidth: plan.srcWidth,
         srcHeight: plan.srcHeight,
         width: finalW,
         height: finalH,
         ncnnScale: plan.ncnnScale,
         downloadedRuntime: Boolean(runtime.downloaded),
+        fallbackCount: failureNotes.length,
         seconds,
       },
     };

@@ -568,7 +568,7 @@ export function ProjectHub() {
                     ? 'var(--nc-ok)'
                     : installedCount > 0
                       ? 'var(--nc-text-muted)'
-                      : 'var(--nc-danger)',
+                      : '#f59e0b',
               }}
             />
             <span>
@@ -576,7 +576,7 @@ export function ProjectHub() {
                 ? `已接入 ${connectedCount} 个 CLI`
                 : installedCount > 0
                   ? `检测到 ${installedCount} 个 CLI`
-                  : '配置本机 CLI'}
+                  : '一键接入 CLI'}
             </span>
           </button>
 

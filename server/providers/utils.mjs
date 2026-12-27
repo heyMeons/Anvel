@@ -6,6 +6,20 @@ import { isValidImageFile } from '../storage.mjs';
 
 const IS_WIN = process.platform === 'win32';
 
+export function getManagedCliRoot() {
+  const override = process.env.MEON_CLI_TOOLS_DIR?.trim();
+  if (override) return path.resolve(override);
+  return path.join(os.homedir(), '.meon-canvas', 'cli-tools');
+}
+
+export function getManagedNpmPrefixDir() {
+  return path.join(getManagedCliRoot(), 'npm');
+}
+
+export function getManagedNpmBinDir() {
+  return path.join(getManagedNpmPrefixDir(), 'node_modules', '.bin');
+}
+
 function getNvmNodeBins(home) {
   const dirs = [];
   const versionsRoot = path.join(home, '.nvm', 'versions', 'node');
@@ -25,8 +39,10 @@ function getNvmNodeBins(home) {
 
 export function buildAugmentedPath() {
   const home = os.homedir();
+  const managedNpmBin = getManagedNpmBinDir();
   const extra = IS_WIN
     ? [
+        managedNpmBin,
         process.env.APPDATA ? path.join(process.env.APPDATA, 'npm') : '',
         process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs') : '',
         process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Microsoft', 'WindowsApps') : '',
@@ -44,6 +60,7 @@ export function buildAugmentedPath() {
         'C:\\Program Files\\nodejs',
       ].filter(Boolean)
     : [
+        managedNpmBin,
         path.join(home, '.local', 'bin'),
         path.join(home, '.npm-global', 'bin'),
         path.join(home, '.bun', 'bin'),

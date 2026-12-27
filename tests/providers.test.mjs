@@ -20,10 +20,20 @@ import {
   readEnabledCodexMcpServers,
 } from '../server/providers/codex-cli.mjs';
 import {
+  buildDoubaoInstruction,
+  extractDoubaoImageUrls,
+  generateWithDoubaoCli,
+  pickDoubaoGeneratedUrl,
+  probeDoubaoAuth,
+  resolveDoubaoDimensions,
+} from '../server/providers/doubao-cli.mjs';
+import {
+  PROVIDER_SPECS,
   discoverProviderCatalog,
   pickConnectedProvider,
   pickRecommendedModel,
 } from '../server/providers/index.mjs';
+import { CliSetupManager } from '../server/providers/setup-manager.mjs';
 import { extractImagePathsFromText } from '../server/providers/utils.mjs';
 
 test('parseAgyModelsOutput parses piped tab output and TTY ANSI lines cleanly', () => {
@@ -53,7 +63,7 @@ test('discoverProviderCatalog detects local CLIs and respects per-CLI opt-in con
 
     assert.deepEqual(
       providers.map((p) => p.id),
-      ['antigravity-cli', 'codex-cli', 'claude-cli', 'gemini-cli']
+      ['antigravity-cli', 'codex-cli', 'doubao-cli', 'claude-cli', 'gemini-cli']
     );
     assert.ok(providers.every((p) => !p.connected), 'new config starts disconnected');
 
@@ -188,11 +198,11 @@ function safeRmTempDir(dir) {
 function writeMockCliWrapper(dir, baseName, scriptPath) {
   if (process.platform === 'win32') {
     const wrapper = path.join(dir, `${baseName}.cmd`);
-    fs.writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${scriptPath}"\r\n`, 'utf8');
+    fs.writeFileSync(wrapper, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf8');
     return wrapper;
   }
   const wrapper = path.join(dir, `${baseName}.sh`);
-  fs.writeFileSync(wrapper, `#!/bin/sh\n"${process.execPath}" "${scriptPath}"\n`, { mode: 0o755 });
+  fs.writeFileSync(wrapper, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, { mode: 0o755 });
   return wrapper;
 }
 
@@ -471,6 +481,201 @@ setTimeout(() => { console.log(JSON.stringify({ type: 'item.completed', item: { 
     assert.ok(fs.existsSync(res.filePath), 'early-captured codex image should be copied to jobDir');
     assert.ok(res.filePath.endsWith('.png'));
     assert.ok(elapsed < 4000, `expected codex early capture to abort slow tail, got ${elapsed}ms`);
+  } finally {
+    safeRmTempDir(tmpDir);
+  }
+});
+
+test('Doubao CLI instruction builder, fragment-safe URL extraction, auth probe, and mocked image generation', async () => {
+  const dims16x9 = resolveDoubaoDimensions('16:9');
+  assert.deepEqual(dims16x9, { width: 2048, height: 1152, label: '16:9' });
+
+  const t2iInstr = buildDoubaoInstruction({
+    prompt: '极简陶瓷橘猫',
+    negativePrompt: '模糊',
+    aspectRatio: '16:9',
+    referenceImages: [],
+    model: 'seedream_5.5',
+  });
+  assert.match(t2iInstr, /image_gen/);
+  assert.match(t2iInstr, /model_version="seedream_5\.5"/);
+  assert.match(t2iInstr, /width=2048/);
+  assert.match(t2iInstr, /height=1152/);
+  assert.match(t2iInstr, /GENERATED_IMAGE_URL:/);
+
+  const i2iInstr = buildDoubaoInstruction({
+    prompt: '给图1橘猫披上图2花纹斗篷',
+    aspectRatio: 'auto',
+    referenceImages: [
+      { filePath: '/tmp/cat.png', role: 'subject', index: 1, title: '橘猫' },
+      { filePath: '/tmp/pattern.png', role: 'style', index: 2, title: '花纹' },
+    ],
+    model: 'seedream_5.0_pro',
+  });
+  assert.match(i2iInstr, /FileBatchUpload/);
+  assert.match(i2iInstr, /image_edit/);
+  assert.match(i2iInstr, /image_reference_url_list/);
+  assert.match(i2iInstr, /model_version="seedream_5\.0_pro"/);
+  assert.match(i2iInstr, /MAIN SUBJECT/);
+
+  // Multi-ref URL disambiguation: explicit marker & last-URL fallback
+  const multiText = [
+    '原始参考图：https://aka.doubaocdn.com/s/RefUrl111111 和 https://aka.doubaocdn.com/s/RefUrl222222',
+    'GENERATED_IMAGE_URL: https://aka.doubaocdn.com/s/FinalGen9999',
+  ].join('\n');
+  assert.equal(pickDoubaoGeneratedUrl(multiText), 'https://aka.doubaocdn.com/s/FinalGen9999');
+  assert.equal(extractDoubaoImageUrls(multiText).length, 3);
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-doubao-test-'));
+  try {
+    const jobDir = path.join(tmpDir, 'job');
+    fs.mkdirSync(jobDir, { recursive: true });
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    );
+
+    // Mock doubao CLI: splits URL mid-token across stream_event chunks, then emits complete result
+    const mockScript = path.join(tmpDir, 'mock-doubao.mjs');
+    fs.writeFileSync(
+      mockScript,
+      `const args = process.argv.slice(2);
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log('登录成功，账号已通过验证\\n用户 ID：123456');
+  process.exit(0);
+}
+if (args[0] === 'delete') {
+  process.exit(0);
+}
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: '38461695825548290' }));
+console.log(JSON.stringify({ type: 'stream_event', event: { delta: { text: 'GENERATED_IMAGE_URL: https://aka.doubaocdn.com/s/CutMid' } } }));
+console.log(JSON.stringify({ type: 'stream_event', event: { delta: { text: 'Token99' } } }));
+console.log(JSON.stringify({ type: 'result', subtype: 'success', session_id: '38461695825548290', result: { type: 'text', content: 'GENERATED_IMAGE_URL: https://aka.doubaocdn.com/s/CutMidToken99' } }));
+`,
+      'utf8'
+    );
+    const wrapper = writeMockCliWrapper(tmpDir, 'mock-doubao', mockScript);
+
+    const auth = await probeDoubaoAuth(wrapper);
+    assert.equal(auth.authenticated, true);
+    assert.equal(auth.userId, '123456');
+
+    const fetchedUrls = [];
+    const mockFetch = async (url, init) => {
+      fetchedUrls.push({ url, method: init?.method });
+      return {
+        ok: true,
+        status: 200,
+        async arrayBuffer() {
+          return pngBytes.buffer.slice(pngBytes.byteOffset, pngBytes.byteOffset + pngBytes.byteLength);
+        },
+      };
+    };
+
+    const res = await generateWithDoubaoCli({
+      binaryPath: wrapper,
+      jobDir,
+      prompt: 'draw a glass apple',
+      model: 'seedream_5.5',
+      fetchImpl: mockFetch,
+      cleanupSession: false,
+    });
+
+    assert.equal(fetchedUrls.length, 1);
+    assert.equal(fetchedUrls[0].url, 'https://aka.doubaocdn.com/s/CutMidToken99');
+    assert.equal(fetchedUrls[0].method, 'GET');
+    assert.ok(fs.existsSync(res.filePath));
+    assert.ok(res.filePath.endsWith('.png'));
+    assert.equal(res.modelLabel, 'seedream_5.5');
+  } finally {
+    safeRmTempDir(tmpDir);
+  }
+});
+
+test('CliSetupManager streams Doubao inline PNG QR code and auto-connects after scan succeeds', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-setup-qr-'));
+  try {
+    const configStore = new ConfigStore(tmpDir, { persistPointer: false });
+    const authMarker = path.join(tmpDir, '.logged_in');
+    const qrFile = path.join(tmpDir, 'qr.png');
+    const pngBytes = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+      'base64'
+    );
+    const mockScript = path.join(tmpDir, 'mock-doubao-login.mjs');
+    fs.writeFileSync(
+      mockScript,
+      `import fs from 'node:fs';
+const args = process.argv.slice(2);
+const marker = ${JSON.stringify(authMarker)};
+const qrPath = ${JSON.stringify(qrFile)};
+const png = Buffer.from(${JSON.stringify(pngBytes.toString('base64'))}, 'base64');
+if (args[0] === '--version') {
+  console.log('doubao 2.42.1');
+  process.exit(0);
+}
+if (args[0] === 'auth' && args[1] === 'status') {
+  if (fs.existsSync(marker)) {
+    console.log('登录成功，账号已通过验证\\n用户 ID：998877');
+  } else {
+    console.log('login_required: 当前未登录，请运行 doubao login 登录');
+  }
+  process.exit(0);
+}
+if (args[0] === 'login') {
+  fs.writeFileSync(qrPath, png);
+  console.log('QR_IMAGE=' + qrPath);
+  setTimeout(() => {
+    fs.writeFileSync(marker, 'ok');
+    console.log('登录成功，账号已通过验证');
+    process.exit(0);
+  }, 250);
+}
+`,
+      'utf8'
+    );
+    const wrapper = writeMockCliWrapper(tmpDir, 'mock-doubao-login', mockScript);
+
+    const events = [];
+    const fakeSpec = {
+      ...PROVIDER_SPECS.find((s) => s.id === 'doubao-cli'),
+      findBinary: () => wrapper,
+    };
+
+    const manager = new CliSetupManager({
+      configStore,
+      broadcast: (evt, data) => events.push({ evt, data }),
+      getSpec: (id) => (id === 'doubao-cli' ? fakeSpec : null),
+      refreshCatalog: async () => [
+        {
+          id: 'doubao-cli',
+          name: '豆包 CLI',
+          installed: true,
+          connected: configStore.getCliIntegration('doubao-cli').enabled,
+        },
+      ],
+    });
+
+    await manager.start('doubao-cli');
+
+    // Wait for setup to reach connected
+    const deadline = Date.now() + 8000;
+    while (Date.now() < deadline) {
+      const cur = manager.getState('doubao-cli');
+      if (cur?.phase === 'connected' || cur?.phase === 'error') break;
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    const finalState = manager.getState('doubao-cli');
+    assert.equal(finalState?.phase, 'connected', `expected connected, got ${JSON.stringify(finalState)}`);
+    assert.equal(configStore.getCliIntegration('doubao-cli').enabled, true);
+
+    const qrEvent = events.find(
+      (e) => e.evt === 'provider:setup' && e.data?.setup?.phase === 'awaiting_qr' && e.data?.setup?.qrDataUrl
+    );
+    assert.ok(qrEvent, 'should emit awaiting_qr event with inline base64 PNG data URL');
+    assert.match(qrEvent.data.setup.qrDataUrl, /^data:image\/png;base64,/);
+    assert.equal(finalState.qrDataUrl, null, 'QR data URL should be cleared after login completes');
   } finally {
     safeRmTempDir(tmpDir);
   }

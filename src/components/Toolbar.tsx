@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   Merge,
   Minimize2,
   Moon,
+  RefreshCw,
   Settings,
   Sparkles,
   Sun,
@@ -28,6 +30,7 @@ import { getCenterFlowPos, resolveDefaultProvider, useCanvasStore } from '../sto
 export function Toolbar() {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const runtimeCapsuleRef = useRef<HTMLDivElement | null>(null);
 
   const activeBoard = useCanvasStore((s) => s.activeBoard);
   const siblingBoards = useCanvasStore((s) => s.siblingBoards);
@@ -55,10 +58,16 @@ export function Toolbar() {
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const toggleSettings = useCanvasStore((s) => s.toggleSettings);
   const updateState = useCanvasStore((s) => s.updateState);
+  const localRuntimes = useCanvasStore((s) => s.localRuntimes);
+  const prepareLocalRuntime = useCanvasStore((s) => s.prepareLocalRuntime);
+  const cancelLocalRuntime = useCanvasStore((s) => s.cancelLocalRuntime);
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
   const toggleFullscreen = useCanvasStore((s) => s.toggleFullscreen);
 
   const [menuOpen, setMenuOpen] = useState(false);
+  const [runtimePopoverOpen, setRuntimePopoverOpen] = useState(false);
+  const [justCompletedRuntimeId, setJustCompletedRuntimeId] = useState<string | null>(null);
+  const prevRuntimeStatusesRef = useRef<Record<string, string>>({});
   const [modalMode, setModalMode] = useState<'create' | 'rename' | 'delete' | null>(null);
   const [nameInput, setNameInput] = useState('');
   const [deleteFromDisk, setDeleteFromDisk] = useState(false);
@@ -100,6 +109,60 @@ export function Toolbar() {
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [modalMode]);
+
+  useEffect(() => {
+    const prev = prevRuntimeStatusesRef.current;
+    let completedId: string | null = null;
+    for (const rt of localRuntimes) {
+      const wasActive =
+        prev[rt.id] === 'downloading' ||
+        prev[rt.id] === 'verifying' ||
+        prev[rt.id] === 'extracting';
+      if (wasActive && rt.status === 'ready') {
+        completedId = rt.id;
+      }
+      prev[rt.id] = rt.status;
+    }
+    if (!completedId) return;
+    setJustCompletedRuntimeId(completedId);
+    const timer = window.setTimeout(() => {
+      setJustCompletedRuntimeId((cur) => (cur === completedId ? null : cur));
+    }, 4500);
+    return () => window.clearTimeout(timer);
+  }, [localRuntimes]);
+
+  useEffect(() => {
+    if (!runtimePopoverOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (runtimeCapsuleRef.current && !runtimeCapsuleRef.current.contains(e.target as Node)) {
+        setRuntimePopoverOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRuntimePopoverOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [runtimePopoverOpen]);
+
+  const activeRuntime = useMemo(() => {
+    const busy = localRuntimes.find(
+      (r) =>
+        r.status === 'downloading' ||
+        r.status === 'verifying' ||
+        r.status === 'extracting' ||
+        r.status === 'error'
+    );
+    if (busy) return busy;
+    if (justCompletedRuntimeId) {
+      return localRuntimes.find((r) => r.id === justCompletedRuntimeId && r.status === 'ready') || null;
+    }
+    return null;
+  }, [localRuntimes, justCompletedRuntimeId]);
 
   const selected = useMemo(() => nodes.filter((n) => n.selected), [nodes]);
   const selectedSourcesCount = selected.filter(
@@ -319,8 +382,140 @@ export function Toolbar() {
         </span>
       </div>
 
-      {/* Top-Right Minimal Controls: Unified Settings + Theme + Fullscreen */}
-      <div className="nc-hud-top-right nc-glass">
+      {/* Top-Right Stack: Optional Model Download Capsule + Unified Settings/Theme/Fullscreen Capsule */}
+      <div className="nc-hud-top-right-stack">
+        {activeRuntime && (() => {
+          const isBusy =
+            activeRuntime.status === 'downloading' ||
+            activeRuntime.status === 'verifying' ||
+            activeRuntime.status === 'extracting';
+          const isError = activeRuntime.status === 'error';
+          const isDone = activeRuntime.status === 'ready';
+          const pct = Math.max(0, Math.min(100, Math.round(activeRuntime.progress || 0)));
+          const ringR = 6.2;
+          const ringC = 2 * Math.PI * ringR;
+          const ringOffset = ringC * (1 - pct / 100);
+          const pillLabel = isError
+            ? '引擎下载失败'
+            : isDone
+              ? '超分引擎已就绪'
+              : activeRuntime.status === 'verifying'
+                ? '校验模型中'
+                : activeRuntime.status === 'extracting'
+                  ? '解压引擎中'
+                  : '下载超分引擎';
+          return (
+            <div
+              className="nc-hud-runtime-capsule nc-glass"
+              ref={runtimeCapsuleRef}
+              data-testid="runtime-download-capsule"
+              data-status={activeRuntime.status}
+            >
+              <button
+                type="button"
+                className={`nc-runtime-trigger ${runtimePopoverOpen ? 'is-open' : ''} ${
+                  isError ? 'is-error' : isDone ? 'is-done' : ''
+                }`}
+                onClick={() => setRuntimePopoverOpen((v) => !v)}
+                aria-expanded={runtimePopoverOpen}
+                aria-label={`${pillLabel}${isBusy ? ` ${pct}%` : ''}`}
+              >
+                {isError ? (
+                  <AlertCircle size={14} className="nc-runtime-icon-error" />
+                ) : isDone ? (
+                  <Check size={14} className="nc-runtime-icon-done" />
+                ) : (
+                  <svg
+                    className="nc-runtime-ring"
+                    viewBox="0 0 16 16"
+                    width="16"
+                    height="16"
+                    aria-hidden="true"
+                  >
+                    <circle className="nc-runtime-ring-track" cx="8" cy="8" r={ringR} />
+                    <circle
+                      className="nc-runtime-ring-fill"
+                      cx="8"
+                      cy="8"
+                      r={ringR}
+                      strokeDasharray={ringC}
+                      strokeDashoffset={ringOffset}
+                    />
+                  </svg>
+                )}
+                <span className="nc-runtime-label">{pillLabel}</span>
+                {isBusy && <span className="nc-runtime-pct">{pct}%</span>}
+              </button>
+
+              {runtimePopoverOpen && (
+                <div
+                  className="nc-runtime-popover nc-glass"
+                  role="dialog"
+                  aria-label="本地模型下载进度"
+                  data-testid="runtime-download-popover"
+                >
+                  <div className="nc-runtime-popover-head">
+                    <span className="nc-runtime-popover-title">{activeRuntime.name}</span>
+                    <span className="nc-runtime-popover-stat">
+                      {isError
+                        ? '异常'
+                        : isDone
+                          ? '已就绪'
+                          : activeRuntime.totalMB > 0
+                            ? `${activeRuntime.loadedMB.toFixed(1)} / ${activeRuntime.totalMB.toFixed(1)} MB · ${pct}%`
+                            : `${pct}%`}
+                    </span>
+                  </div>
+
+                  {!isDone && (
+                    <div className="nc-runtime-bar-track" aria-hidden="true">
+                      <div
+                        className={`nc-runtime-bar-fill ${isError ? 'is-error' : ''}`}
+                        style={{ width: `${isError ? 100 : Math.max(4, pct)}%` }}
+                      />
+                    </div>
+                  )}
+
+                  <p className="nc-runtime-popover-hint">
+                    {isError
+                      ? activeRuntime.error || '下载失败，请检查网络或代理后重试。'
+                      : isDone
+                        ? '本地超分引擎已缓存就绪，现在可以离线使用「高清修复」。'
+                        : '请等待下载完成后再使用「高清修复」，仅需下载一次，完成后永久离线可用。'}
+                  </p>
+
+                  <div className="nc-runtime-popover-actions">
+                    {isBusy && (
+                      <button
+                        type="button"
+                        className="nc-btn nc-btn-ghost"
+                        style={{ height: 26, padding: '0 10px', fontSize: 11.5 }}
+                        onClick={() => {
+                          setRuntimePopoverOpen(false);
+                          void cancelLocalRuntime(activeRuntime.id);
+                        }}
+                      >
+                        取消下载
+                      </button>
+                    )}
+                    {isError && (
+                      <button
+                        type="button"
+                        className="nc-btn nc-btn-cta"
+                        style={{ height: 26, padding: '0 10px', fontSize: 11.5, gap: 5 }}
+                        onClick={() => void prepareLocalRuntime(activeRuntime.id)}
+                      >
+                        <RefreshCw size={11} /> 重试下载
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        <div className="nc-hud-top-right nc-glass">
         <button
           type="button"
           className={`nc-tool-btn nc-tip nc-tip-bottom-right ${settingsOpen ? 'is-active' : ''}`}
@@ -361,6 +556,7 @@ export function Toolbar() {
         >
           {isFullscreen ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
         </button>
+        </div>
       </div>
 
       {/* Bottom-Center Dock — First 3 items match empty canvas actions exactly:

@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react';
 import type { ProviderId } from '../types';
 
-export type ModelBrand = 'gemini' | 'claude' | 'openai' | 'antigravity' | 'generic';
+export type ModelBrand = 'gemini' | 'claude' | 'openai' | 'antigravity' | 'doubao' | 'generic';
 
 export function resolveModelBrand(options: {
   model?: string | null;
@@ -12,6 +12,7 @@ export function resolveModelBrand(options: {
   const provider = String(options.provider || '').trim().toLowerCase();
 
   if (!options.preferProvider && model) {
+    if (/seedream|doubao/.test(model)) return 'doubao';
     if (/claude|opus|sonnet|haiku/.test(model)) return 'claude';
     if (/gpt|codex|^o[134](?:[-.\s]|$)/.test(model)) return 'openai';
     if (/gemini|orchestrator|nano.?banana|neon|carbon|hydrogen|helium/.test(model)) {
@@ -21,10 +22,12 @@ export function resolveModelBrand(options: {
 
   if (provider === 'antigravity-cli' || provider === 'agy') return 'antigravity';
   if (provider === 'codex-cli' || provider === 'codex' || provider === 'openai') return 'openai';
+  if (provider === 'doubao-cli' || provider === 'doubao') return 'doubao';
   if (provider === 'claude-cli' || provider === 'claude') return 'claude';
   if (provider === 'gemini-cli' || provider === 'gemini') return 'gemini';
 
   if (model) {
+    if (/seedream|doubao/.test(model)) return 'doubao';
     if (/claude|opus|sonnet|haiku/.test(model)) return 'claude';
     if (/gpt|codex|^o[134](?:[-.\s]|$)/.test(model)) return 'openai';
     if (/gemini|orchestrator|nano.?banana|neon|carbon|hydrogen|helium/.test(model)) {
@@ -125,6 +128,28 @@ export function ModelBrandIcon({
           opacity="0.72"
         />
         <circle cx="12" cy="12" r="2.3" fill="currentColor" />
+      </svg>
+    );
+  }
+
+  if (brand === 'doubao') {
+    // Doubao / Seedream geometric bean-silhouette emblem with inner crescent dot
+    return (
+      <svg {...shared}>
+        <path
+          d="M15.8 3.6C11.4 3.1 6.7 6.1 5.1 10.6C3.5 15.1 5.6 19.6 9.9 20.5C14.3 21.4 18.8 18.1 19.6 13.4C20.2 9.9 19.6 4.1 15.8 3.6Z"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinejoin="round"
+        />
+        <circle cx="10.8" cy="11.2" r="1.5" fill="currentColor" />
+        <circle cx="15.1" cy="12.2" r="1.5" fill="currentColor" />
+        <path
+          d="M10.4 15.4C11.6 16.3 13.4 16.4 14.7 15.5"
+          stroke="currentColor"
+          strokeWidth="1.7"
+          strokeLinecap="round"
+        />
       </svg>
     );
   }

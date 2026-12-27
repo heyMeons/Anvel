@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   ArrowDownToLine,
   Bot,
   Check,
@@ -9,12 +10,14 @@ import {
   Link2,
   Loader2,
   Power,
+  QrCode,
   RefreshCw,
   RotateCcw,
   RotateCw,
   ScanSearch,
   SlidersHorizontal,
   Sparkles,
+  Terminal,
   Unlink2,
   X,
 } from 'lucide-react';
@@ -68,6 +71,12 @@ export function SettingsModal() {
   const testProvider = useCanvasStore((s) => s.testProvider);
   const testingProviderId = useCanvasStore((s) => s.testingProviderId);
   const lastTestResult = useCanvasStore((s) => s.lastTestResult);
+  const providerSetupStates = useCanvasStore((s) => s.providerSetupStates);
+  const fetchProviderSetupStatus = useCanvasStore((s) => s.fetchProviderSetupStatus);
+  const startProviderSetup = useCanvasStore((s) => s.startProviderSetup);
+  const cancelProviderSetup = useCanvasStore((s) => s.cancelProviderSetup);
+  const verifyProviderSetup = useCanvasStore((s) => s.verifyProviderSetup);
+  const openProviderTerminalLogin = useCanvasStore((s) => s.openProviderTerminalLogin);
 
   const workspaceDir = useCanvasStore((s) => s.workspaceDir);
   const runtimeInfo = useCanvasStore((s) => s.runtimeInfo);
@@ -107,6 +116,7 @@ export function SettingsModal() {
     setExpandedRoleCliId(null);
     setDevExpanded(Boolean(devRuntime?.devSourceDir));
     setUpdateSourceExpanded(false);
+    void fetchProviderSetupStatus();
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -116,7 +126,24 @@ export function SettingsModal() {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [settingsOpen, setSettingsOpen, workspaceDir, devRuntime?.devSourceDir]);
+  }, [settingsOpen, setSettingsOpen, workspaceDir, devRuntime?.devSourceDir, fetchProviderSetupStatus]);
+
+  // Auto-expand any provider currently displaying QR / installing / awaiting login
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const activeEntry = Object.values(providerSetupStates).find(
+      (st) =>
+        st &&
+        (st.phase === 'checking' ||
+          st.phase === 'installing' ||
+          st.phase === 'awaiting_qr' ||
+          st.phase === 'awaiting_login' ||
+          st.phase === 'verifying')
+    );
+    if (activeEntry) {
+      setExpandedCliId(activeEntry.providerId);
+    }
+  }, [settingsOpen, providerSetupStates]);
 
   const connectedCount = useMemo(
     () => providers.filter((p) => p.connected && p.installed).length,
@@ -129,7 +156,9 @@ export function SettingsModal() {
 
   if (!settingsOpen) return null;
 
-  const hasUnconnectedInstalled = providers.some((p) => p.installed && !p.connected);
+  const hasUnconnectedReady = providers.some(
+    (p) => p.installed && !p.connected && p.authenticated !== false
+  );
 
   const getRolePref = (role: ModelRole) => {
     if (role === 'chat') {
@@ -256,14 +285,14 @@ export function SettingsModal() {
             </button>
           </div>
           <div className="nc-row" style={{ gap: 6 }}>
-            {settingsTab === 'cli' && hasUnconnectedInstalled && (
+            {settingsTab === 'cli' && hasUnconnectedReady && (
               <button
                 type="button"
                 className="nc-btn nc-btn-cta"
                 style={{ height: 26, fontSize: 11.5 }}
                 onClick={() => void connectAllProviders()}
               >
-                <Link2 size={12} /> 一键接入
+                <Link2 size={12} /> 一键接入全部
               </button>
             )}
             {(settingsTab === 'cli' || settingsTab === 'models') && (
@@ -327,14 +356,17 @@ export function SettingsModal() {
               {connectedCount === 0 ? (
                 <div className="mc-role-empty">
                   <div style={{ fontSize: 13, fontWeight: 600, color: 'var(--nc-text)' }}>
-                    尚未接入本机 CLI
+                    尚未接入任何 AI 引擎
+                  </div>
+                  <div className="nc-muted" style={{ fontSize: 11.5, textAlign: 'center', maxWidth: 340, lineHeight: 1.55 }}>
+                    无需手动配置命令行——支持一键自动下载，通过手机扫码或浏览器登录即可使用
                   </div>
                   <button
                     type="button"
                     className="nc-btn nc-btn-cta"
                     onClick={() => setSettingsTab('cli')}
                   >
-                    <Link2 size={13} /> 前往接入
+                    <ArrowDownToLine size={13} /> 一键接入引擎
                   </button>
                 </div>
               ) : (
@@ -495,7 +527,9 @@ export function SettingsModal() {
                             <span className="nc-muted" style={{ fontSize: 11 }}>
                               {selectedProvider.id === 'antigravity-cli'
                                 ? 'Nano Banana 由 agy 自动调度（暂无 2.5 / 3.0 开关）'
-                                : 'Codex 已同步本机全部可见版本'}
+                                : selectedProvider.id === 'doubao-cli'
+                                  ? '豆包内置 Seedream 5.5 / 5.0（原生约 1.5K 无水印，2K/4K 走本地超分）'
+                                  : 'Codex 已同步本机全部可见版本'}
                             </span>
                             {view === 'canvas' && boardGenerateCount > 0 && (
                               <button
@@ -520,22 +554,61 @@ export function SettingsModal() {
           {/* Tab 2: Collapsible Local CLI List (details & models collapsed by default) */}
           {settingsTab === 'cli' && (
             <div className="nc-settings-section">
+              {connectedCount === 0 && (
+                <div className="mc-cli-onboarding-note">
+                  未安装或未登录时，直接点击引擎右侧「一键接入」，Anvel 将自动下载组件并弹出二维码或浏览器完成登录。
+                </div>
+              )}
               <div className="mc-accordion-list">
                 {providers.map((p) => {
                   const isExpanded = expandedCliId === p.id;
                   const modelsOpen = expandedModelsCliId === p.id;
                   const rolePanelOpen = expandedRoleCliId === p.id;
                   const isBusy = testingProviderId === p.id;
+                  const setupState = providerSetupStates[p.id];
+                  const isSetupActive = Boolean(
+                    setupState &&
+                      (setupState.phase === 'checking' ||
+                        setupState.phase === 'installing' ||
+                        setupState.phase === 'awaiting_qr' ||
+                        setupState.phase === 'awaiting_login' ||
+                        setupState.phase === 'verifying')
+                  );
+                  const showSetupCard = Boolean(
+                    setupState &&
+                      setupState.phase !== 'idle' &&
+                      !(setupState.phase === 'connected' && p.connected)
+                  );
                   const draft = getPathDraft(p.id, p.customPath || p.binaryPath || '');
                   const trimmedDraft = draft.trim();
-                  const canConnect = Boolean(p.installed || p.customPath || trimmedDraft);
                   const connectCustomPath =
                     trimmedDraft &&
                     (!p.installed || Boolean(p.customPath) || trimmedDraft !== (p.binaryPath || ''))
                       ? trimmedDraft
                       : undefined;
+                  const needsAuth = p.installed && !p.connected && p.authenticated === false;
+                  const needsInstall = !p.installed && !connectCustomPath;
+                  const canAutoSetup = Boolean(p.setup?.canAutoInstall || needsAuth);
                   const testRes = lastTestResult[p.id];
                   const supportedRoles = ROLE_META.filter((r) => p.capabilities[r.role]);
+
+                  const setupStatusTag =
+                    setupState?.phase === 'installing'
+                      ? '安装中'
+                      : setupState?.phase === 'awaiting_qr'
+                        ? '等待扫码'
+                        : setupState?.phase === 'awaiting_login'
+                          ? '等待登录'
+                          : setupState?.phase === 'verifying' || setupState?.phase === 'checking'
+                            ? '检测中'
+                            : null;
+
+                  const handleStartOneClick = () => {
+                    setExpandedCliId(p.id);
+                    setExpandedModelsCliId(null);
+                    setExpandedRoleCliId(null);
+                    void startProviderSetup(p.id, connectCustomPath);
+                  };
 
                   return (
                     <div
@@ -567,9 +640,9 @@ export function SettingsModal() {
                             style={{
                               background: p.connected
                                 ? 'var(--nc-ok)'
-                                : p.installed
-                                  ? 'var(--nc-text-faint)'
-                                  : 'var(--nc-danger)',
+                                : isSetupActive || needsAuth
+                                  ? '#f59e0b'
+                                  : 'var(--nc-text-faint)',
                             }}
                           />
                           <ModelBrandIcon
@@ -584,6 +657,9 @@ export function SettingsModal() {
                               v{p.version}
                             </span>
                           )}
+                          {needsAuth && !isSetupActive && (
+                            <span className="mc-cap-tag mc-cap-tag-warn">待登录</span>
+                          )}
                           <div className="mc-cli-caps">
                             {p.capabilities.imageGen && <span className="mc-cap-tag">生图</span>}
                             {p.capabilities.analysis && <span className="mc-cap-tag">分析</span>}
@@ -592,7 +668,17 @@ export function SettingsModal() {
                         </div>
 
                         <div className="mc-cli-row-right" onClick={(e) => e.stopPropagation()}>
-                          {p.connected ? (
+                          {isSetupActive ? (
+                            <button
+                              type="button"
+                              className="nc-btn"
+                              style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                              onClick={() => setExpandedCliId(p.id)}
+                            >
+                              <Loader2 size={11} className="nc-spin" />
+                              {setupStatusTag || '接入中'}
+                            </button>
+                          ) : p.connected ? (
                             <button
                               type="button"
                               className="nc-btn"
@@ -601,12 +687,38 @@ export function SettingsModal() {
                             >
                               <Unlink2 size={11} /> 断开
                             </button>
+                          ) : needsInstall && canAutoSetup ? (
+                            <button
+                              type="button"
+                              className="nc-btn nc-btn-cta"
+                              style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                              onClick={handleStartOneClick}
+                            >
+                              <ArrowDownToLine size={11} /> 一键接入
+                            </button>
+                          ) : needsAuth ? (
+                            <button
+                              type="button"
+                              className="nc-btn nc-btn-cta"
+                              style={{ height: 24, padding: '0 9px', fontSize: 11 }}
+                              onClick={handleStartOneClick}
+                            >
+                              {p.setup?.loginMode === 'qr' ? (
+                                <>
+                                  <QrCode size={11} /> 扫码登录
+                                </>
+                              ) : (
+                                <>
+                                  <Link2 size={11} /> 登录接入
+                                </>
+                              )}
+                            </button>
                           ) : (
                             <button
                               type="button"
-                              className={`nc-btn ${canConnect ? 'nc-btn-cta' : ''}`}
+                              className="nc-btn nc-btn-cta"
                               style={{ height: 24, padding: '0 9px', fontSize: 11 }}
-                              disabled={isBusy || !canConnect}
+                              disabled={isBusy}
                               onClick={() => void connectProvider(p.id, connectCustomPath)}
                             >
                               {isBusy ? (
@@ -614,7 +726,7 @@ export function SettingsModal() {
                               ) : (
                                 <Link2 size={11} />
                               )}
-                              {canConnect ? '接入' : '未安装'}
+                              接入
                             </button>
                           )}
                           <button
@@ -638,6 +750,167 @@ export function SettingsModal() {
 
                       {isExpanded && (
                         <div className="mc-cli-drawer">
+                          {/* Inline One-Click Install / QR Scan / OAuth Login Panel */}
+                          {showSetupCard && setupState && (
+                            <div
+                              className={`mc-cli-setup-card ${
+                                setupState.phase === 'error' ? 'is-error' : ''
+                              }`}
+                            >
+                              {setupState.phase === 'awaiting_qr' ? (
+                                <div className="mc-cli-qr-layout">
+                                  <div className="mc-cli-qr-box">
+                                    {setupState.qrDataUrl ? (
+                                      <img
+                                        src={setupState.qrDataUrl}
+                                        alt={`${p.name} 登录二维码`}
+                                        className="mc-cli-qr-img"
+                                      />
+                                    ) : (
+                                      <div className="mc-cli-qr-loading">
+                                        <Loader2 size={20} className="nc-spin" />
+                                        <span>生成二维码…</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                  <div className="mc-cli-qr-info">
+                                    <div className="mc-cli-setup-title">{setupState.stepLabel}</div>
+                                    {setupState.detail && (
+                                      <div className="mc-cli-setup-detail">{setupState.detail}</div>
+                                    )}
+                                    <div className="mc-cli-setup-actions">
+                                      <button
+                                        type="button"
+                                        className="nc-btn"
+                                        style={{ height: 26, fontSize: 11.5 }}
+                                        onClick={handleStartOneClick}
+                                      >
+                                        <RefreshCw size={11} /> 刷新二维码
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className="nc-btn"
+                                        style={{ height: 26, fontSize: 11.5 }}
+                                        onClick={() => void cancelProviderSetup(p.id)}
+                                      >
+                                        取消
+                                      </button>
+                                    </div>
+                                  </div>
+                                </div>
+                              ) : (
+                                <>
+                                  <div className="mc-cli-setup-head">
+                                    {setupState.phase === 'error' ? (
+                                      <AlertCircle
+                                        size={14}
+                                        style={{ color: 'var(--nc-danger)', flexShrink: 0 }}
+                                      />
+                                    ) : (
+                                      <Loader2
+                                        size={14}
+                                        className="nc-spin"
+                                        style={{ color: 'var(--nc-text)', flexShrink: 0 }}
+                                      />
+                                    )}
+                                    <span className="mc-cli-setup-title">{setupState.stepLabel}</span>
+                                  </div>
+                                  {setupState.detail && (
+                                    <div className="mc-cli-setup-detail">{setupState.detail}</div>
+                                  )}
+                                  {setupState.logs && setupState.logs.length > 0 && (
+                                    <div className="mc-cli-setup-log">
+                                      {setupState.logs.slice(-2).join('\n')}
+                                    </div>
+                                  )}
+                                  <div className="mc-cli-setup-actions">
+                                    {setupState.phase === 'awaiting_login' && setupState.loginUrl && (
+                                      <button
+                                        type="button"
+                                        className="nc-btn nc-btn-cta"
+                                        style={{ height: 26, fontSize: 11.5 }}
+                                        onClick={() =>
+                                          void desktopClient.openExternalUrl(setupState.loginUrl!)
+                                        }
+                                      >
+                                        <ExternalLink size={11} /> 打开登录页
+                                      </button>
+                                    )}
+                                    {setupState.phase === 'awaiting_login' &&
+                                      p.setup?.loginMode === 'terminal' && (
+                                        <button
+                                          type="button"
+                                          className="nc-btn nc-btn-cta"
+                                          style={{ height: 26, fontSize: 11.5 }}
+                                          onClick={() =>
+                                            void openProviderTerminalLogin(p.id, connectCustomPath)
+                                          }
+                                        >
+                                          <Terminal size={11} /> 打开终端登录
+                                        </button>
+                                      )}
+                                    {setupState.phase === 'awaiting_login' && (
+                                      <button
+                                        type="button"
+                                        className="nc-btn"
+                                        style={{ height: 26, fontSize: 11.5 }}
+                                        onClick={() =>
+                                          void verifyProviderSetup(p.id, connectCustomPath)
+                                        }
+                                      >
+                                        <Check size={11} /> 检查登录状态
+                                      </button>
+                                    )}
+                                    {setupState.phase === 'error' && (
+                                      <button
+                                        type="button"
+                                        className="nc-btn nc-btn-cta"
+                                        style={{ height: 26, fontSize: 11.5 }}
+                                        onClick={handleStartOneClick}
+                                      >
+                                        <RotateCw size={11} /> 重试
+                                      </button>
+                                    )}
+                                    {setupState.phase === 'error' && setupState.manualUrl && (
+                                      <button
+                                        type="button"
+                                        className="nc-btn"
+                                        style={{ height: 26, fontSize: 11.5 }}
+                                        onClick={() =>
+                                          void desktopClient.openExternalUrl(setupState.manualUrl!)
+                                        }
+                                      >
+                                        <ExternalLink size={11} />
+                                        {setupState.manualUrl.includes('nodejs.org')
+                                          ? '下载 Node.js'
+                                          : '查看安装说明'}
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      className="nc-btn"
+                                      style={{ height: 26, fontSize: 11.5 }}
+                                      onClick={() => void cancelProviderSetup(p.id)}
+                                    >
+                                      {setupState.phase === 'error' ? '关闭' : '取消'}
+                                    </button>
+                                  </div>
+                                </>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Helpful pre-install / pre-login hint when drawer is opened before starting */}
+                          {!showSetupCard && !p.connected && (needsInstall || needsAuth) && (
+                            <div className="mc-cli-setup-hint">
+                              <span>
+                                {needsInstall
+                                  ? `${p.setup?.installSummary || '支持自动下载安装'}；${p.setup?.loginSummary || '安装完成后引导登录'}。`
+                                  : p.authMessage || p.setup?.loginSummary || '点击右侧按钮完成登录后即可接入。'}
+                              </span>
+                            </div>
+                          )}
+
                           {/* Executable Path & Test */}
                           <div className="mc-path-editor">
                             <input
