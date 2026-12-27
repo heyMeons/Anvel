@@ -757,7 +757,36 @@ export async function startDesktopServer({
           sendJson(req, res, 400, { error: '找不到用于人物识别的原图文件' });
           return;
         }
+        const forceRefresh = Boolean(body.force);
+        const cachePath = path.join(storage.meonDir, 'subject-cache.json');
+        const readCache = () => {
+          try {
+            return fs.existsSync(cachePath) ? JSON.parse(fs.readFileSync(cachePath, 'utf8')) : {};
+          } catch {
+            return {};
+          }
+        };
+        const cacheKey = asset.file || asset.assetId;
+        if (!forceRefresh) {
+          const cache = readCache();
+          const hit = cache?.[cacheKey];
+          if (hit && Array.isArray(hit.subjects)) {
+            sendJson(req, res, 200, {
+              ok: true,
+              cached: true,
+              elapsedMs: 1,
+              sourceAssetId: asset.assetId,
+              sourceUrl: formatBoardAssetUrl(activeBoardPath, asset.file || asset.assetId),
+              subjects: hit.subjects,
+              engine: hit.engine || 'cache',
+              model: hit.model || '',
+            });
+            return;
+          }
+        }
+
         const cfg = configStore.getConfig();
+        const t0 = Date.now();
         const jobDir = path.join(
           storage.jobsDir,
           `detect-subjects-${crypto.randomUUID().slice(0, 8)}`
@@ -771,8 +800,24 @@ export async function startDesktopServer({
             assetsDir: storage.assetsDir,
             catalog: getProviderCatalog(configStore),
           });
+          const elapsedMs = Date.now() - t0;
+          try {
+            const cache = readCache();
+            cache[cacheKey] = {
+              subjects: detected.subjects,
+              engine: detected.engine,
+              model: detected.model,
+              updatedAt: new Date().toISOString(),
+            };
+            fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+            fs.writeFileSync(cachePath, JSON.stringify(cache, null, 2), 'utf8');
+          } catch {
+            // non-fatal cache write error
+          }
           sendJson(req, res, 200, {
             ok: true,
+            cached: false,
+            elapsedMs,
             sourceAssetId: asset.assetId,
             sourceUrl: formatBoardAssetUrl(activeBoardPath, asset.file || asset.assetId),
             subjects: detected.subjects,

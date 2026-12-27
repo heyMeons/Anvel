@@ -5,6 +5,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import {
   buildPersonDetectionInstruction,
+  createVisionProxyImage,
+  downgradeToFastModel,
   parsePersonDetectionOutput,
 } from '../server/analysis.mjs';
 import { resolveGenerateInputs, validateEdge } from '../server/dag.mjs';
@@ -946,4 +948,34 @@ test('multi-person detection parser, coordinate clamping, multi-slot DAG orderin
     hydrated.nodes.find((n) => n.id === 'gen').data.subjectDetection.sourceUrl,
     'http://127.0.0.1:3333/a?f=orig.png'
   );
+
+  // Verify fast-path helpers: 512px proxy downscaler & automatic -xhigh/-high -> -low downgrade
+  assert.equal(
+    downgradeToFastModel(
+      {
+        models: [
+          { id: 'gemini-helium-xhigh' },
+          { id: 'gemini-helium-low' },
+          { id: 'gemini-4-hydrogen-low' },
+        ],
+      },
+      'gemini-helium-xhigh'
+    ),
+    'gemini-helium-low'
+  );
+  const tmpProxyDir = makeTempDir('meon-vision-proxy-');
+  try {
+    const big = new Uint8Array(960 * 640 * 4);
+    big.fill(120);
+    const bigPath = path.join(tmpProxyDir, 'big.png');
+    fs.writeFileSync(bigPath, encodePng(big, 960, 640));
+    const proxyPath = createVisionProxyImage(bigPath, tmpProxyDir, 512);
+    assert.ok(proxyPath.endsWith('.jpg'));
+    const dec = decodeImageFile(proxyPath);
+    assert.equal(Math.max(dec.width, dec.height), 512);
+    assert.equal(dec.width, 512);
+    assert.equal(dec.height, 341);
+  } finally {
+    safeRmDir(tmpProxyDir);
+  }
 });

@@ -5,10 +5,94 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 import { runClaudePrint } from './providers/claude-cli.mjs';
 import { runGeminiPrint } from './providers/gemini-cli.mjs';
 import { getProviderCatalog, pickRecommendedModel } from './providers/index.mjs';
 import { spawnCliProcess } from './providers/utils.mjs';
+
+/**
+ * Downscale a large image to a lightweight JPEG proxy (e.g. max 512px, ~30KB) in pure JS (~80ms)
+ * so vision models don't waste seconds reading & encoding multi-megabyte 2K/4K files.
+ */
+export function createVisionProxyImage(imagePath, jobDir, maxSide = 512) {
+  if (!imagePath || !maxSide || maxSide <= 0) return imagePath;
+  try {
+    const img = decodeImageFile(imagePath);
+    const longest = Math.max(img.width, img.height);
+    if (longest <= maxSide && img.format === 'jpeg') {
+      return imagePath;
+    }
+    const scale = Math.min(1, maxSide / longest);
+    const tw = Math.max(32, Math.round(img.width * scale));
+    const th = Math.max(32, Math.round(img.height * scale));
+    const out = new Uint8Array(tw * th * 4);
+    const invScale = 1 / scale;
+    for (let y = 0; y < th; y += 1) {
+      const sy0 = Math.min(img.height - 1, Math.floor(y * invScale));
+      const sy1 = Math.min(img.height - 1, Math.max(sy0, Math.floor((y + 1) * invScale) - 1));
+      for (let x = 0; x < tw; x += 1) {
+        const sx0 = Math.min(img.width - 1, Math.floor(x * invScale));
+        const sx1 = Math.min(img.width - 1, Math.max(sx0, Math.floor((x + 1) * invScale) - 1));
+        let r = 0;
+        let g = 0;
+        let b = 0;
+        let count = 0;
+        for (let sy = sy0; sy <= sy1; sy += 1) {
+          const row = sy * img.width;
+          for (let sx = sx0; sx <= sx1; sx += 1) {
+            const si = (row + sx) * 4;
+            r += img.data[si];
+            g += img.data[si + 1];
+            b += img.data[si + 2];
+            count += 1;
+          }
+        }
+        const di = (y * tw + x) * 4;
+        out[di] = Math.round(r / count);
+        out[di + 1] = Math.round(g / count);
+        out[di + 2] = Math.round(b / count);
+        out[di + 3] = 255;
+      }
+    }
+    fs.mkdirSync(jobDir, { recursive: true });
+    const proxyPath = path.join(jobDir, `vision-proxy-${maxSide}.jpg`);
+    encodeImageFile(proxyPath, { data: out, width: tw, height: th, format: 'jpeg' }, { jpegQuality: 82 });
+    return proxyPath;
+  } catch {
+    return imagePath;
+  }
+}
+
+/**
+ * Step down heavy reasoning tiers (`-xhigh`, `-high`, `-medium`) to the same family's `-low`
+ * (or the lightest available vision model) for fast perception tasks like bounding-box detection.
+ */
+export function downgradeToFastModel(entry, requestedModel) {
+  const models = Array.isArray(entry?.models) ? entry.models : [];
+  if (models.length === 0) {
+    if (!requestedModel) return undefined;
+    return requestedModel.replace(/-(xhigh|high|medium)$/i, '-low');
+  }
+  const ids = models.map((m) => m.id);
+  if (requestedModel && ids.includes(requestedModel)) {
+    const lowCandidate = requestedModel.replace(/-(xhigh|high|medium)$/i, '-low');
+    if (ids.includes(lowCandidate)) return lowCandidate;
+    if (/-low$|flash|mini|fast/i.test(requestedModel)) return requestedModel;
+  }
+  const preferredFast = [
+    'gemini-helium-low',
+    'gemini-4-hydrogen-low',
+    'gemini-4-carbon-low',
+    'gemini-4-neon-low',
+  ];
+  for (const id of preferredFast) {
+    if (ids.includes(id)) return id;
+  }
+  const anyLow = ids.find((id) => /-low$|flash|mini|fast/i.test(id));
+  if (anyLow) return anyLow;
+  return pickRecommendedModel(entry, 'analysis') || undefined;
+}
 
 export const ANALYSIS_DIMENSIONS = [
   {
@@ -137,7 +221,16 @@ export function parseAnalysisOutput(text) {
   return null;
 }
 
-async function runAgyAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal, instruction }) {
+async function runAgyAnalysis({
+  bin,
+  imagePath,
+  jobDir,
+  assetsDir,
+  model,
+  signal,
+  instruction,
+  earlyParse = null,
+}) {
   const args = [
     '-p',
     instruction || buildAnalysisInstruction(imagePath),
@@ -153,33 +246,70 @@ async function runAgyAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal
 
   const deltas = [];
   const finals = [];
-  const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
-    cwd: jobDir,
-    timeoutMs: 180_000,
-    signal,
-    onLine: (line) => {
-      try {
-        const evt = JSON.parse(line);
-        if (evt.event === 'step_update' && evt.step_update?.text_delta) {
-          deltas.push(String(evt.step_update.text_delta));
-        } else if (evt.event === 'result' && evt.result?.response) {
-          finals.push(String(evt.result.response));
-        } else if (evt.type === 'result' && evt.result) {
-          finals.push(String(evt.result));
-        } else if (evt.type === 'assistant' && Array.isArray(evt.message?.content)) {
-          for (const item of evt.message.content) {
-            if (item.type === 'text' && item.text) deltas.push(item.text);
+  let earlyParsed = null;
+  const innerCtrl = new AbortController();
+  const onOuterAbort = () => innerCtrl.abort();
+  if (signal) {
+    if (signal.aborted) innerCtrl.abort();
+    else signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+
+  let code = 0;
+  let stdout = '';
+  let stderr = '';
+  try {
+    const res = await spawnCliProcess(bin, args, {
+      cwd: jobDir,
+      timeoutMs: 180_000,
+      signal: innerCtrl.signal,
+      onLine: (line) => {
+        try {
+          const evt = JSON.parse(line);
+          if (evt.event === 'step_update' && evt.step_update?.text_delta) {
+            deltas.push(String(evt.step_update.text_delta));
+          } else if (evt.event === 'result' && evt.result?.response) {
+            finals.push(String(evt.result.response));
+          } else if (evt.type === 'result' && evt.result) {
+            finals.push(String(evt.result));
+          } else if (evt.type === 'assistant' && Array.isArray(evt.message?.content)) {
+            for (const item of evt.message.content) {
+              if (item.type === 'text' && item.text) deltas.push(item.text);
+            }
+          }
+        } catch {
+          deltas.push(line);
+        }
+        if (earlyParse && !earlyParsed) {
+          const candidate = earlyParse(finals.join('\n') || deltas.join(''));
+          if (candidate) {
+            earlyParsed = candidate;
+            innerCtrl.abort();
           }
         }
-      } catch {
-        deltas.push(line);
-      }
-    },
-  });
-  return { code, stderr, texts: [finals.join('\n'), deltas.join(''), stdout] };
+      },
+    });
+    code = res.code;
+    stdout = res.stdout;
+    stderr = res.stderr;
+  } catch (err) {
+    if (!earlyParsed) {
+      if (signal) signal.removeEventListener('abort', onOuterAbort);
+      throw err;
+    }
+  }
+  if (signal) signal.removeEventListener('abort', onOuterAbort);
+  return { code, stderr, texts: [finals.join('\n'), deltas.join(''), stdout], earlyParsed };
 }
 
-async function runCodexAnalysis({ bin, imagePath, jobDir, model, signal, instruction }) {
+async function runCodexAnalysis({
+  bin,
+  imagePath,
+  jobDir,
+  model,
+  signal,
+  instruction,
+  earlyParse = null,
+}) {
   const lastMsgPath = path.join(jobDir, 'last_message.txt');
   const args = [
     'exec',
@@ -191,6 +321,8 @@ async function runCodexAnalysis({ bin, imagePath, jobDir, model, signal, instruc
     'model_reasoning_effort="low"',
     '-c',
     'mcp_servers={}',
+    '-c',
+    'notify=[]',
     '--json',
     '-C',
     jobDir,
@@ -201,21 +333,52 @@ async function runCodexAnalysis({ bin, imagePath, jobDir, model, signal, instruc
   args.push('-i', imagePath, '--', instruction || buildAnalysisInstruction(null));
 
   const fragments = [];
-  const { code, stdout, stderr } = await spawnCliProcess(bin, args, {
-    cwd: jobDir,
-    timeoutMs: 180_000,
-    signal,
-    onLine: (line) => {
-      try {
-        const evt = JSON.parse(line);
-        if (evt.type === 'item.completed' && evt.item?.text) fragments.push(String(evt.item.text));
-      } catch {
-        fragments.push(line);
-      }
-    },
-  });
+  let earlyParsed = null;
+  const innerCtrl = new AbortController();
+  const onOuterAbort = () => innerCtrl.abort();
+  if (signal) {
+    if (signal.aborted) innerCtrl.abort();
+    else signal.addEventListener('abort', onOuterAbort, { once: true });
+  }
+
+  let code = 0;
+  let stdout = '';
+  let stderr = '';
+  try {
+    const res = await spawnCliProcess(bin, args, {
+      cwd: jobDir,
+      timeoutMs: 180_000,
+      signal: innerCtrl.signal,
+      onLine: (line) => {
+        try {
+          const evt = JSON.parse(line);
+          if (evt.type === 'item.completed' && evt.item?.text) {
+            fragments.push(String(evt.item.text));
+          }
+        } catch {
+          fragments.push(line);
+        }
+        if (earlyParse && !earlyParsed) {
+          const candidate = earlyParse(fragments.join('\n'));
+          if (candidate) {
+            earlyParsed = candidate;
+            innerCtrl.abort();
+          }
+        }
+      },
+    });
+    code = res.code;
+    stdout = res.stdout;
+    stderr = res.stderr;
+  } catch (err) {
+    if (!earlyParsed) {
+      if (signal) signal.removeEventListener('abort', onOuterAbort);
+      throw err;
+    }
+  }
+  if (signal) signal.removeEventListener('abort', onOuterAbort);
   const lastMessage = fs.existsSync(lastMsgPath) ? fs.readFileSync(lastMsgPath, 'utf8') : '';
-  return { code, stderr, texts: [lastMessage, fragments.join('\n'), stdout] };
+  return { code, stderr, texts: [lastMessage, fragments.join('\n'), stdout], earlyParsed };
 }
 
 async function runClaudeAnalysis({ bin, imagePath, jobDir, assetsDir, model, signal, instruction }) {
@@ -258,9 +421,15 @@ export async function runVisionInstructionOnImage({
   assetsDir,
   signal,
   catalog = null,
+  fastMode = false,
+  maxImageSide = 0,
+  preferDirectImageCli = false,
 }) {
   if (!imagePath || !fs.existsSync(imagePath)) throw new Error('找不到待分析的图片文件');
   fs.mkdirSync(jobDir, { recursive: true });
+
+  const effectiveImagePath =
+    maxImageSide > 0 ? createVisionProxyImage(imagePath, jobDir, maxImageSide) : imagePath;
 
   const list = Array.isArray(catalog) ? catalog : getProviderCatalog();
   const connected = list.filter((p) => p.connected && p.installed && p.capabilities?.analysis);
@@ -268,13 +437,19 @@ export async function runVisionInstructionOnImage({
     throw new Error('尚未接入可用于画面识别的本地 CLI，请前往设置一键接入');
   }
 
-  // Put requested provider first, then remaining connected CLIs as automatic fallbacks
-  const ordered = [
-    ...connected.filter((p) => p.id === provider),
-    ...connected.filter((p) => p.id !== provider),
-  ];
+  // Order providers: for fast direct-image tasks, prefer Codex `-i` (skips extra Agent read_file turn!)
+  const ordered = [];
+  const pushUnique = (entry) => {
+    if (entry && !ordered.some((o) => o.id === entry.id)) ordered.push(entry);
+  };
+  if (preferDirectImageCli) {
+    pushUnique(connected.find((p) => p.id === 'codex-cli'));
+  }
+  pushUnique(connected.find((p) => p.id === provider));
+  for (const p of connected) pushUnique(p);
 
   const tryParse = (run) => {
+    if (run.earlyParsed) return run.earlyParsed;
     for (const text of run.texts || []) {
       const parsed = parseResult(text);
       if (parsed) return parsed;
@@ -287,40 +462,54 @@ export async function runVisionInstructionOnImage({
   for (const entry of ordered) {
     if (signal?.aborted) throw new Error('任务已取消');
     const models = Array.isArray(entry.models) ? entry.models : [];
-    const useModel =
-      entry.id === provider && model && (models.length === 0 || models.some((m) => m.id === model))
-        ? model
-        : models.length > 0
-          ? pickRecommendedModel(entry, 'analysis') || undefined
-          : undefined;
+    let useModel;
+    if (fastMode) {
+      if (entry.id === 'codex-cli') {
+        useModel =
+          entry.id === provider && model && (models.length === 0 || models.some((m) => m.id === model))
+            ? model
+            : undefined;
+      } else {
+        useModel = downgradeToFastModel(entry, entry.id === provider ? model : null);
+      }
+    } else {
+      useModel =
+        entry.id === provider && model && (models.length === 0 || models.some((m) => m.id === model))
+          ? model
+          : models.length > 0
+            ? pickRecommendedModel(entry, 'analysis') || undefined
+            : undefined;
+    }
 
-    const instructionForPath = buildInstruction(entry.id === 'codex-cli' ? null : imagePath);
+    const instructionForPath = buildInstruction(entry.id === 'codex-cli' ? null : effectiveImagePath);
 
     let run;
     try {
       if (entry.id === 'antigravity-cli') {
         run = await runAgyAnalysis({
           bin: entry.binaryPath,
-          imagePath,
+          imagePath: effectiveImagePath,
           jobDir,
           assetsDir,
           model: useModel,
           signal,
           instruction: instructionForPath,
+          earlyParse: fastMode ? parseResult : null,
         });
       } else if (entry.id === 'codex-cli') {
         run = await runCodexAnalysis({
           bin: entry.binaryPath,
-          imagePath,
+          imagePath: effectiveImagePath,
           jobDir,
           model: useModel,
           signal,
           instruction: instructionForPath,
+          earlyParse: fastMode ? parseResult : null,
         });
       } else if (entry.id === 'claude-cli') {
         run = await runClaudeAnalysis({
           bin: entry.binaryPath,
-          imagePath,
+          imagePath: effectiveImagePath,
           jobDir,
           assetsDir,
           model: useModel,
@@ -330,7 +519,7 @@ export async function runVisionInstructionOnImage({
       } else if (entry.id === 'gemini-cli') {
         run = await runGeminiAnalysis({
           bin: entry.binaryPath,
-          imagePath,
+          imagePath: effectiveImagePath,
           jobDir,
           assetsDir,
           model: useModel,
@@ -394,23 +583,10 @@ export async function analyzeImageFile({
 export function buildPersonDetectionInstruction(imagePath) {
   return [
     imagePath
-      ? `Open and look carefully at the image file at: ${imagePath}`
-      : 'Look carefully at the attached image.',
-    'Do NOT generate, edit, copy or write any files. Do NOT call any image generation tool. Only locate people/characters in the image.',
-    '',
-    '请识别这张图片中所有清晰可见、可被替换的人物/角色主体（包括真人、二次元/插画角色、3D 角色、半身/特写/前景与后景人物）。',
-    '对每一个识别到的人物，输出：',
-    '- label：3-10 个中文字的简短称呼，方便区分（例如「上方光环男子」「前景黑衣牧师」「左侧穿白裙女孩」）。',
-    '- region：人物在画面中的空间方位描述（例如「画面上方居中」「画面下方前景」「画面左侧」）。',
-    '- bbox：该人物在画面中可见身体/轮廓的归一化矩形框 {"x":0~1,"y":0~1,"w":0~1,"h":0~1}，其中 x/y 为左上角占整图宽高的比例，w/h 为宽高比例。',
-    '- faceBbox：该人物头部与人脸区域的紧致归一化矩形框 {"x":0~1,"y":0~1,"w":0~1,"h":0~1}（若看不清人脸可为 null）。',
-    '',
-    '要求：',
-    '1. 准确数清人物数量（如果图里有 2 个人就必须标出 2 个，绝不漏标也绝不把同一个人拆成两个）。',
-    '2. 按从上到下、从左到右的自然视觉顺序排列；最多返回 6 个主要人物。',
-    '3. 若画面中完全没有任何人物或人形角色，返回 {"subjects":[]}。',
-    '',
-    'Respond with ONLY one valid JSON object, no markdown fences, no extra explanation:',
+      ? `Read image ${imagePath} immediately (1 tool call only).`
+      : 'Inspect the attached image directly.',
+    'FAST DETECTION ONLY: Do not think at length or explain. Locate every distinct visible person/character (human, anime, 3D, fantasy) up to 6, ordered top-to-bottom then left-to-right.',
+    'Return ONLY compact valid JSON (no markdown fences), normalized [0..1] coords (`bbox` = visible body/torso, `faceBbox` = head/face or null, `label` = 3-8字简短中文称呼, `region` = 方位). Empty image => {"subjects":[]}.',
     '{"subjects":[{"label":"...","region":"...","bbox":{"x":0.1,"y":0.1,"w":0.3,"h":0.4},"faceBbox":{"x":0.18,"y":0.12,"w":0.12,"h":0.12}}]}',
   ].join('\n');
 }
@@ -526,6 +702,9 @@ export async function detectPeopleInImage({
     assetsDir,
     signal,
     catalog,
+    fastMode: true,
+    maxImageSide: 512,
+    preferDirectImageCli: true,
   });
   return {
     subjects: result.subjects || [],

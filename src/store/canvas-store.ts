@@ -360,7 +360,8 @@ interface CanvasStoreState {
   detectNodeSubjects: (
     targetNodeId: string,
     sourceNodeId?: string,
-    assetId?: string | null
+    assetId?: string | null,
+    force?: boolean
   ) => Promise<void>;
   runNodes: (nodeIds?: string[]) => Promise<void>;
   cancelJob: (jobId: string) => Promise<void>;
@@ -2825,7 +2826,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
-  detectNodeSubjects: async (targetNodeId, sourceNodeId, assetId) => {
+  detectNodeSubjects: async (targetNodeId, sourceNodeId, assetId, force = false) => {
     const curState = get();
     const target = curState.nodes.find((n) => n.id === targetNodeId);
     if (!target || target.type !== 'generate') return;
@@ -2849,6 +2850,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     try {
       const res = await desktopClient.request<{
         ok: boolean;
+        cached?: boolean;
+        elapsedMs?: number;
         sourceAssetId: string;
         sourceUrl: string;
         subjects: DetectedPersonSubject[];
@@ -2857,6 +2860,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       }>('POST', '/api/board/detect-subjects', {
         sourceNodeId: effectiveSourceNodeId,
         assetId: effectiveAssetId,
+        force,
       });
 
       const subjects = Array.isArray(res.subjects) ? res.subjects : [];

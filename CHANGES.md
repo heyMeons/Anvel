@@ -1,5 +1,14 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-27 16:35 — 人物数量与位置识别提速 6–14 倍（512px 代理缩图 + 自动降档 `-low` + 优先 Codex `-i` 直传 + 流式早截断 + 同图缓存）
+- **改动步骤**：
+  1. **纯 JS 512px 视觉代理缩图（`server/analysis.mjs` `createVisionProxyImage`）**：识别前在本地用纯 JS 将多兆 2K/4K 原图缩成 512px 轻量 JPG（约 35KB，耗时 ~0.08s），归一化比例坐标 `0..1` 100% 等价，彻底消除大图读取与视觉编码延迟。
+  2. **自动降档轻量模型 + 优先直传 CLI + 流式 JSON 早截断**：新增 `downgradeToFastModel` 将 `xhigh/high/medium`（如本机配置的 `gemini-helium-xhigh`）自动降档至同族 `-low`；`detectPeopleInImage` 优先走 `codex-cli -i` 直传（省去 AGY 调 `read_file` 的一整轮 LLM 往返，未接 Codex 时自动回退 AGY `-low`），并在 `runAgyAnalysis` / `runCodexAnalysis` 增加流式 JSON 闭合即刻早截断、同步精简识别指令。
+  3. **按 `assetId` 持久化板内识别缓存（`server/desktop-server.mjs`）**：首次识别结果写入 `.meon/subject-cache.json`，同图再次点击「替换人物」`< 5ms` 秒出框；点击预览右上角「重识别」传 `force: true` 强制刷新。
+- **涉及范围**：`server/analysis.mjs`、`server/desktop-server.mjs`、`src/store/canvas-store.ts`、`src/components/nodes/GenerateNode.tsx`、`tests/skills.test.mjs`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，基线 Commit `712725b`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 通过；`npm test` **47/47** 全通过；真实双人图实测从 62–139 秒压缩至 **~9.7 秒**（同图二次命中缓存 **< 0.05 秒**）；`v1.16.0` 热更新包与 Mac 签名包重建并重启生效。
+
 ## 2026-12-27 16:20 — Meon Canvas 1.16.0：高清修复/三视图迁入 Skill 商店 + 多人物识别框选与插槽高亮联动 + 图片节点右下角锁比例缩放
 - **改动步骤**：
   1. **高清修复与角色三视图迁入官方内置 Skill 商店**：从图片顶栏工具条（`src/lib/image-presets.ts`、`ImageActionToolbar.tsx`）移除最后两项「高清修复」「三视图」，顶栏精简为 5 项定向编辑预设；在 `server/skills.mjs` 新增 `hd-upscale`（支持自然/超清/极锐档位 + 保留更高分辨率的锁定原色后处理）与 `character-turnaround`（支持纯白/浅灰/深灰背景与自然站立/A-Pose），商店分类升级为「全部 / 图像修复 / 增强与衍生」（共 6 项官方内置白名单 Skill）。

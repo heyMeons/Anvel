@@ -773,7 +773,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     title="重新识别原图中的人物位置"
                     onClick={(e) => {
                       e.stopPropagation();
-                      void detectNodeSubjects(id);
+                      void detectNodeSubjects(id, undefined, undefined, true);
                     }}
                   >
                     <RotateCw size={10} /> 重识别
