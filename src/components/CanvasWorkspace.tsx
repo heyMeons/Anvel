@@ -211,11 +211,20 @@ function FlowInner() {
             return;
           }
           if (dropNode.type === 'generate') {
+            const skillSupportsPersonSlot =
+              isFromSkill &&
+              (connectionState.fromNode.data?.skillId === 'expression-adjust' ||
+                Boolean(connectionState.fromNode.data?.supportsPersonSlot));
+            const allowDropSlot =
+              Boolean(dropSlotHandle) &&
+              (!isFromSkill ||
+                (skillSupportsPersonSlot &&
+                  String(dropSlotHandle).startsWith('slot-in-character-')));
             onConnect({
               source: fromId,
               sourceHandle: connectionState.fromHandle.id || (isFromSkill ? 'skill-out' : 'prompt-out'),
               target: dropNode.id,
-              targetHandle: isFromSkill ? 'any-in' : dropSlotHandle || 'any-in',
+              targetHandle: allowDropSlot && dropSlotHandle ? dropSlotHandle : 'any-in',
             });
             return;
           }
@@ -700,6 +709,8 @@ function FlowInner() {
         selectionOnDrag={!effectivePanMode}
         panOnScroll
         panOnDrag={effectivePanMode ? true : [1]}
+        zoomOnDoubleClick={false}
+        autoPanOnConnect={false}
         fitViewOptions={{ padding: 0.22 }}
         proOptions={{ hideAttribution: true }}
       >
