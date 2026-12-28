@@ -975,3 +975,174 @@ test('GET /api/fs/tree, POST /api/fs/toggle-pin sync pinned top-level projects a
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('POST /api/fs/move supports moving boards & folders across folders, to/from workspace root, collision handling & cycle guards', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-move-entry-'));
+  const server = await startDesktopServer({
+    workspaceDir: tmpDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+
+  try {
+    // 1. Setup folders & boards
+    const fA = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: '',
+      name: '项目A',
+    });
+    const fB = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: '',
+      name: '项目B',
+    });
+    const rootA = fA.json.created.path;
+    const rootB = fB.json.created.path;
+
+    const subA = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: rootA,
+      name: '分组一',
+    });
+    const subAPath = subA.json.created.path;
+
+    const b1 = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: subAPath,
+      name: '灵感画板',
+    });
+    const board1Path = b1.json.board.path;
+
+    // Upload an image into board1 and save a node so we verify asset URLs survive moves
+    const uploadRes = await fetch(
+      `${server.origin}/api/board/upload?board=${encodeURIComponent(board1Path)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'image/png',
+          'X-Canvas-Token': server.token,
+          'X-File-Name': encodeURIComponent('move-asset.png'),
+        },
+        body: SAMPLE_PNG,
+      }
+    );
+    assert.equal(uploadRes.status, 200);
+    const uploaded = await uploadRes.json();
+
+    await apiJson(server.origin, server.token, 'POST', '/api/board/save', {
+      path: board1Path,
+      nodes: [
+        {
+          id: 'img-1',
+          type: 'image',
+          position: { x: 40, y: 40 },
+          data: { title: '移动图', file: uploaded.file, url: uploaded.url },
+        },
+      ],
+      edges: [],
+    });
+
+    // Also create a same-named board inside 项目B to test collision disambiguation
+    const bCollision = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: rootB,
+      name: '灵感画板',
+    });
+    const collisionPath = bCollision.json.board.path;
+
+    // 2. Guard checks: cannot move folder into itself, into descendant, or into a board
+    const selfMove = await apiJson(server.origin, server.token, 'POST', '/api/fs/move', {
+      sourcePath: rootA,
+      targetPath: rootA,
+    });
+    assert.equal(selfMove.status, 400);
+
+    const descMove = await apiJson(server.origin, server.token, 'POST', '/api/fs/move', {
+      sourcePath: rootA,
+      targetPath: subAPath,
+    });
+    assert.equal(descMove.status, 400);
+
+    const intoBoard = await apiJson(server.origin, server.token, 'POST', '/api/fs/move', {
+      sourcePath: subAPath,
+      targetPath: collisionPath,
+    });
+    assert.equal(intoBoard.status, 400);
+
+    // No-op move into current parent
+    const noopMove = await apiJson(server.origin, server.token, 'POST', '/api/fs/move', {
+      sourcePath: board1Path,
+      targetPath: subAPath,
+    });
+    assert.equal(noopMove.status, 200);
+    assert.equal(noopMove.json.moved, false);
+    assert.equal(noopMove.json.nextPath, board1Path);
+
+    // 3. Move nested board1 into 项目B (collides with existing 灵感画板 -> disambiguated -2)
+    const moveToB = await apiJson(server.origin, server.token, 'POST', '/api/fs/move', {
+      sourcePath: board1Path,
+      targetPath: rootB,
+      currentDir: subAPath,
+    });
+    assert.equal(moveToB.status, 200);
+    assert.equal(moveToB.json.moved, true);
+    assert.ok(moveToB.json.nextPath.startsWith(`${rootB}/`));
+    assert.notEqual(moveToB.json.nextPath, collisionPath);
+    assert.equal(moveToB.json.boards.length, 0); // removed from subAPath
+
+    // Open moved board and verify node + asset URL rehydrated to new board path
+    const movedBoardPath = moveToB.json.nextPath;
+    const openedMoved = await apiJson(server.origin, server.token, 'POST', '/api/board/open', {
+      path: movedBoardPath,
+    });
+    assert.equal(openedMoved.status, 200);
+    assert.equal(openedMoved.json.canvas.nodes.length, 1);
+    const rehydratedUrl = openedMoved.json.canvas.nodes[0].data.url;
+    assert.ok(rehydratedUrl.includes(encodeURIComponent(movedBoardPath)));
+    const assetFetch = await fetch(rehydratedUrl);
+    assert.equal(assetFetch.status, 200);
+
+    // 4. Move nested board OUT to top-level workspace root (targetPath: '')
+    const moveToRoot = await apiJson(server.origin, server.token, 'POST', '/api/fs/move', {
+      sourcePath: movedBoardPath,
+      targetPath: '',
+      currentDir: rootB,
+    });
+    assert.equal(moveToRoot.status, 200);
+    assert.equal(moveToRoot.json.moved, true);
+    assert.ok(moveToRoot.json.nextPath.startsWith('root-'));
+    const promotedRootId = moveToRoot.json.nextPath;
+
+    const rootList = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    assert.ok(rootList.json.boards.some((b) => b.path === promotedRootId));
+
+    // 5. Move top-level standalone root board back INTO subAPath (removes root registry entry)
+    const moveRootBackIn = await apiJson(server.origin, server.token, 'POST', '/api/fs/move', {
+      sourcePath: promotedRootId,
+      targetPath: subAPath,
+      currentDir: '',
+    });
+    assert.equal(moveRootBackIn.status, 200);
+    assert.equal(moveRootBackIn.json.moved, true);
+    assert.ok(moveRootBackIn.json.nextPath.startsWith(`${subAPath}/`));
+    assert.ok(!moveRootBackIn.json.boards.some((b) => b.path === promotedRootId));
+
+    // 6. Move entire subfolder (分组一 with board inside) into 项目B
+    const moveFolder = await apiJson(server.origin, server.token, 'POST', '/api/fs/move', {
+      sourcePath: subAPath,
+      targetPath: rootB,
+      currentDir: rootA,
+    });
+    assert.equal(moveFolder.status, 200);
+    assert.equal(moveFolder.json.moved, true);
+    assert.equal(moveFolder.json.nextPath, `${rootB}/分组一`);
+
+    const subBList = await apiJson(
+      server.origin,
+      server.token,
+      'GET',
+      `/api/fs/list?path=${encodeURIComponent(moveFolder.json.nextPath)}`
+    );
+    assert.equal(subBList.status, 200);
+    assert.equal(subBList.json.boards.length, 1);
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

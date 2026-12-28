@@ -48,6 +48,15 @@ export interface GlassFolderCardProps {
   pinned?: boolean;
   onTogglePin?: () => void;
   workingCount?: number;
+  folderPath?: string;
+  draggable?: boolean;
+  isDragging?: boolean;
+  isDropTarget?: boolean;
+  onDragStart?: (e: React.DragEvent<HTMLDivElement>) => void;
+  onDragEnd?: (e: React.DragEvent<HTMLDivElement>) => void;
+  onDragOver?: (e: React.DragEvent<HTMLDivElement>) => void;
+  onDragLeave?: (e: React.DragEvent<HTMLDivElement>) => void;
+  onDrop?: (e: React.DragEvent<HTMLDivElement>) => void;
   labelPlacement?: 'bottom-left' | 'top-left' | 'top-right';
   onOpen?: () => void;
   width?: number;
@@ -458,6 +467,15 @@ export function GlassFolderCard({
   pinned = false,
   onTogglePin,
   workingCount = 0,
+  folderPath,
+  draggable = false,
+  isDragging = false,
+  isDropTarget = false,
+  onDragStart,
+  onDragEnd,
+  onDragOver,
+  onDragLeave,
+  onDrop,
   labelPlacement = 'bottom-left',
   onOpen,
   width = 276,
@@ -583,7 +601,21 @@ export function GlassFolderCard({
   const showBackImage = Boolean(image && !backImgFailed);
 
   return (
-    <div className="mc-gf-card-wrap">
+    <div
+      className={
+        'mc-gf-card-wrap' +
+        (isDragging ? ' is-dragging' : '') +
+        (isDropTarget ? ' is-drop-target' : '')
+      }
+      draggable={draggable}
+      data-folder-path={folderPath}
+      data-drop-target={isDropTarget ? 'true' : undefined}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragOver={onDragOver}
+      onDragLeave={onDragLeave}
+      onDrop={onDrop}
+    >
       <div
         ref={rootRef}
         className={'gf-root' + (className ? ' ' + className : '')}
@@ -592,6 +624,7 @@ export function GlassFolderCard({
         data-place={labelPlacement}
         data-menu-open={menuOpen || undefined}
         data-pinned={pinned || undefined}
+        data-drop-target={isDropTarget || undefined}
         style={{ width, height: (H + HEADROOM) * k, ...style }}
       >
         <div
@@ -670,10 +703,16 @@ export function GlassFolderCard({
                 <span className="gf-meta">{metaLine}</span>
               </div>
 
-              {workingCount > 0 && (
+              {workingCount > 0 && !isDropTarget && (
                 <div className="gf-working-pill" aria-label={`正在执行 ${workingCount} 个任务`}>
                   <span className="gf-working-dot" />
                   <span>工作中 · {workingCount}</span>
+                </div>
+              )}
+
+              {isDropTarget && (
+                <div className="gf-drop-pill" aria-hidden="true">
+                  <span>松开移入</span>
                 </div>
               )}
             </div>

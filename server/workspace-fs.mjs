@@ -69,6 +69,20 @@ function isInsideDir(parentDir, targetPath) {
   return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
+function moveDirSync(srcAbs, destAbs) {
+  try {
+    fs.renameSync(srcAbs, destAbs);
+    return;
+  } catch (err) {
+    if (!err || err.code !== 'EXDEV') throw err;
+  }
+  fs.cpSync(srcAbs, destAbs, { recursive: true, preserveTimestamps: true });
+  if (!fs.existsSync(destAbs)) {
+    throw createHttpError('跨卷移动文件夹失败：目标目录未成功写入', 500);
+  }
+  fs.rmSync(srcAbs, { recursive: true, force: true });
+}
+
 function isRealDirectory(dirPath) {
   try {
     if (!fs.existsSync(dirPath)) return false;
@@ -1019,6 +1033,163 @@ export class WorkspaceFs {
       folderRenamed,
       parentPath,
       ...this.listDir(parentPath, formatAssetUrl),
+    };
+  }
+
+  #clearParentCoverIfMatches(parentAbs, movedFolderName) {
+    if (!parentAbs || !movedFolderName) return;
+    const parentMeta = readFolderMeta(parentAbs);
+    const coverBoard = typeof parentMeta?.cover?.board === 'string' ? parentMeta.cover.board : '';
+    if (
+      coverBoard &&
+      (coverBoard === movedFolderName || coverBoard.startsWith(`${movedFolderName}/`))
+    ) {
+      try {
+        const nextMeta = { ...parentMeta };
+        delete nextMeta.cover;
+        writeFolderMeta(parentAbs, nextMeta);
+      } catch {
+        // non-fatal cover cleanup
+      }
+    }
+  }
+
+  /**
+   * Move a board or folder into another folder, or out to the top-level workspace root (targetFolderRelPath = '').
+   * Safely handles top-level roots in projects.json, cross-root moves, name collisions, and EXDEV cross-volume moves.
+   */
+  moveEntry(sourceRelPath, targetFolderRelPath = '', formatAssetUrl = null, { listPath = null } = {}) {
+    this.ensureWorkspaceDir();
+    const source = this.resolvePath(sourceRelPath, {
+      mustExist: true,
+      mustBeDir: true,
+      allowRoot: false,
+    });
+    const sourceNorm = source.normPath;
+    const targetNorm = normalizeRelPath(targetFolderRelPath ?? '');
+    const sourceParentPath = getParentRelPath(sourceNorm);
+    const sourceIsBoard = isBoardDir(source.absPath);
+    const sourceCanvasDoc = sourceIsBoard
+      ? readJsonSafe(path.join(source.absPath, CANVAS_FILENAME), null)
+      : null;
+    const sourceDisplayName =
+      (typeof sourceCanvasDoc?.name === 'string' && sourceCanvasDoc.name.trim()) ||
+      (source.isRootEntry ? source.root?.name : null) ||
+      path.basename(source.absPath);
+
+    const requestedListPath =
+      typeof listPath === 'string' ? normalizeRelPath(listPath) : sourceParentPath;
+
+    // No-op if already in the target folder
+    if (sourceParentPath === targetNorm) {
+      let targetName = '全部项目';
+      if (targetNorm) {
+        const t = this.resolvePath(targetNorm, { mustExist: true, mustBeDir: true, allowRoot: false });
+        targetName = t.isRootEntry ? t.root?.name || path.basename(t.absPath) : path.basename(t.absPath);
+      }
+      return {
+        moved: false,
+        kind: sourceIsBoard ? 'board' : 'folder',
+        name: sourceDisplayName,
+        sourcePath: sourceNorm,
+        nextPath: sourceNorm,
+        sourceParentPath,
+        targetParentPath: targetNorm,
+        targetName,
+        ...this.listDir(requestedListPath, formatAssetUrl),
+      };
+    }
+
+    const oldParentAbs = path.dirname(source.absPath);
+    const oldFolderName = path.basename(source.absPath);
+    const baseFolder = sanitizeSegmentName(oldFolderName, sourceIsBoard ? '画板' : '文件夹');
+
+    let nextPath = sourceNorm;
+    let targetName = '全部项目';
+
+    if (targetNorm) {
+      const target = this.resolvePath(targetNorm, {
+        mustExist: true,
+        mustBeDir: true,
+        allowRoot: false,
+      });
+      if (isBoardDir(target.absPath)) {
+        throw createHttpError('不能移动到画板内部，请选择目标文件夹', 400);
+      }
+      if (targetNorm === sourceNorm || targetNorm.startsWith(`${sourceNorm}/`)) {
+        throw createHttpError('不能将文件夹移动到自身或其子文件夹内', 400);
+      }
+
+      const realSrc = fs.realpathSync(source.absPath);
+      const realDst = fs.realpathSync(target.absPath);
+      if (
+        canonicalForCompare(realSrc) === canonicalForCompare(realDst) ||
+        isInsideDir(realSrc, realDst)
+      ) {
+        throw createHttpError('不能将文件夹移动到自身或其子文件夹内', 400);
+      }
+      if (canonicalForCompare(path.dirname(realSrc)) === canonicalForCompare(realDst)) {
+        throw createHttpError('该项目已位于目标文件夹的同一磁盘位置', 400);
+      }
+
+      const { folderName, absDir: destAbs } = this.#pickUniqueChildDir(target.absPath, baseFolder);
+      moveDirSync(source.absPath, destAbs);
+
+      if (source.isRootEntry && source.root) {
+        // Read raw registry before pruning because source.absPath has just moved
+        const { roots: rawRoots } = this.#readRawRegistry();
+        const updatedRoots = rawRoots
+          .filter((r) => r.id !== source.root.id)
+          .map((r) => {
+            if (isInsideDir(realSrc, r.dirPath)) {
+              const relInside = path.relative(realSrc, r.dirPath);
+              return { ...r, dirPath: path.resolve(destAbs, relInside) };
+            }
+            return r;
+          });
+        this.#saveRegistry(updatedRoots);
+      } else {
+        this.#clearParentCoverIfMatches(oldParentAbs, oldFolderName);
+      }
+
+      nextPath = `${targetNorm}/${folderName}`;
+      targetName = target.isRootEntry
+        ? target.root?.name || path.basename(target.absPath)
+        : path.basename(target.absPath);
+    } else {
+      // Moving a nested board or folder out to the top-level workspace root
+      const { absDir: destAbs } = this.#pickUniqueChildDir(this.workspaceDir, baseFolder);
+      moveDirSync(source.absPath, destAbs);
+      this.#clearParentCoverIfMatches(oldParentAbs, oldFolderName);
+      const { entry } = this.#registerRoot(destAbs, sourceDisplayName);
+      nextPath = entry.id;
+      targetName = '全部项目';
+    }
+
+    let safeListPath = requestedListPath;
+    if (safeListPath === sourceNorm) {
+      safeListPath = nextPath;
+    } else if (safeListPath.startsWith(`${sourceNorm}/`)) {
+      safeListPath = `${nextPath}${safeListPath.slice(sourceNorm.length)}`;
+    }
+
+    let listPayload;
+    try {
+      listPayload = this.listDir(safeListPath, formatAssetUrl);
+    } catch {
+      listPayload = this.listDir(targetNorm, formatAssetUrl);
+    }
+
+    return {
+      moved: true,
+      kind: sourceIsBoard ? 'board' : 'folder',
+      name: sourceDisplayName,
+      sourcePath: sourceNorm,
+      nextPath,
+      sourceParentPath,
+      targetParentPath: targetNorm,
+      targetName,
+      ...listPayload,
     };
   }
 

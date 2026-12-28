@@ -343,11 +343,15 @@ interface CanvasStoreState {
   createBoard: (name: string, parentPath?: string, baseDir?: string) => Promise<ActionResult>;
   importRoot: (dirPath?: string) => Promise<ActionResult & { alreadyExisted?: boolean }>;
   convertFolderToBoard: (dirPath?: string) => Promise<ActionResult>;
-  openBoard: (boardPath: string) => Promise<void>;
+  openBoard: (boardPath: string, options?: { skipFlush?: boolean }) => Promise<void>;
   syncBoardFiles: () => Promise<void>;
   setBoardCover: (file: string) => Promise<void>;
   setFolderCoverFromBoard: (boardPath: string) => Promise<void>;
   renameEntry: (entryPath: string, name: string) => Promise<ActionResult>;
+  moveEntry: (
+    sourcePath: string,
+    targetFolderPath: string
+  ) => Promise<ActionResult & { nextPath?: string; moved?: boolean }>;
   deleteEntry: (entryPath: string, deleteFromDisk?: boolean) => Promise<ActionResult>;
   backToFolder: () => Promise<void>;
   changeWorkspaceDir: (dirPath?: string) => Promise<void>;
@@ -1905,7 +1909,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
-  openBoard: async (boardPath) => {
+  openBoard: async (boardPath, options) => {
     const state = get();
     const matchedName =
       state.boards.find((b) => b.path === boardPath)?.name ||
@@ -1914,7 +1918,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       '画板';
     const seq = ++boardTransitionSeq;
     const startedAt = Date.now();
-    if (state.view === 'canvas' && state.activeBoard) {
+    if (!options?.skipFlush && state.view === 'canvas' && state.activeBoard) {
       await flushSaveNow(get()).catch(() => {});
     }
     set({
@@ -2041,8 +2045,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       >('POST', '/api/fs/rename', { path: entryPath, name: name.trim() });
       get().applyFsListPayload(payload);
       if (isActiveBoard && payload.nextPath) {
+        clearPendingSave();
         if (get().view === 'canvas') {
-          await get().openBoard(payload.nextPath);
+          await get().openBoard(payload.nextPath, { skipFlush: true });
         }
       }
       get().pushToast('success', `已重命名为「${name.trim()}」`);
@@ -2050,6 +2055,111 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       get().pushToast('error', `重命名失败: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  },
+
+  moveEntry: async (sourcePath, targetFolderPath) => {
+    const cleanSource = String(sourcePath || '').replace(/\/+$/, '');
+    const cleanTarget = String(targetFolderPath || '').replace(/\/+$/, '');
+    if (!cleanSource) return { ok: false, error: '无效的源路径' };
+
+    const activeBoard = get().activeBoard;
+    const affectsActiveBoard = Boolean(
+      activeBoard &&
+        (activeBoard.path === cleanSource || activeBoard.path.startsWith(`${cleanSource}/`))
+    );
+    if (affectsActiveBoard) {
+      await flushSaveNow(get()).catch(() => {});
+    }
+
+    try {
+      const payload = await desktopClient.request<
+        FsListPayload & {
+          moved: boolean;
+          kind: 'folder' | 'board';
+          name: string;
+          sourcePath: string;
+          nextPath: string;
+          sourceParentPath: string;
+          targetParentPath: string;
+          targetName: string;
+        }
+      >('POST', '/api/fs/move', {
+        sourcePath: cleanSource,
+        targetPath: cleanTarget,
+        currentDir: get().currentDirPath,
+      });
+
+      if (!payload.moved) {
+        return { ok: true, nextPath: payload.nextPath, moved: false };
+      }
+
+      const remapPath = (p: string): string => {
+        if (p === cleanSource) return payload.nextPath;
+        if (p.startsWith(`${cleanSource}/`)) {
+          return `${payload.nextPath}${p.slice(cleanSource.length)}`;
+        }
+        return p;
+      };
+
+      get().applyFsListPayload(payload);
+
+      // Remap expanded folder paths, unread badges & board activities, and auto-expand destination ancestors
+      set((state) => {
+        const nextExpanded: Record<string, boolean> = {};
+        for (const [k, v] of Object.entries(state.expandedFolderPaths)) {
+          if (v) nextExpanded[remapPath(k)] = true;
+        }
+        if (cleanTarget) {
+          const segs = cleanTarget.split('/').filter(Boolean);
+          let acc = '';
+          for (const seg of segs) {
+            acc = acc ? `${acc}/${seg}` : seg;
+            nextExpanded[acc] = true;
+          }
+        }
+
+        const nextUnread: typeof state.unreadCompletedBoards = {};
+        for (const [k, v] of Object.entries(state.unreadCompletedBoards)) {
+          nextUnread[remapPath(k)] = v;
+        }
+
+        const nextActs: typeof state.boardActivities = {};
+        for (const [k, v] of Object.entries(state.boardActivities)) {
+          const nk = remapPath(k);
+          nextActs[nk] = nk === k ? v : { ...v, boardPath: nk };
+        }
+
+        return {
+          expandedFolderPaths: nextExpanded,
+          unreadCompletedBoards: nextUnread,
+          boardActivities: nextActs,
+        };
+      });
+
+      if (affectsActiveBoard && activeBoard) {
+        clearPendingSave();
+        const nextActivePath = remapPath(activeBoard.path);
+        if (get().view === 'canvas') {
+          await get().openBoard(nextActivePath, { skipFlush: true });
+        } else {
+          set((s) => ({
+            activeBoard: s.activeBoard ? { ...s.activeBoard, path: nextActivePath } : null,
+          }));
+        }
+      }
+
+      get().pushToast(
+        'success',
+        payload.targetParentPath
+          ? `已将「${payload.name}」移入「${payload.targetName}」`
+          : `已将「${payload.name}」移至「全部项目」根目录`
+      );
+      return { ok: true, nextPath: payload.nextPath, moved: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushToast('error', `移动失败: ${msg}`);
       return { ok: false, error: msg };
     }
   },

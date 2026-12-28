@@ -272,6 +272,15 @@ export async function startDesktopServer({
     );
   }
 
+  function findActiveRuntimeInSubtree(prefixPath) {
+    for (const [key, rt] of boardRuntimes.entries()) {
+      if ((key === prefixPath || key.startsWith(`${prefixPath}/`)) && isRuntimeActive(rt)) {
+        return { path: key, name: rt.boardName || key.split('/').pop() || '画板' };
+      }
+    }
+    return null;
+  }
+
   function pruneIdleRuntimes() {
     if (boardRuntimes.size <= MAX_IDLE_RUNTIMES) return;
     const idleEntries = Array.from(boardRuntimes.entries())
@@ -842,6 +851,55 @@ export async function startDesktopServer({
         emitBoardsActivity();
         sendJson(req, res, 200, {
           ...renamed,
+          tree: workspaceFs.buildTree(formatBoardAssetUrl),
+          config: configStore.getConfig(),
+          providers: getProviderCatalog(configStore),
+          runtimeInfo: buildRuntimeInfo(),
+        });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/fs/move') {
+        const body = await readJsonBody(req);
+        const normSource = normalizeRelPath(body.sourcePath || body.path);
+        if (!normSource) throw createHttpError('不能移动工作空间根目录', 400);
+        const normTarget = normalizeRelPath(body.targetPath ?? body.targetDir ?? '');
+        const currentDir =
+          body.currentDir !== undefined && body.currentDir !== null
+            ? normalizeRelPath(String(body.currentDir))
+            : null;
+
+        const busy = findActiveRuntimeInSubtree(normSource);
+        if (busy) {
+          throw createHttpError(`「${busy.name}」正在执行后台任务，请等待完成后再移动`, 409);
+        }
+
+        const prevActive = activeBoardPath;
+        const isActiveTarget = prevActive === normSource;
+        const isActiveAncestor = Boolean(prevActive && prevActive.startsWith(`${normSource}/`));
+        const isSameParent = getParentRelPath(normSource) === normTarget;
+
+        if (!isSameParent) {
+          disposeSubtreeRuntimes(normSource);
+        }
+
+        const moved = workspaceFs.moveEntry(normSource, normTarget, formatBoardAssetUrl, {
+          listPath: currentDir,
+        });
+
+        if (moved.moved) {
+          if (isActiveTarget) {
+            getOrCreateBoardRuntime(moved.nextPath, { setActive: true, force: true });
+          } else if (isActiveAncestor && prevActive) {
+            const suffix = prevActive.slice(normSource.length);
+            getOrCreateBoardRuntime(`${moved.nextPath}${suffix}`, { setActive: true, force: true });
+          }
+          emitWorkspaceUpdated('move');
+          emitBoardsActivity();
+        }
+
+        sendJson(req, res, 200, {
+          ...moved,
           tree: workspaceFs.buildTree(formatBoardAssetUrl),
           config: configStore.getConfig(),
           providers: getProviderCatalog(configStore),

@@ -1,4 +1,12 @@
-import { Fragment, useEffect, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useState,
+  type DragEvent as ReactDragEvent,
+  type FormEvent,
+  type MouseEvent as ReactMouseEvent,
+} from 'react';
 import {
   Check,
   ChevronRight,
@@ -22,6 +30,15 @@ import {
   X,
 } from 'lucide-react';
 import { desktopClient } from '../lib/desktop-client';
+import {
+  canDropEntryIntoFolder,
+  getActiveDraggedEntry,
+  isWorkspaceEntryDrag,
+  readDraggedEntry,
+  setActiveDraggedEntry,
+  writeDraggedEntry,
+  type DraggedWorkspaceEntry,
+} from '../lib/entry-dnd';
 import { formatShortcut } from '../lib/shortcuts';
 import { useCanvasStore } from '../store/canvas-store';
 import type { BoardSummary, FolderSummary } from '../types';
@@ -32,6 +49,7 @@ import {
   type FolderFile,
 } from './GlassFolderCard';
 import { AnvelMark } from './MeonMark';
+import { MoveEntryModal } from './MoveEntryModal';
 
 const FOLDER_ART_CYCLE_LIGHT: readonly (ArtPreset | 'none')[] = [
   'aurora',
@@ -131,6 +149,7 @@ export function ProjectHub() {
   const openBoard = useCanvasStore((s) => s.openBoard);
   const setFolderCoverFromBoard = useCanvasStore((s) => s.setFolderCoverFromBoard);
   const renameEntry = useCanvasStore((s) => s.renameEntry);
+  const moveEntry = useCanvasStore((s) => s.moveEntry);
   const deleteEntry = useCanvasStore((s) => s.deleteEntry);
   const changeWorkspaceDir = useCanvasStore((s) => s.changeWorkspaceDir);
   const openInFileManager = useCanvasStore((s) => s.openInFileManager);
@@ -155,6 +174,19 @@ export function ProjectHub() {
     screenX: number;
     screenY: number;
   } | null>(null);
+  const [draggingEntry, setDraggingEntry] = useState<DraggedWorkspaceEntry | null>(null);
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const [moveModalSource, setMoveModalSource] = useState<{
+    path: string;
+    name: string;
+    kind: 'folder' | 'board';
+  } | null>(null);
+
+  const resetHubDragState = useCallback(() => {
+    setActiveDraggedEntry(null);
+    setDraggingEntry(null);
+    setDropTargetPath(null);
+  }, []);
 
   useEffect(() => {
     if (!boardContextMenu) return;
@@ -429,10 +461,13 @@ export function ProjectHub() {
         : `空文件夹 · ${formatRelativeTime(folder.updatedAt)}`;
 
     const workingCount = countWorkingUnderPath(folder.path);
+    const isDraggingThis = draggingEntry?.path === folder.path;
+    const isDropTargetThis = dropTargetPath === folder.path;
 
     return (
       <GlassFolderCard
         key={`folder:${folder.path}`}
+        folderPath={folder.path}
         label={folder.name}
         meta={metaText}
         submeta={entryIsRoot ? compactLocation(folder.dirPath) : undefined}
@@ -446,6 +481,50 @@ export function ProjectHub() {
         pinned={Boolean(entryIsRoot && folder.pinned)}
         onTogglePin={entryIsRoot ? () => void togglePinRoot(folder.path) : undefined}
         workingCount={workingCount}
+        draggable={!modalMode && !moveModalSource}
+        isDragging={isDraggingThis}
+        isDropTarget={isDropTargetThis}
+        onDragStart={(e) => {
+          if (modalMode || moveModalSource) {
+            e.preventDefault();
+            return;
+          }
+          setBoardContextMenu(null);
+          const entry: DraggedWorkspaceEntry = {
+            path: folder.path,
+            kind: 'folder',
+            name: folder.name,
+          };
+          writeDraggedEntry(e.dataTransfer, entry);
+          setDraggingEntry(entry);
+        }}
+        onDragEnd={resetHubDragState}
+        onDragOver={(e) => {
+          if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+          const dragged = getActiveDraggedEntry();
+          if (dragged && !canDropEntryIntoFolder(dragged, folder.path)) {
+            if (dropTargetPath === folder.path) setDropTargetPath(null);
+            return;
+          }
+          e.preventDefault();
+          e.stopPropagation();
+          e.dataTransfer.dropEffect = 'move';
+          if (dropTargetPath !== folder.path) setDropTargetPath(folder.path);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          if (dropTargetPath === folder.path) setDropTargetPath(null);
+        }}
+        onDrop={(e) => {
+          if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const dragged = readDraggedEntry(e.dataTransfer);
+          resetHubDragState();
+          if (dragged && canDropEntryIntoFolder(dragged, folder.path)) {
+            void moveEntry(dragged.path, folder.path);
+          }
+        }}
         width={276}
         appear={false}
         onOpen={() => void listDir(folder.path)}
@@ -459,6 +538,11 @@ export function ProjectHub() {
                 },
               ]
             : []),
+          {
+            label: '移动到…',
+            onSelect: () =>
+              setMoveModalSource({ path: folder.path, name: folder.name, kind: 'folder' }),
+          },
           {
             label: desktopClient.platform === 'darwin' ? '在访达中显示' : '打开本地目录',
             onSelect: () => void openInFileManager(folder.dirPath),
@@ -489,11 +573,30 @@ export function ProjectHub() {
     const isParentFolderCover = Boolean(!entryIsRoot && folderCoverBoardPath === board.path);
     const boardAct = boardActivities[board.path];
     const isWorking = Boolean(boardAct && boardAct.totalActive > 0);
+    const isDraggingThis = draggingEntry?.path === board.path;
     return (
       <article
         key={`board:${board.path}`}
-        className={`mc-project-card ${board.pinned ? 'is-pinned' : ''}`}
+        className={`mc-project-card ${board.pinned ? 'is-pinned' : ''} ${
+          isDraggingThis ? 'is-dragging' : ''
+        }`}
+        draggable={!modalMode && !moveModalSource}
         data-board-path={board.path}
+        onDragStart={(e: ReactDragEvent<HTMLElement>) => {
+          if (modalMode || moveModalSource) {
+            e.preventDefault();
+            return;
+          }
+          setBoardContextMenu(null);
+          const entry: DraggedWorkspaceEntry = {
+            path: board.path,
+            kind: 'board',
+            name: board.name,
+          };
+          writeDraggedEntry(e.dataTransfer, entry);
+          setDraggingEntry(entry);
+        }}
+        onDragEnd={resetHubDragState}
         onClick={() => void openBoard(board.path)}
         onContextMenu={(e) => handleBoardContextMenu(e, board)}
       >
@@ -593,6 +696,10 @@ export function ProjectHub() {
           <nav className="mc-breadcrumbs" aria-label="目录层级">
             {breadcrumbs.map((crumb, idx) => {
               const isLast = idx === breadcrumbs.length - 1;
+              const isDropEligible = Boolean(
+                !isLast && draggingEntry && canDropEntryIntoFolder(draggingEntry, crumb.path)
+              );
+              const isCrumbDropTarget = !isLast && dropTargetPath === crumb.path;
               return (
                 <Fragment key={crumb.path || '__root__'}>
                   {idx > 0 && <ChevronRight size={13} className="mc-breadcrumb-sep" aria-hidden="true" />}
@@ -603,8 +710,40 @@ export function ProjectHub() {
                   ) : (
                     <button
                       type="button"
-                      className="mc-breadcrumb-btn"
+                      className={`mc-breadcrumb-btn ${isDropEligible ? 'is-drop-eligible' : ''} ${
+                        isCrumbDropTarget ? 'is-drop-target' : ''
+                      }`}
+                      data-breadcrumb-path={crumb.path || '__root__'}
+                      data-drop-target={isCrumbDropTarget ? 'true' : undefined}
+                      title={
+                        isDropEligible
+                          ? `松开移入「${crumb.name}」`
+                          : `返回 ${crumb.name}`
+                      }
                       onClick={() => void listDir(crumb.path)}
+                      onDragOver={(e) => {
+                        if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+                        const dragged = getActiveDraggedEntry();
+                        if (dragged && !canDropEntryIntoFolder(dragged, crumb.path)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = 'move';
+                        if (dropTargetPath !== crumb.path) setDropTargetPath(crumb.path);
+                      }}
+                      onDragLeave={(e) => {
+                        if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                        if (dropTargetPath === crumb.path) setDropTargetPath(null);
+                      }}
+                      onDrop={(e) => {
+                        if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const dragged = readDraggedEntry(e.dataTransfer);
+                        resetHubDragState();
+                        if (dragged && canDropEntryIntoFolder(dragged, crumb.path)) {
+                          void moveEntry(dragged.path, crumb.path);
+                        }
+                      }}
                     >
                       {crumb.name}
                     </button>
@@ -963,6 +1102,22 @@ export function ProjectHub() {
             <button
               type="button"
               className="nc-context-item"
+              data-action="hub-move-board"
+              onClick={() => {
+                setBoardContextMenu(null);
+                setMoveModalSource({
+                  path: targetBoard.path,
+                  name: targetBoard.name,
+                  kind: 'board',
+                });
+              }}
+            >
+              <span className="nc-context-item-main">移动到…</span>
+            </button>
+
+            <button
+              type="button"
+              className="nc-context-item"
               onClick={() => {
                 setBoardContextMenu(null);
                 openRenameModal(targetBoard);
@@ -986,6 +1141,23 @@ export function ProjectHub() {
           </div>
         );
       })()}
+
+      {draggingEntry && (
+        <div className="mc-hub-drag-hint nc-glass" role="status" aria-live="polite">
+          <FolderInput size={13} />
+          <span>
+            正在移动「{draggingEntry.name}」· 拖至任意文件夹卡片
+            {!isRoot ? '或顶部路径' : ''}即可移入
+          </span>
+        </div>
+      )}
+
+      {moveModalSource && (
+        <MoveEntryModal
+          source={moveModalSource}
+          onClose={() => setMoveModalSource(null)}
+        />
+      )}
 
       {modalMode && (
         <div

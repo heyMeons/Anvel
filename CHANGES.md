@@ -1,5 +1,15 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-28 18:06 — Anvel 1.19.1：侧边栏目录树与完整文件夹管理页拖拽移动画板/文件夹（含面包屑回拖与「移动到…」选择器）
+- **改动步骤**：
+  1. **后端目录移动引擎与运行中保护（`server/workspace-fs.mjs`、`server/desktop-server.mjs`）**：新增 `WorkspaceFs.moveEntry` 与 `POST /api/fs/move`，打通「嵌套项↔任意文件夹」「顶级根项→文件夹」「嵌套项→根目录（自动登记 `projects.json`）」与「文件夹整目录嵌套移动」全路径；内置逻辑与物理 `realpath` 防自循环校验、重名自动消歧（`-2`）、跨卷 `EXDEV` 拷贝回退、原父文件夹封面指针清理及后台运行中任务 409 冲突保护。
+  2. **前端拖拽校验模块、Store 路径同步与通用选择器（`src/lib/entry-dnd.ts`、`src/store/canvas-store.ts`、`src/components/MoveEntryModal.tsx`）**：新增 `application/x-anvel-entry` 跨组件拖拽状态与合法性校验；在 Store 新增 `moveEntry`（无缝重映射 `activeBoard`、已展开目录、未读产出标记与活动状态，并在调用 `openBoard` 时支持 `skipFlush` 消除移动/重命名当前画板瞬间的旧路径 404 自动保存竞态）；新增可复用 `<MoveEntryModal />` 目录树弹窗。
+  3. **侧边栏目录树与完整文件夹页拖拽交互（`src/components/WorkspaceSidebar.tsx`、`src/components/GlassFolderCard.tsx`、`src/components/ProjectHub.tsx`、`src/components/CanvasWorkspace.tsx`、`src/styles/app.css`）**：侧边栏所有画板与文件夹行支持拖入任意目录（悬停折叠目录 520ms 自动弹簧展开、拖出嵌套项时显示根目录落点条、空目录与同级子项均平滑承接）；完整文件夹页支持画板/文件夹卡片拖入 3D 玻璃文件夹（悬停倾开前板并浮现「松开移入」提示）与拖至顶部祖先面包屑移回上级/根目录；两侧菜单均新增「移动到…」入口，画布拖拽监听排除工作区条目拖拽防误触。
+  - **自主假设**：遵循项目版本号管理规范，因 `v1.19.0` 已推送远端发布，本次新增能力本地递增至 `1.19.1` 并同步写入 `release-notes.json`；仅打本地检查点提交，未推送远端或发布新标签。
+- **涉及范围**：`server/workspace-fs.mjs`、`server/desktop-server.mjs`、`src/lib/entry-dnd.ts`（新增）、`src/components/MoveEntryModal.tsx`（新增）、`src/store/canvas-store.ts`、`src/components/WorkspaceSidebar.tsx`、`src/components/GlassFolderCard.tsx`、`src/components/ProjectHub.tsx`、`src/components/CanvasWorkspace.tsx`、`src/styles/app.css`、`tests/desktop-server.test.mjs`、`package.json`、`release-notes.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，改动前基线 Commit `97dd8f8`（`v1.19.0`；本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build`（0 TS 错误，`dist/app.html` 单文件构建通过）与全量 `npm test` **59/59** 通过（含 `POST /api/fs/move` 跨目录、根目录升降级、重名消歧、资源重水合与防环单测）；真实 Chromium 浏览器实测 ProjectHub 卡片拖入文件夹、面包屑回拖根目录、文件夹拖入文件夹、侧边栏画板/当前打开画板跨项目拖拽及「移动到…」弹窗全程 0 控制台报错。
+
 ## 2026-12-28 17:30 — Anvel 1.19.0：左侧可折叠拖宽树状目录、多画板并发工作引擎、画布/图库双视图、首页与侧边栏同步置顶及左右双栏设置页（含关于页）
 - **改动步骤**：
   1. **后端多画板并发引擎、目录树与置顶持久化（`server/workspace-fs.mjs`、`server/desktop-server.mjs`、`server/analysis.mjs`、`server/agent-chat.mjs`）**：在 `projects.json` 顶级项目条目持久化 `pinned` / `pinnedAt`，新增 `GET /api/fs/tree` 与 `POST /api/fs/toggle-pin`；将服务端单活跃画板重构为 `boardRuntimes` 隔离运行时池（切换画板不再中止其他画板正在执行的生图、画面分析与 Agent 对话，按 `boardPath` 隔离全部 API 与 SSE 广播，新增 `boards:activity` / `workspace:updated` 实时推送，`GET /api/activity` 汇总全部后台画板）。

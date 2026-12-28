@@ -30,6 +30,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { computeSmartSnap, type AlignmentGuide, type NodeRect } from '../lib/alignment';
+import { isWorkspaceEntryDrag } from '../lib/entry-dnd';
 import { EMPTY_MEDIA_HEIGHT, GRID_SIZE, NODE_WIDTH, snapPosition } from '../lib/grid';
 import { formatShortcut } from '../lib/shortcuts';
 import {
@@ -701,7 +702,10 @@ function FlowInner() {
       className="nc-canvas-wrap"
       data-connecting={isConnecting ? 'true' : undefined}
       style={{ cursor: effectivePanMode ? 'grab' : undefined }}
-      onDragOver={(e) => e.preventDefault()}
+      onDragOver={(e) => {
+        if (isWorkspaceEntryDrag(e.dataTransfer)) return;
+        e.preventDefault();
+      }}
       onDrop={handleCanvasDrop}
       onClick={() => {
         if (contextMenu) setContextMenu(null);

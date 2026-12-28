@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
@@ -33,10 +34,20 @@ import {
   X,
 } from 'lucide-react';
 import { desktopClient } from '../lib/desktop-client';
+import {
+  canDropEntryIntoFolder,
+  getActiveDraggedEntry,
+  getParentEntryPath,
+  isWorkspaceEntryDrag,
+  readDraggedEntry,
+  setActiveDraggedEntry,
+  writeDraggedEntry,
+} from '../lib/entry-dnd';
 import { formatShortcut } from '../lib/shortcuts';
 import { useCanvasStore } from '../store/canvas-store';
 import type { BoardActivitySummary, WorkspaceTreeNode } from '../types';
 import { AnvelMark } from './MeonMark';
+import { MoveEntryModal } from './MoveEntryModal';
 
 type SidebarModalState =
   | { mode: 'create-root'; kind: 'folder' | 'board' }
@@ -156,6 +167,7 @@ export function WorkspaceSidebar() {
   const createBoard = useCanvasStore((s) => s.createBoard);
   const importRoot = useCanvasStore((s) => s.importRoot);
   const renameEntry = useCanvasStore((s) => s.renameEntry);
+  const moveEntry = useCanvasStore((s) => s.moveEntry);
   const deleteEntry = useCanvasStore((s) => s.deleteEntry);
   const openInFileManager = useCanvasStore((s) => s.openInFileManager);
   const toggleSettings = useCanvasStore((s) => s.toggleSettings);
@@ -177,8 +189,36 @@ export function WorkspaceSidebar() {
   const [deleteFromDisk, setDeleteFromDisk] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [draggingPath, setDraggingPath] = useState<string | null>(null);
+  const [draggingNested, setDraggingNested] = useState(false);
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+  const [moveModalSource, setMoveModalSource] = useState<{
+    path: string;
+    name: string;
+    kind: 'folder' | 'board';
+  } | null>(null);
 
   const createMenuRef = useRef<HTMLDivElement | null>(null);
+  const springTimerRef = useRef<number | null>(null);
+  const springTargetRef = useRef<string | null>(null);
+
+  const clearSpringTimer = useCallback(() => {
+    if (springTimerRef.current !== null) {
+      window.clearTimeout(springTimerRef.current);
+      springTimerRef.current = null;
+    }
+    springTargetRef.current = null;
+  }, []);
+
+  const resetDragState = useCallback(() => {
+    clearSpringTimer();
+    setActiveDraggedEntry(null);
+    setDraggingPath(null);
+    setDraggingNested(false);
+    setDropTargetPath(null);
+  }, [clearSpringTimer]);
+
+  useEffect(() => clearSpringTimer, [clearSpringTimer]);
 
   useEffect(() => {
     void fetchWorkspaceTree();
@@ -564,16 +604,102 @@ export function WorkspaceSidebar() {
         : [];
 
     const indentPx = 10 + depth * 15;
+    const isDraggingSelf = draggingPath === node.path;
+    const isDropHighlighted = isFolder && dropTargetPath === node.path;
+    const resolvedTargetFolder = isFolder ? node.path : getParentEntryPath(node.path);
+
+    const handleRowDragStart = (e: ReactDragEvent<HTMLDivElement>) => {
+      if (modal || moveModalSource) {
+        e.preventDefault();
+        return;
+      }
+      e.stopPropagation();
+      setRowMenu(null);
+      writeDraggedEntry(e.dataTransfer, {
+        path: node.path,
+        kind: node.kind,
+        name: node.name,
+      });
+      setDraggingPath(node.path);
+      setDraggingNested(node.path.includes('/'));
+    };
+
+    const handleRowDragOver = (e: ReactDragEvent<HTMLDivElement>) => {
+      if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+      const dragged = getActiveDraggedEntry();
+      if (dragged && !canDropEntryIntoFolder(dragged, resolvedTargetFolder)) {
+        if (dropTargetPath === resolvedTargetFolder) {
+          setDropTargetPath(null);
+        }
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'move';
+      if (dropTargetPath !== resolvedTargetFolder) {
+        setDropTargetPath(resolvedTargetFolder);
+      }
+
+      // Spring-open collapsed folders after hovering 520ms (Finder-style)
+      if (isFolder && !expanded) {
+        const key = `${section}:${node.path}`;
+        if (springTargetRef.current !== key) {
+          clearSpringTimer();
+          springTargetRef.current = key;
+          springTimerRef.current = window.setTimeout(() => {
+            if (section === 'pinned') {
+              setPinnedExpanded((prev) => ({ ...prev, [node.path]: true }));
+            } else {
+              useCanvasStore.getState().setFolderExpanded(node.path, true);
+            }
+            springTimerRef.current = null;
+            springTargetRef.current = null;
+          }, 520);
+        }
+      } else {
+        clearSpringTimer();
+      }
+    };
+
+    const handleRowDragLeave = (e: ReactDragEvent<HTMLDivElement>) => {
+      if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+      if (springTargetRef.current === `${section}:${node.path}`) {
+        clearSpringTimer();
+      }
+      if (dropTargetPath === resolvedTargetFolder) {
+        setDropTargetPath(null);
+      }
+    };
+
+    const handleRowDrop = (e: ReactDragEvent<HTMLDivElement>) => {
+      if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const dragged = readDraggedEntry(e.dataTransfer);
+      resetDragState();
+      if (dragged && canDropEntryIntoFolder(dragged, resolvedTargetFolder)) {
+        void moveEntry(dragged.path, resolvedTargetFolder);
+      }
+    };
 
     return (
       <div key={`${section}:${node.path}`} className="mc-tree-branch">
         <div
           className={`mc-tree-row ${isActive ? 'is-active' : ''} ${
             isFolder ? 'is-folder' : 'is-board'
-          } ${section === 'pinned' && depth === 0 ? 'is-pinned-root' : ''}`}
+          } ${section === 'pinned' && depth === 0 ? 'is-pinned-root' : ''} ${
+            isDraggingSelf ? 'is-dragging' : ''
+          } ${isDropHighlighted ? 'is-drop-target' : ''}`}
           style={{ paddingLeft: indentPx }}
+          draggable={!modal && !moveModalSource}
           data-tree-path={node.path}
           data-tree-kind={node.kind}
+          data-drop-target={isDropHighlighted ? 'true' : undefined}
+          onDragStart={handleRowDragStart}
+          onDragEnd={resetDragState}
+          onDragOver={handleRowDragOver}
+          onDragLeave={handleRowDragLeave}
+          onDrop={handleRowDrop}
           onContextMenu={(e) => openRowMenu(e, node)}
           onClick={() => {
             if (isFolder) {
@@ -627,7 +753,9 @@ export function WorkspaceSidebar() {
 
           {/* Status indicator / count (switches smoothly with hover actions) */}
           <span className="mc-tree-trail">
-            {isFolder ? (
+            {isDropHighlighted ? (
+              <span className="mc-tree-drop-pill">移入</span>
+            ) : isFolder ? (
               subStats && subStats.workingCount > 0 ? (
                 <span
                   className="mc-tree-status is-working"
@@ -707,6 +835,25 @@ export function WorkspaceSidebar() {
                 type="button"
                 className="mc-tree-empty-hint"
                 style={{ paddingLeft: indentPx + 24 }}
+                onDragOver={(e) => {
+                  if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+                  const dragged = getActiveDraggedEntry();
+                  if (dragged && !canDropEntryIntoFolder(dragged, node.path)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'move';
+                  if (dropTargetPath !== node.path) setDropTargetPath(node.path);
+                }}
+                onDrop={(e) => {
+                  if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const dragged = readDraggedEntry(e.dataTransfer);
+                  resetDragState();
+                  if (dragged && canDropEntryIntoFolder(dragged, node.path)) {
+                    void moveEntry(dragged.path, node.path);
+                  }
+                }}
                 onClick={() =>
                   openModal({
                     mode: 'create-board',
@@ -937,11 +1084,78 @@ export function WorkspaceSidebar() {
             )}
 
             {/* Main Directory Tree */}
-            <section className="mc-sidebar-section" aria-label="项目目录">
-              <div className="mc-sidebar-section-head">
+            <section
+              className="mc-sidebar-section"
+              aria-label="项目目录"
+              onDragOver={(e) => {
+                if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+                const dragged = getActiveDraggedEntry();
+                if (dragged && !canDropEntryIntoFolder(dragged, '')) return;
+                // Only handle background area of the section when not caught by a row
+                if ((e.target as HTMLElement)?.closest?.('.mc-tree-row')) return;
+                e.preventDefault();
+                e.dataTransfer.dropEffect = 'move';
+                if (dropTargetPath !== '') setDropTargetPath('');
+              }}
+              onDragLeave={(e) => {
+                if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                if (dropTargetPath === '') setDropTargetPath(null);
+              }}
+              onDrop={(e) => {
+                if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+                if ((e.target as HTMLElement)?.closest?.('.mc-tree-row')) return;
+                e.preventDefault();
+                const dragged = readDraggedEntry(e.dataTransfer);
+                resetDragState();
+                if (dragged && canDropEntryIntoFolder(dragged, '')) {
+                  void moveEntry(dragged.path, '');
+                }
+              }}
+            >
+              <div
+                className={`mc-sidebar-section-head ${
+                  draggingNested && dropTargetPath === '' ? 'is-root-drop-target' : ''
+                }`}
+                data-testid="sidebar-root-drop-head"
+              >
                 <span>{query.trim() ? '匹配结果' : '项目目录'}</span>
                 <span className="mc-sidebar-section-count">{filteredTree.length}</span>
               </div>
+
+              {draggingNested && !query.trim() && (
+                <div
+                  className={`mc-sidebar-root-dropzone ${
+                    dropTargetPath === '' ? 'is-active' : ''
+                  }`}
+                  data-testid="sidebar-root-dropzone"
+                  onDragOver={(e) => {
+                    if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+                    const dragged = getActiveDraggedEntry();
+                    if (dragged && !canDropEntryIntoFolder(dragged, '')) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dropTargetPath !== '') setDropTargetPath('');
+                  }}
+                  onDragLeave={(e) => {
+                    if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+                    if (dropTargetPath === '') setDropTargetPath(null);
+                  }}
+                  onDrop={(e) => {
+                    if (!isWorkspaceEntryDrag(e.dataTransfer)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const dragged = readDraggedEntry(e.dataTransfer);
+                    resetDragState();
+                    if (dragged && canDropEntryIntoFolder(dragged, '')) {
+                      void moveEntry(dragged.path, '');
+                    }
+                  }}
+                >
+                  <Home size={12} />
+                  <span>{dropTargetPath === '' ? '松开移至全部项目根目录' : '拖到此处移出至根目录'}</span>
+                </div>
+              )}
 
               {filteredTree.length > 0 ? (
                 <div className="mc-tree-list" data-testid="sidebar-tree-list">
@@ -1153,6 +1367,25 @@ export function WorkspaceSidebar() {
           <button
             type="button"
             className="nc-context-item"
+            data-action="sidebar-move-entry"
+            onClick={() => {
+              const target = rowMenu.node;
+              setRowMenu(null);
+              setMoveModalSource({
+                path: target.path,
+                name: target.name,
+                kind: target.kind,
+              });
+            }}
+          >
+            <span className="nc-context-item-main">
+              <FolderInput size={13} /> 移动到…
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="nc-context-item"
             onClick={() => {
               const target = rowMenu.node;
               setRowMenu(null);
@@ -1179,6 +1412,14 @@ export function WorkspaceSidebar() {
             </span>
           </button>
         </div>
+      )}
+
+      {/* Move Entry Picker Modal */}
+      {moveModalSource && (
+        <MoveEntryModal
+          source={moveModalSource}
+          onClose={() => setMoveModalSource(null)}
+        />
       )}
 
       {/* Sidebar CRUD Modal */}
