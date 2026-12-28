@@ -320,9 +320,138 @@ export class WorkspaceFs {
       dirPath: resolved,
       name: String(displayName || '').trim() || path.basename(resolved) || resolved,
       addedAt: new Date().toISOString(),
+      pinned: false,
+      pinnedAt: null,
     };
     this.#saveRegistry([...roots, entry]);
     return { entry, alreadyExisted: false };
+  }
+
+  togglePinRoot(relPath, nextPinned = undefined, formatAssetUrl = null) {
+    this.ensureWorkspaceDir();
+    const { normPath, root, isRootEntry } = this.resolvePath(relPath, {
+      mustExist: true,
+      mustBeDir: true,
+      allowRoot: false,
+    });
+    if (!isRootEntry || !root) {
+      throw createHttpError('仅支持对顶级项目文件夹或顶级画板置顶收藏', 400);
+    }
+    const desired =
+      typeof nextPinned === 'boolean' ? nextPinned : !Boolean(root.pinned);
+    const pinnedAt = desired ? new Date().toISOString() : null;
+    const roots = this.#loadValidRoots();
+    const updatedRoots = roots.map((r) =>
+      r.id === root.id ? { ...r, pinned: desired, pinnedAt } : r
+    );
+    this.#saveRegistry(updatedRoots);
+    return {
+      path: normPath,
+      pinned: desired,
+      pinnedAt,
+      ...this.listDir('', formatAssetUrl),
+      tree: this.buildTree(formatAssetUrl),
+    };
+  }
+
+  #buildTreeNode(
+    relPath,
+    absDir,
+    formatAssetUrl,
+    { isRoot = false, displayName = null, pinned = false, pinnedAt = null, depth = 0 } = {}
+  ) {
+    if (isBoardDir(absDir)) {
+      const summary = this.buildBoardSummary(relPath, absDir, formatAssetUrl, {
+        isRoot,
+        displayNameFallback: displayName,
+        pinned,
+        pinnedAt,
+      });
+      return {
+        ...summary,
+        pinned: Boolean(isRoot && pinned),
+        pinnedAt: isRoot && pinned ? pinnedAt || null : null,
+      };
+    }
+
+    const summary = this.buildFolderSummary(relPath, absDir, formatAssetUrl, {
+      isRoot,
+      displayName,
+      pinned,
+      pinnedAt,
+    });
+    const children = [];
+    if (depth < 8) {
+      let entries = [];
+      try {
+        entries = fs.readdirSync(absDir, { withFileTypes: true });
+      } catch {
+        entries = [];
+      }
+      const childFolders = [];
+      const childBoards = [];
+      for (const entry of entries) {
+        if (entry.name.startsWith('.') || !entry.isDirectory()) continue;
+        const childAbs = path.join(absDir, entry.name);
+        try {
+          if (fs.lstatSync(childAbs).isSymbolicLink()) continue;
+        } catch {
+          continue;
+        }
+        const childRel = `${relPath}/${entry.name}`;
+        try {
+          const node = this.#buildTreeNode(childRel, childAbs, formatAssetUrl, {
+            isRoot: false,
+            depth: depth + 1,
+          });
+          if (node.kind === 'folder') childFolders.push(node);
+          else childBoards.push(node);
+        } catch {
+          // skip unreadable child
+        }
+      }
+      childFolders.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      childBoards.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      children.push(...childFolders, ...childBoards);
+    }
+
+    return {
+      ...summary,
+      pinned: Boolean(isRoot && pinned),
+      pinnedAt: isRoot && pinned ? pinnedAt || null : null,
+      children,
+    };
+  }
+
+  buildTree(formatAssetUrl = null) {
+    this.ensureWorkspaceDir();
+    const roots = this.#loadValidRoots();
+    const nodes = [];
+    for (const root of roots) {
+      try {
+        nodes.push(
+          this.#buildTreeNode(root.id, root.dirPath, formatAssetUrl, {
+            isRoot: true,
+            displayName: root.name,
+            pinned: Boolean(root.pinned),
+            pinnedAt: root.pinnedAt || null,
+            depth: 0,
+          })
+        );
+      } catch {
+        // skip unreadable root
+      }
+    }
+    nodes.sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      if (a.pinned && b.pinned) {
+        const cmpPin = String(b.pinnedAt || '').localeCompare(String(a.pinnedAt || ''));
+        if (cmpPin !== 0) return cmpPin;
+      }
+      if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1;
+      return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+    });
+    return nodes;
   }
 
   buildBreadcrumbs(relPath) {
@@ -409,7 +538,7 @@ export class WorkspaceFs {
     relPath,
     absDir,
     formatAssetUrl = null,
-    { isRoot = false, displayNameFallback = null } = {}
+    { isRoot = false, displayNameFallback = null, pinned = false, pinnedAt = null } = {}
   ) {
     const canvasDoc = readJsonSafe(path.join(absDir, CANVAS_FILENAME), null);
     const nodes = Array.isArray(canvasDoc?.nodes) ? canvasDoc.nodes : [];
@@ -426,6 +555,8 @@ export class WorkspaceFs {
     return {
       kind: 'board',
       isRoot: Boolean(isRoot),
+      pinned: Boolean(isRoot && pinned),
+      pinnedAt: isRoot && pinned ? pinnedAt || null : null,
       path: relPath,
       name:
         typeof canvasDoc?.name === 'string' && canvasDoc.name.trim()
@@ -448,7 +579,7 @@ export class WorkspaceFs {
     relPath,
     absDir,
     formatAssetUrl = null,
-    { isRoot = false, displayName = null } = {}
+    { isRoot = false, displayName = null, pinned = false, pinnedAt = null } = {}
   ) {
     let entries = [];
     try {
@@ -492,6 +623,8 @@ export class WorkspaceFs {
     return {
       kind: 'folder',
       isRoot: Boolean(isRoot),
+      pinned: Boolean(isRoot && pinned),
+      pinnedAt: isRoot && pinned ? pinnedAt || null : null,
       path: relPath,
       name: displayName || path.basename(absDir),
       dirPath: absDir,
@@ -517,6 +650,8 @@ export class WorkspaceFs {
     return this.buildBoardSummary(normPath, absPath, formatAssetUrl, {
       isRoot: isRootEntry,
       displayNameFallback: isRootEntry ? root?.name : null,
+      pinned: Boolean(isRootEntry && root?.pinned),
+      pinnedAt: isRootEntry ? root?.pinnedAt || null : null,
     });
   }
 
@@ -535,6 +670,8 @@ export class WorkspaceFs {
               this.buildBoardSummary(root.id, root.dirPath, formatAssetUrl, {
                 isRoot: true,
                 displayNameFallback: root.name,
+                pinned: Boolean(root.pinned),
+                pinnedAt: root.pinnedAt || null,
               })
             );
           } else {
@@ -542,6 +679,8 @@ export class WorkspaceFs {
               this.buildFolderSummary(root.id, root.dirPath, formatAssetUrl, {
                 isRoot: true,
                 displayName: root.name,
+                pinned: Boolean(root.pinned),
+                pinnedAt: root.pinnedAt || null,
               })
             );
           }
@@ -549,8 +688,16 @@ export class WorkspaceFs {
           // skip unreadable mounted folder
         }
       }
-      folders.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-      boards.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+      const sortRootEntries = (a, b) => {
+        if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+        if (a.pinned && b.pinned) {
+          const cmpPin = String(b.pinnedAt || '').localeCompare(String(a.pinnedAt || ''));
+          if (cmpPin !== 0) return cmpPin;
+        }
+        return String(b.updatedAt || '').localeCompare(String(a.updatedAt || ''));
+      };
+      folders.sort(sortRootEntries);
+      boards.sort(sortRootEntries);
 
       return {
         workspaceDir: this.workspaceDir,

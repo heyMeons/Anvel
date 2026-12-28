@@ -45,6 +45,9 @@ export interface GlassFolderCardProps {
   files?: FolderFile[];
   action?: 'more' | 'none';
   menu?: FolderMenuItem[];
+  pinned?: boolean;
+  onTogglePin?: () => void;
+  workingCount?: number;
   labelPlacement?: 'bottom-left' | 'top-left' | 'top-right';
   onOpen?: () => void;
   width?: number;
@@ -452,6 +455,9 @@ export function GlassFolderCard({
   files = [],
   action = 'more',
   menu = [],
+  pinned = false,
+  onTogglePin,
+  workingCount = 0,
   labelPlacement = 'bottom-left',
   onOpen,
   width = 276,
@@ -585,6 +591,7 @@ export function GlassFolderCard({
         data-entered={entered || undefined}
         data-place={labelPlacement}
         data-menu-open={menuOpen || undefined}
+        data-pinned={pinned || undefined}
         style={{ width, height: (H + HEADROOM) * k, ...style }}
       >
         <div
@@ -662,7 +669,41 @@ export function GlassFolderCard({
                 </span>
                 <span className="gf-meta">{metaLine}</span>
               </div>
+
+              {workingCount > 0 && (
+                <div className="gf-working-pill" aria-label={`正在执行 ${workingCount} 个任务`}>
+                  <span className="gf-working-dot" />
+                  <span>工作中 · {workingCount}</span>
+                </div>
+              )}
             </div>
+
+            {onTogglePin && (
+              <button
+                type="button"
+                className={`gf-pin-btn ${pinned ? 'is-pinned' : ''}`}
+                aria-label={pinned ? `取消置顶 ${label}` : `置顶 ${label}`}
+                aria-pressed={pinned}
+                title={pinned ? '取消置顶' : '置顶到最顶部'}
+                data-action="folder-toggle-pin"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setMenuOpen(false);
+                  onTogglePin();
+                }}
+              >
+                <svg className="gf-pin-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M12 17v5M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"
+                    fill={pinned ? 'currentColor' : 'none'}
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              </button>
+            )}
 
             {/* Inner peeking sheets */}
             <div className="gf-files" aria-hidden="true">

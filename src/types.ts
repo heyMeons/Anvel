@@ -12,8 +12,9 @@ export type AspectRatio = 'auto' | '1:1' | '16:9' | '9:16' | '4:3' | '3:4';
 export type ImageResolution = 'auto' | '1K' | '2K' | '4K';
 export type ImageCount = 1 | 2 | 3 | 4;
 export type DesktopView = 'launcher' | 'projects' | 'canvas';
+export type WorkspaceTab = 'canvas' | 'gallery';
 export type ModelRole = 'chat' | 'analysis' | 'imageGen';
-export type SettingsTab = 'models' | 'cli' | 'workspace';
+export type SettingsTab = 'models' | 'general' | 'about' | 'cli' | 'workspace';
 export type ImagePresetKind =
   | 'replace-character'
   | 'replace-outfit'
@@ -226,6 +227,8 @@ export interface FolderSummary {
   name: string;
   dirPath: string;
   isRoot?: boolean;
+  pinned?: boolean;
+  pinnedAt?: string | null;
   folderCount: number;
   boardCount: number;
   looseImageCount: number;
@@ -241,12 +244,65 @@ export interface BoardSummary {
   name: string;
   dirPath: string;
   isRoot?: boolean;
+  pinned?: boolean;
+  pinnedAt?: string | null;
   nodeCount: number;
   imageCount: number;
   promptCount: number;
   coverFile?: string | null;
   coverUrl: string | null;
   updatedAt: string;
+}
+
+export interface WorkspaceTreeNode {
+  kind: 'folder' | 'board';
+  path: string;
+  name: string;
+  dirPath: string;
+  isRoot: boolean;
+  pinned: boolean;
+  pinnedAt: string | null;
+  updatedAt: string;
+  // folder fields
+  folderCount?: number;
+  boardCount?: number;
+  looseImageCount?: number;
+  coverUrl?: string | null;
+  coverBoardPath?: string | null;
+  previewUrls?: string[];
+  children?: WorkspaceTreeNode[];
+  // board fields
+  nodeCount?: number;
+  imageCount?: number;
+  promptCount?: number;
+  coverFile?: string | null;
+}
+
+export type BoardActivityStatus = 'working' | 'error' | 'idle';
+
+export interface BoardActivitySummary {
+  boardPath: string;
+  boardName: string;
+  runningJobs: number;
+  runningAnalyses: number;
+  chatStreaming: boolean;
+  totalActive: number;
+  status: BoardActivityStatus;
+  lastCompletedAt?: string | null;
+  lastFailedAt?: string | null;
+  lastError?: string | null;
+  lastSummary?: string | null;
+}
+
+export interface FsTreePayload {
+  workspaceDir: string;
+  tree: WorkspaceTreeNode[];
+  activities: Record<string, BoardActivitySummary>;
+  activeBoardPath?: string | null;
+  config?: AppConfig;
+  providers?: ProviderInfo[];
+  runtimeInfo?: RuntimeInfo;
+  localRuntimes?: LocalRuntimeStatus[];
 }
 
 export interface CanvasDocument {
@@ -426,6 +482,8 @@ export interface FsListPayload {
 export interface GenerationJob {
   id: string;
   canvasId: string;
+  boardPath?: string;
+  boardName?: string;
   nodeId: string;
   nodeTitle: string;
   provider: ProviderId | string;
@@ -484,6 +542,8 @@ export interface ChatMessage {
 
 export interface ChatSession {
   canvasId: string;
+  boardPath?: string;
+  boardName?: string;
   engine: ProviderId | null;
   model: string;
   agyConversationId?: string | null;
@@ -506,6 +566,7 @@ export interface BoardBootstrapPayload {
   chatSession?: ChatSession | null;
   runtimeInfo?: RuntimeInfo;
   localRuntimes?: LocalRuntimeStatus[];
+  boardActivities?: Record<string, BoardActivitySummary>;
   newlyImportedCount?: number;
 }
 
@@ -528,6 +589,14 @@ export type UpdateStatus =
   | 'shell-upgrade-required'
   | 'error';
 
+export interface ReleaseNoteEntry {
+  version: string;
+  date: string;
+  title: string;
+  summary: string;
+  highlights: string[];
+}
+
 export interface UpdateState {
   status: UpdateStatus;
   currentVersion: string;
@@ -540,6 +609,7 @@ export interface UpdateState {
   latestVersion: string | null;
   publishedAt: string | null;
   notes: string[];
+  releaseHistory?: ReleaseNoteEntry[];
   releasePageUrl: string | null;
   bundleSize: number | null;
   downloadedBytes: number;

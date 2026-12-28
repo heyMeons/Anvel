@@ -13,6 +13,7 @@ import {
   Maximize2,
   Minimize2,
   Moon,
+  Pin,
   Plus,
   RefreshCw,
   Settings,
@@ -119,8 +120,10 @@ export function ProjectHub() {
   const updateState = useCanvasStore((s) => s.updateState);
   const isFullscreen = useCanvasStore((s) => s.isFullscreen);
   const theme = useCanvasStore((s) => s.theme);
+  const boardActivities = useCanvasStore((s) => s.boardActivities);
 
   const listDir = useCanvasStore((s) => s.listDir);
+  const togglePinRoot = useCanvasStore((s) => s.togglePinRoot);
   const createFolder = useCanvasStore((s) => s.createFolder);
   const createBoard = useCanvasStore((s) => s.createBoard);
   const importRoot = useCanvasStore((s) => s.importRoot);
@@ -217,10 +220,29 @@ export function ProjectHub() {
         return sample ? parentDirOfAbs(sample.dirPath) : '';
       })();
 
+  const pinnedFolders = isRoot ? folders.filter((f) => f.pinned) : [];
+  const regularFolders = isRoot ? folders.filter((f) => !f.pinned) : folders;
+  const pinnedBoards = isRoot ? boards.filter((b) => b.pinned) : [];
+  const regularBoards = isRoot ? boards.filter((b) => !b.pinned) : boards;
+  const pinnedCount = pinnedFolders.length + pinnedBoards.length;
+
   const hasFolders = folders.length > 0;
   const hasBoards = boards.length > 0;
   const hasItems = hasFolders || hasBoards;
   const settingsShortcut = formatShortcut(['mod', ',']);
+
+  const countWorkingUnderPath = (prefixPath: string) => {
+    let total = 0;
+    for (const [bPath, act] of Object.entries(boardActivities || {})) {
+      if (
+        act.totalActive > 0 &&
+        (bPath === prefixPath || bPath.startsWith(`${prefixPath}/`))
+      ) {
+        total += act.totalActive;
+      }
+    }
+    return total;
+  };
 
   const openCreateRootModal = (defaultKind: 'folder' | 'board' = 'folder') => {
     setTargetEntry(null);
@@ -406,6 +428,8 @@ export function ProjectHub() {
         ? `${statsParts.join(' · ')} · ${formatRelativeTime(folder.updatedAt)}`
         : `空文件夹 · ${formatRelativeTime(folder.updatedAt)}`;
 
+    const workingCount = countWorkingUnderPath(folder.path);
+
     return (
       <GlassFolderCard
         key={`folder:${folder.path}`}
@@ -419,11 +443,22 @@ export function ProjectHub() {
         seed={seed}
         files={files}
         action="more"
+        pinned={Boolean(entryIsRoot && folder.pinned)}
+        onTogglePin={entryIsRoot ? () => void togglePinRoot(folder.path) : undefined}
+        workingCount={workingCount}
         width={276}
         appear={false}
         onOpen={() => void listDir(folder.path)}
         menu={[
           { label: '打开文件夹', onSelect: () => void listDir(folder.path) },
+          ...(entryIsRoot
+            ? [
+                {
+                  label: folder.pinned ? '取消置顶' : '置顶到最顶部',
+                  onSelect: () => void togglePinRoot(folder.path),
+                },
+              ]
+            : []),
           {
             label: desktopClient.platform === 'darwin' ? '在访达中显示' : '打开本地目录',
             onSelect: () => void openInFileManager(folder.dirPath),
@@ -452,10 +487,12 @@ export function ProjectHub() {
   const renderBoardCard = (board: BoardSummary) => {
     const entryIsRoot = Boolean(board.isRoot || isRoot);
     const isParentFolderCover = Boolean(!entryIsRoot && folderCoverBoardPath === board.path);
+    const boardAct = boardActivities[board.path];
+    const isWorking = Boolean(boardAct && boardAct.totalActive > 0);
     return (
       <article
         key={`board:${board.path}`}
-        className="mc-project-card"
+        className={`mc-project-card ${board.pinned ? 'is-pinned' : ''}`}
         data-board-path={board.path}
         onClick={() => void openBoard(board.path)}
         onContextMenu={(e) => handleBoardContextMenu(e, board)}
@@ -463,9 +500,33 @@ export function ProjectHub() {
         <div className="mc-project-cover">
           <BoardCover board={board} />
 
-          <span className="mc-entry-kind-badge is-board">
-            <Layers size={11} /> {isParentFolderCover ? '画板 · 封面' : '画板'}
-          </span>
+          <div className="mc-entry-badges-left">
+            <span className="mc-entry-kind-badge is-board">
+              <Layers size={11} /> {isParentFolderCover ? '画板 · 封面' : '画板'}
+            </span>
+            {isWorking && (
+              <span className="mc-entry-working-badge">
+                <Loader2 size={10} className="nc-spin" /> 工作中 · {boardAct!.totalActive}
+              </span>
+            )}
+          </div>
+
+          {entryIsRoot && (
+            <button
+              type="button"
+              className={`mc-card-pin-btn ${board.pinned ? 'is-pinned' : ''}`}
+              title={board.pinned ? '取消置顶' : '置顶到最顶部'}
+              aria-label={board.pinned ? `取消置顶 ${board.name}` : `置顶 ${board.name}`}
+              aria-pressed={Boolean(board.pinned)}
+              data-action="board-toggle-pin"
+              onClick={(e) => {
+                e.stopPropagation();
+                void togglePinRoot(board.path);
+              }}
+            >
+              <Pin size={12.5} fill={board.pinned ? 'currentColor' : 'none'} />
+            </button>
+          )}
 
           <div className="mc-project-card-tools" onClick={(e) => e.stopPropagation()}>
             <button
@@ -770,25 +831,55 @@ export function ProjectHub() {
           </section>
         ) : (
           <div className="mc-hub-sections">
-            {hasFolders && (
-              <section aria-label="文件夹列表">
-                {hasBoards && (
-                  <div className="mc-hub-section-label">
-                    文件夹 <span style={{ fontVariantNumeric: 'tabular-nums' }}>({folders.length})</span>
+            {isRoot && pinnedCount > 0 && (
+              <section
+                aria-label="已置顶项目"
+                className="mc-hub-pinned-section"
+                data-testid="hub-pinned-section"
+              >
+                <div className="mc-hub-section-label is-pinned">
+                  <span>已置顶</span>
+                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>{pinnedCount}</span>
+                </div>
+                {pinnedFolders.length > 0 && (
+                  <div className="mc-folder-grid">{pinnedFolders.map(renderFolderCard)}</div>
+                )}
+                {pinnedBoards.length > 0 && (
+                  <div
+                    className="mc-project-grid"
+                    style={pinnedFolders.length > 0 ? { marginTop: 22 } : undefined}
+                  >
+                    {pinnedBoards.map(renderBoardCard)}
                   </div>
                 )}
-                <div className="mc-folder-grid">{folders.map(renderFolderCard)}</div>
               </section>
             )}
 
-            {hasBoards && (
-              <section aria-label="画板列表">
-                {hasFolders && (
+            {regularFolders.length > 0 && (
+              <section aria-label="文件夹列表" data-testid="hub-folders-section">
+                {(regularBoards.length > 0 || pinnedCount > 0) && (
                   <div className="mc-hub-section-label">
-                    画板 <span style={{ fontVariantNumeric: 'tabular-nums' }}>({boards.length})</span>
+                    <span>{pinnedCount > 0 ? '其他文件夹' : '文件夹'}</span>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {regularFolders.length}
+                    </span>
                   </div>
                 )}
-                <div className="mc-project-grid">{boards.map(renderBoardCard)}</div>
+                <div className="mc-folder-grid">{regularFolders.map(renderFolderCard)}</div>
+              </section>
+            )}
+
+            {regularBoards.length > 0 && (
+              <section aria-label="画板列表" data-testid="hub-boards-section">
+                {(regularFolders.length > 0 || pinnedCount > 0) && (
+                  <div className="mc-hub-section-label">
+                    <span>{pinnedCount > 0 ? '其他画板' : '画板'}</span>
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {regularBoards.length}
+                    </span>
+                  </div>
+                )}
+                <div className="mc-project-grid">{regularBoards.map(renderBoardCard)}</div>
               </section>
             )}
           </div>
@@ -818,6 +909,21 @@ export function ProjectHub() {
             >
               <span className="nc-context-item-main">打开画板</span>
             </button>
+
+            {entryIsRoot && (
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  setBoardContextMenu(null);
+                  void togglePinRoot(targetBoard.path);
+                }}
+              >
+                <span className="nc-context-item-main">
+                  {targetBoard.pinned ? '取消置顶' : '置顶到最顶部'}
+                </span>
+              </button>
+            )}
 
             {canSetFolderCover && (
               <button

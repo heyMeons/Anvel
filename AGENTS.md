@@ -63,4 +63,5 @@
 - `server/canvas-bridge-cli.mjs` 必须在 `electron-builder` 的 `asarUnpack` 中解包，保证外部 CLI 子进程可直接通过 `node` 调用。
 - 本地验证完成后，临时测试数据统一放系统临时目录，不污染用户真实 `~/Documents/MeonCanvas`。
 - 每次实质性修改后，在 `CHANGES.md` 按时间倒序记录变更。
+- 每次发版或递增版本号时，必须在根目录 `release-notes.json` 顶部同步追加面向用户的版本更新简介（含 `version`、`date`、`title`、`summary`、`highlights`），构建更新包（`npm run dist:update`）会自动将该简介与历史版本日志写入 `latest.json` 并传递至客户端「设置 → 关于」与更新通知弹窗。
 - 禁止改动同级目录下的其他参考项目或用户全局插件目录。

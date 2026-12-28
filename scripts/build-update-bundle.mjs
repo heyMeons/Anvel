@@ -59,6 +59,45 @@ function detectRepoFromGitRemote() {
   }
 }
 
+function loadReleaseNotesEntries() {
+  const notesPath = path.join(PROJECT_ROOT, 'release-notes.json');
+  if (!fs.existsSync(notesPath)) return [];
+  try {
+    const raw = JSON.parse(fs.readFileSync(notesPath, 'utf8'));
+    const list = Array.isArray(raw?.releases) ? raw.releases : [];
+    return list
+      .filter((item) => item && typeof item === 'object' && typeof item.version === 'string' && item.version.trim())
+      .map((item) => ({
+        version: String(item.version).trim().replace(/^v/i, ''),
+        date: typeof item.date === 'string' ? item.date.trim() : '',
+        title: typeof item.title === 'string' ? item.title.trim() : '',
+        summary: typeof item.summary === 'string' ? item.summary.trim() : '',
+        highlights: Array.isArray(item.highlights)
+          ? item.highlights.map((h) => String(h || '').trim()).filter(Boolean).slice(0, 8)
+          : [],
+      }));
+  } catch {
+    return [];
+  }
+}
+
+function extractNotesForVersion(version, releaseEntries) {
+  const cleanVer = String(version || '').trim().replace(/^v/i, '');
+  const exact = releaseEntries.find((item) => item.version === cleanVer);
+  if (exact) {
+    const list = [];
+    if (exact.highlights.length > 0) {
+      list.push(...exact.highlights);
+    } else if (exact.summary) {
+      list.push(exact.summary);
+    } else if (exact.title) {
+      list.push(exact.title);
+    }
+    return list.slice(0, 8);
+  }
+  return extractTopChangesNotes();
+}
+
 function extractTopChangesNotes() {
   const changesPath = path.join(PROJECT_ROOT, 'CHANGES.md');
   if (!fs.existsSync(changesPath)) return [];
@@ -121,7 +160,7 @@ export function buildUpdateBundle({
     'desktop/update-archive.mjs',
   ].filter((rel) => fs.existsSync(path.join(PROJECT_ROOT, rel)));
 
-  const assetFiles = ['assets/icons/icon.png'].filter((rel) =>
+  const assetFiles = ['assets/icons/icon.png', 'release-notes.json'].filter((rel) =>
     fs.existsSync(path.join(PROJECT_ROOT, rel))
   );
 
@@ -171,6 +210,7 @@ export function buildUpdateBundle({
     ? `${downloadBaseUrl}/${bundleFilename}`
     : `https://github.com/OWNER/REPO/releases/download/v${version}/${bundleFilename}`;
 
+  const releaseEntries = loadReleaseNotesEntries();
   const parsedNotes = Array.isArray(notes)
     ? notes.filter(Boolean)
     : typeof notes === 'string' && notes.trim()
@@ -178,13 +218,16 @@ export function buildUpdateBundle({
           .split(/\r?\n/)
           .map((s) => s.trim())
           .filter(Boolean)
-      : extractTopChangesNotes();
+      : extractNotesForVersion(version, releaseEntries);
+
+  const releaseHistory = releaseEntries.slice(0, 12);
 
   const latestManifest = {
     version,
     minShellVersion: shellVersion,
     publishedAt: builtAt,
     notes: parsedNotes.length > 0 ? parsedNotes : [`Anvel v${version} 更新`],
+    releaseHistory,
     releasePageUrl:
       releasePageUrl ||
       (resolvedRepo ? `https://github.com/${resolvedRepo}/releases/latest` : null),

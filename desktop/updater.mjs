@@ -363,16 +363,35 @@ function normalizeNotes(rawNotes) {
     return rawNotes
       .map((item) => String(item || '').trim())
       .filter(Boolean)
-      .slice(0, 6);
+      .slice(0, 8);
   }
   if (typeof rawNotes === 'string' && rawNotes.trim()) {
     return rawNotes
       .split(/\r?\n/)
       .map((line) => line.replace(/^[-*•]\s*/, '').trim())
       .filter(Boolean)
-      .slice(0, 6);
+      .slice(0, 8);
   }
   return [];
+}
+
+function normalizeReleaseHistory(rawHistory) {
+  if (!Array.isArray(rawHistory)) return [];
+  const out = [];
+  for (const item of rawHistory) {
+    if (!item || typeof item !== 'object') continue;
+    const version = String(item.version || '').trim().replace(/^v/i, '');
+    if (!version) continue;
+    out.push({
+      version,
+      date: typeof item.date === 'string' ? item.date.trim() : '',
+      title: typeof item.title === 'string' ? item.title.trim() : '',
+      summary: typeof item.summary === 'string' ? item.summary.trim() : '',
+      highlights: normalizeNotes(item.highlights),
+    });
+    if (out.length >= 12) break;
+  }
+  return out;
 }
 
 function parseManifestPayload(raw, manifestUrl) {
@@ -408,6 +427,7 @@ function parseManifestPayload(raw, manifestUrl) {
     minShellVersion: minShellParsed.raw,
     publishedAt: typeof raw.publishedAt === 'string' ? raw.publishedAt : null,
     notes: normalizeNotes(raw.notes),
+    releaseHistory: normalizeReleaseHistory(raw.releaseHistory),
     releasePageUrl,
     bundle: bundleUrl && bundleSha256
       ? {
@@ -479,6 +499,7 @@ export class UpdateManager extends EventEmitter {
       latestVersion: null,
       publishedAt: null,
       notes: [],
+      releaseHistory: [],
       releasePageUrl: deriveReleasePageUrl(initialManifestUrl),
       bundleSize: null,
       downloadedBytes: 0,
@@ -527,6 +548,12 @@ export class UpdateManager extends EventEmitter {
       sourceInput,
       manifestUrl,
       notes: [...this.state.notes],
+      releaseHistory: Array.isArray(this.state.releaseHistory)
+        ? this.state.releaseHistory.map((item) => ({
+            ...item,
+            highlights: [...(item.highlights || [])],
+          }))
+        : [],
     };
   }
 
@@ -634,6 +661,7 @@ export class UpdateManager extends EventEmitter {
             latestVersion: manifest.version,
             publishedAt: manifest.publishedAt,
             notes: manifest.notes,
+            releaseHistory: manifest.releaseHistory,
             releasePageUrl: manifest.releasePageUrl,
             bundleSize: manifest.bundle?.size || null,
             lastCheckedAt: checkedAt,
@@ -648,6 +676,7 @@ export class UpdateManager extends EventEmitter {
             latestVersion: manifest.version,
             publishedAt: manifest.publishedAt,
             notes: manifest.notes,
+            releaseHistory: manifest.releaseHistory,
             releasePageUrl: manifest.releasePageUrl,
             bundleSize: manifest.bundle?.size || null,
             lastCheckedAt: checkedAt,
@@ -665,6 +694,7 @@ export class UpdateManager extends EventEmitter {
             latestVersion: manifest.version,
             publishedAt: manifest.publishedAt,
             notes: manifest.notes,
+            releaseHistory: manifest.releaseHistory,
             releasePageUrl: manifest.releasePageUrl,
             bundleSize: manifest.bundle?.size || null,
             lastCheckedAt: checkedAt,
@@ -680,6 +710,7 @@ export class UpdateManager extends EventEmitter {
             latestVersion: manifest.version,
             publishedAt: manifest.publishedAt,
             notes: manifest.notes,
+            releaseHistory: manifest.releaseHistory,
             releasePageUrl: manifest.releasePageUrl,
             bundleSize: manifest.bundle?.size || null,
             lastCheckedAt: checkedAt,
@@ -693,6 +724,7 @@ export class UpdateManager extends EventEmitter {
           latestVersion: manifest.version,
           publishedAt: manifest.publishedAt,
           notes: manifest.notes,
+          releaseHistory: manifest.releaseHistory,
           releasePageUrl: manifest.releasePageUrl,
           bundleSize: manifest.bundle.size,
           downloadedBytes: 0,

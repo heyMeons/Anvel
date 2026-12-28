@@ -186,10 +186,9 @@ export async function startDesktopServer({
   let origin = '';
   let activeBoardPath = null;
   let activeBoardName = null;
-  let storage = null;
-  let jobRunner = null;
-  let analysisRunner = null;
-  let chatRunner = null;
+  const boardRuntimes = new Map(); // normPath -> { path, absPath, name, storage, jobRunner, analysisRunner, chatRunner, lastAccessedAt }
+  const boardOutcomes = new Map(); // normPath -> { lastCompletedAt, lastFailedAt, lastError, lastSummary }
+  const MAX_IDLE_RUNTIMES = 24;
 
   function broadcast(event, data) {
     const line = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -221,23 +220,129 @@ export async function startDesktopServer({
     return tokensEqual(qToken, token) || tokensEqual(hToken, token);
   }
 
-  function abortActiveRunners() {
-    jobRunner?.abortAll?.();
-    analysisRunner?.abortAll?.();
-    chatRunner?.abortAll?.();
+  function disposeRuntimeInstance(rt) {
+    if (!rt) return;
+    rt.jobRunner?.abortAll?.();
+    rt.analysisRunner?.abortAll?.();
+    rt.chatRunner?.abortAll?.();
   }
 
-  function resetActiveContext() {
-    abortActiveRunners();
+  function disposeBoardRuntime(normPath) {
+    const rt = boardRuntimes.get(normPath);
+    if (rt) {
+      disposeRuntimeInstance(rt);
+      boardRuntimes.delete(normPath);
+    }
+    boardOutcomes.delete(normPath);
+    if (activeBoardPath === normPath) {
+      activeBoardPath = null;
+      activeBoardName = null;
+    }
+  }
+
+  function disposeSubtreeRuntimes(prefixPath) {
+    for (const key of Array.from(boardRuntimes.keys())) {
+      if (key === prefixPath || key.startsWith(`${prefixPath}/`)) {
+        disposeBoardRuntime(key);
+      }
+    }
+    for (const key of Array.from(boardOutcomes.keys())) {
+      if (key === prefixPath || key.startsWith(`${prefixPath}/`)) {
+        boardOutcomes.delete(key);
+      }
+    }
+  }
+
+  function disposeAllRuntimes() {
+    for (const rt of boardRuntimes.values()) {
+      disposeRuntimeInstance(rt);
+    }
+    boardRuntimes.clear();
+    boardOutcomes.clear();
     activeBoardPath = null;
     activeBoardName = null;
-    storage = null;
-    jobRunner = null;
-    analysisRunner = null;
-    chatRunner = null;
+  }
+
+  function isRuntimeActive(rt) {
+    if (!rt) return false;
+    return (
+      (rt.jobRunner?.getActiveCount?.() || 0) > 0 ||
+      (rt.analysisRunner?.getActiveCount?.() || 0) > 0 ||
+      Boolean(rt.chatRunner?.isStreaming?.())
+    );
+  }
+
+  function pruneIdleRuntimes() {
+    if (boardRuntimes.size <= MAX_IDLE_RUNTIMES) return;
+    const idleEntries = Array.from(boardRuntimes.entries())
+      .filter(([p, rt]) => p !== activeBoardPath && !isRuntimeActive(rt))
+      .sort((a, b) => (a[1].lastAccessedAt || 0) - (b[1].lastAccessedAt || 0));
+    while (boardRuntimes.size > MAX_IDLE_RUNTIMES && idleEntries.length > 0) {
+      const [evictPath, rt] = idleEntries.shift();
+      disposeRuntimeInstance(rt);
+      boardRuntimes.delete(evictPath);
+    }
+  }
+
+  function buildBoardsActivityMap() {
+    const map = {};
+    const allPaths = new Set([...boardRuntimes.keys(), ...boardOutcomes.keys()]);
+    for (const boardPath of allPaths) {
+      const rt = boardRuntimes.get(boardPath);
+      const outcome = boardOutcomes.get(boardPath) || null;
+      const runningJobs = rt?.jobRunner?.getActiveCount?.() || 0;
+      const runningAnalyses = rt?.analysisRunner?.getActiveCount?.() || 0;
+      const chatStreaming = Boolean(rt?.chatRunner?.isStreaming?.());
+      const totalActive = runningJobs + runningAnalyses + (chatStreaming ? 1 : 0);
+      if (totalActive === 0 && !outcome) continue;
+
+      let status = 'idle';
+      if (totalActive > 0) {
+        status = 'working';
+      } else if (
+        outcome?.lastFailedAt &&
+        (!outcome.lastCompletedAt || outcome.lastFailedAt >= outcome.lastCompletedAt)
+      ) {
+        status = 'error';
+      }
+
+      map[boardPath] = {
+        boardPath,
+        boardName: rt?.name || outcome?.boardName || boardPath.split('/').pop() || '画板',
+        runningJobs,
+        runningAnalyses,
+        chatStreaming,
+        totalActive,
+        status,
+        lastCompletedAt: outcome?.lastCompletedAt || null,
+        lastFailedAt: outcome?.lastFailedAt || null,
+        lastError: outcome?.lastError || null,
+        lastSummary: outcome?.lastSummary || null,
+      };
+    }
+    return map;
+  }
+
+  function emitBoardsActivity() {
+    broadcast('boards:activity', {
+      boards: buildBoardsActivityMap(),
+      activeBoardPath,
+    });
+  }
+
+  function emitWorkspaceUpdated(reason = 'mutation') {
+    try {
+      broadcast('workspace:updated', {
+        reason,
+        tree: workspaceFs.buildTree(formatBoardAssetUrl),
+      });
+    } catch {
+      // non-fatal workspace broadcast
+    }
   }
 
   function buildRuntimeInfo() {
+    const activeRt = activeBoardPath ? boardRuntimes.get(activeBoardPath) : null;
     return {
       workspaceDir: configStore.workspaceDir,
       projectsRegistryPath: workspaceFs.registryPath,
@@ -245,31 +350,67 @@ export async function startDesktopServer({
       appVersion,
       boardPath: activeBoardPath,
       boardName: activeBoardName,
-      boardDir: storage?.dataDir || null,
+      boardDir: activeRt?.storage?.dataDir || null,
       parentPath: activeBoardPath !== null ? getParentRelPath(activeBoardPath) : '',
     };
   }
 
   function buildActivityStatus() {
-    const runningJobs = jobRunner?.getActiveCount?.() || 0;
-    const runningAnalyses = analysisRunner?.getActiveCount?.() || 0;
-    const chatStreaming = Boolean(chatRunner?.isStreaming?.());
+    let runningJobs = 0;
+    let runningAnalyses = 0;
+    let chatStreamingCount = 0;
+    const activeBoardPaths = [];
+    for (const [bPath, rt] of boardRuntimes.entries()) {
+      const rj = rt.jobRunner?.getActiveCount?.() || 0;
+      const ra = rt.analysisRunner?.getActiveCount?.() || 0;
+      const cs = Boolean(rt.chatRunner?.isStreaming?.());
+      runningJobs += rj;
+      runningAnalyses += ra;
+      if (cs) chatStreamingCount += 1;
+      if (rj > 0 || ra > 0 || cs) {
+        activeBoardPaths.push(bPath);
+      }
+    }
+    const chatStreaming = chatStreamingCount > 0;
     const details = [];
     if (runningJobs > 0) details.push(`${runningJobs} 个生图任务正在执行`);
     if (runningAnalyses > 0) details.push(`${runningAnalyses} 个画面分析正在进行`);
-    if (chatStreaming) details.push('1 轮 Agent 对话正在回复');
+    if (chatStreamingCount > 0) {
+      details.push(
+        chatStreamingCount === 1
+          ? '1 轮 Agent 对话正在回复'
+          : `${chatStreamingCount} 轮 Agent 对话正在回复`
+      );
+    }
     return {
       runningJobs,
       runningAnalyses,
       chatStreaming,
-      totalActive: runningJobs + runningAnalyses + (chatStreaming ? 1 : 0),
+      totalActive: runningJobs + runningAnalyses + chatStreamingCount,
       activeBoardPath,
       activeBoardName,
+      activeBoardPaths,
+      boards: buildBoardsActivityMap(),
       details,
     };
   }
 
-  function openBoardContext(relPath, { force = false } = {}) {
+  function recordOutcome(boardPath, boardName, patch) {
+    const prev = boardOutcomes.get(boardPath) || {
+      boardName,
+      lastCompletedAt: null,
+      lastFailedAt: null,
+      lastError: null,
+      lastSummary: null,
+    };
+    boardOutcomes.set(boardPath, {
+      ...prev,
+      boardName: boardName || prev.boardName,
+      ...patch,
+    });
+  }
+
+  function getOrCreateBoardRuntime(relPath, { setActive = false, force = false } = {}) {
     const { normPath, absPath } = workspaceFs.resolvePath(relPath, {
       mustExist: true,
       mustBeDir: true,
@@ -278,60 +419,173 @@ export async function startDesktopServer({
     if (!isBoardDir(absPath)) {
       throw createHttpError(`该目录不是画板（缺少 canvas.json）: ${normPath}`, 404);
     }
-    if (!force && activeBoardPath === normPath && storage) {
-      return { normPath, absPath };
+
+    const existing = boardRuntimes.get(normPath);
+    if (!force && existing && existing.absPath === absPath) {
+      existing.lastAccessedAt = Date.now();
+      if (setActive) {
+        activeBoardPath = normPath;
+        activeBoardName = existing.name;
+      }
+      return existing;
     }
 
-    abortActiveRunners();
-    activeBoardPath = normPath;
-    storage = new BoardStorage(absPath);
-    storage.reconcileInterruptedState();
-    activeBoardName = storage.loadCanvas().name || path.basename(absPath);
+    if (existing) {
+      disposeRuntimeInstance(existing);
+      boardRuntimes.delete(normPath);
+    }
+
+    const boardStorage = new BoardStorage(absPath);
+    boardStorage.reconcileInterruptedState();
+    const initialName = boardStorage.loadCanvas().name || path.basename(absPath);
     const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
 
-    jobRunner = new JobRunner({
-      storage,
-      broadcast,
+    const rt = {
+      path: normPath,
+      absPath,
+      name: initialName,
+      storage: boardStorage,
+      jobRunner: null,
+      analysisRunner: null,
+      chatRunner: null,
+      lastAccessedAt: Date.now(),
+    };
+
+    const boardBroadcast = (event, data) => {
+      if (event === 'canvas:updated' && data && typeof data === 'object') {
+        if (data.canvas?.name) {
+          rt.name = data.canvas.name;
+          if (activeBoardPath === normPath) activeBoardName = rt.name;
+        }
+        broadcast('canvas:updated', {
+          ...data,
+          boardPath: normPath,
+          boardName: rt.name,
+        });
+        if (data.source === 'analysis') {
+          if (data.analysisStatus === 'done') {
+            recordOutcome(normPath, rt.name, {
+              lastCompletedAt: new Date().toISOString(),
+              lastSummary: '画面分析已完成',
+              lastError: null,
+            });
+          } else if (data.analysisStatus === 'error') {
+            recordOutcome(normPath, rt.name, {
+              lastFailedAt: new Date().toISOString(),
+              lastError: data.analysisError || '画面分析失败',
+            });
+          }
+          emitBoardsActivity();
+        }
+        return;
+      }
+
+      if (event === 'job:updated' && data && typeof data === 'object') {
+        broadcast('job:updated', {
+          ...data,
+          boardPath: normPath,
+          boardName: rt.name,
+        });
+        if (data.status === 'succeeded') {
+          recordOutcome(normPath, rt.name, {
+            lastCompletedAt: data.finishedAt || new Date().toISOString(),
+            lastSummary: `「${data.nodeTitle || '图片'}」生成完成`,
+            lastError: null,
+          });
+        } else if (data.status === 'failed') {
+          recordOutcome(normPath, rt.name, {
+            lastFailedAt: data.finishedAt || new Date().toISOString(),
+            lastError: data.error || '生成失败',
+          });
+        } else if (data.status === 'queued' || data.status === 'running') {
+          const prev = boardOutcomes.get(normPath);
+          if (prev?.lastFailedAt) {
+            recordOutcome(normPath, rt.name, { lastFailedAt: null, lastError: null });
+          }
+        }
+        emitBoardsActivity();
+        return;
+      }
+
+      if (event === 'chat:updated' && data && typeof data === 'object') {
+        broadcast('chat:updated', {
+          ...data,
+          boardPath: normPath,
+          boardName: rt.name,
+        });
+        const lastMsg = Array.isArray(data.messages) ? data.messages[data.messages.length - 1] : null;
+        if (lastMsg?.role === 'assistant') {
+          if (lastMsg.status === 'done') {
+            recordOutcome(normPath, rt.name, {
+              lastCompletedAt: new Date().toISOString(),
+              lastSummary: 'Agent 回复已完成',
+              lastError: null,
+            });
+          } else if (lastMsg.status === 'error') {
+            recordOutcome(normPath, rt.name, {
+              lastFailedAt: new Date().toISOString(),
+              lastError: lastMsg.statusNote || 'Agent 回复异常',
+            });
+          }
+        }
+        emitBoardsActivity();
+        return;
+      }
+
+      if (event === 'chat:delta' && data && typeof data === 'object') {
+        broadcast('chat:delta', {
+          ...data,
+          boardPath: normPath,
+        });
+        return;
+      }
+
+      broadcast(event, data);
+    };
+
+    rt.jobRunner = new JobRunner({
+      storage: boardStorage,
+      broadcast: boardBroadcast,
       formatAssetUrl: localAssetUrl,
       configStore,
       boardPath: normPath,
     });
-    analysisRunner = new AnalysisRunner({
-      storage,
-      broadcast,
+    rt.analysisRunner = new AnalysisRunner({
+      storage: boardStorage,
+      broadcast: boardBroadcast,
       formatAssetUrl: localAssetUrl,
       hydrate: hydrateCanvasUrls,
       configStore,
     });
-    chatRunner = new AgentChatRunner({
-      storage,
+    rt.chatRunner = new AgentChatRunner({
+      storage: boardStorage,
       httpOrigin: origin,
       token,
-      broadcast,
+      broadcast: boardBroadcast,
       formatAssetUrl: localAssetUrl,
       boardPath: normPath,
       configStore,
     });
 
-    return { normPath, absPath };
+    boardRuntimes.set(normPath, rt);
+    if (setActive) {
+      activeBoardPath = normPath;
+      activeBoardName = rt.name;
+    }
+    pruneIdleRuntimes();
+    return rt;
   }
 
-  function ensureActiveBoard(requestedPath = null) {
+  function resolveBoardRuntime(requestedPath = null, { setActive = false } = {}) {
     if (requestedPath !== null && requestedPath !== undefined && requestedPath !== '') {
-      return openBoardContext(requestedPath);
+      return getOrCreateBoardRuntime(requestedPath, { setActive });
     }
-    if (activeBoardPath !== null && storage) {
+    if (activeBoardPath !== null) {
       try {
-        const check = workspaceFs.resolvePath(activeBoardPath, {
-          mustExist: true,
-          mustBeDir: true,
-          allowRoot: false,
-        });
-        if (isBoardDir(check.absPath)) return check;
+        return getOrCreateBoardRuntime(activeBoardPath, { setActive: true });
       } catch {
-        // fall through to reset
+        disposeBoardRuntime(activeBoardPath);
       }
-      resetActiveContext();
     }
     throw createHttpError('请先打开或创建一个画板', 400);
   }
@@ -347,15 +601,30 @@ export async function startDesktopServer({
     };
   }
 
+  function buildTreePayload() {
+    return {
+      workspaceDir: configStore.workspaceDir,
+      tree: workspaceFs.buildTree(formatBoardAssetUrl),
+      activities: buildBoardsActivityMap(),
+      activeBoardPath,
+      config: configStore.getConfig(),
+      providers: getProviderCatalog(configStore),
+      runtimeInfo: buildRuntimeInfo(),
+      localRuntimes: getLocalRuntimeStates(),
+    };
+  }
+
   function buildBoardBootstrapPayload(relPath, { newlyImportedCount = 0 } = {}) {
-    const { normPath } = openBoardContext(relPath);
+    const rt = getOrCreateBoardRuntime(relPath, { setActive: true });
+    const normPath = rt.path;
     const syncRes =
       newlyImportedCount > 0
-        ? { canvas: storage.loadCanvas(), newlyImportedCount }
-        : storage.syncExternalImages();
+        ? { canvas: rt.storage.loadCanvas(), newlyImportedCount }
+        : rt.storage.syncExternalImages();
     const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
     const canvas = hydrateCanvasUrls(syncRes.canvas, localAssetUrl);
     const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
+    rt.name = board.name;
     activeBoardName = board.name;
     const parentPath = getParentRelPath(normPath);
 
@@ -367,12 +636,13 @@ export async function startDesktopServer({
       breadcrumbs: workspaceFs.buildBreadcrumbs(parentPath),
       siblingBoards: workspaceFs.getSiblingBoards(normPath, formatBoardAssetUrl),
       canvas,
-      jobs: storage.listJobs(localAssetUrl),
+      jobs: rt.storage.listJobs(localAssetUrl),
       providers: getProviderCatalog(configStore),
       config: configStore.getConfig(),
-      chatSession: chatRunner.getSession(),
+      chatSession: rt.chatRunner.getSession(),
       runtimeInfo: buildRuntimeInfo(),
       localRuntimes: getLocalRuntimeStates(),
+      boardActivities: buildBoardsActivityMap(),
       newlyImportedCount: syncRes.newlyImportedCount,
     };
   }
@@ -430,6 +700,12 @@ export async function startDesktopServer({
           Connection: 'keep-alive',
         });
         res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+        res.write(
+          `event: boards:activity\ndata: ${JSON.stringify({
+            boards: buildBoardsActivityMap(),
+            activeBoardPath,
+          })}\n\n`
+        );
         sseClients.add(res);
         req.on('close', () => sseClients.delete(res));
         return;
@@ -458,6 +734,29 @@ export async function startDesktopServer({
         return;
       }
 
+      if (req.method === 'GET' && pathname === '/api/fs/tree') {
+        sendJson(req, res, 200, buildTreePayload());
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/fs/toggle-pin') {
+        const body = await readJsonBody(req);
+        const result = workspaceFs.togglePinRoot(
+          body.path,
+          typeof body.pinned === 'boolean' ? body.pinned : undefined,
+          formatBoardAssetUrl
+        );
+        emitWorkspaceUpdated('pin');
+        sendJson(req, res, 200, {
+          ...result,
+          config: configStore.getConfig(),
+          providers: getProviderCatalog(configStore),
+          runtimeInfo: buildRuntimeInfo(),
+          localRuntimes: getLocalRuntimeStates(),
+        });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/fs/create-folder') {
         const body = await readJsonBody(req);
         const result = workspaceFs.createFolder(
@@ -466,8 +765,10 @@ export async function startDesktopServer({
           body.baseDir || null,
           formatBoardAssetUrl
         );
+        emitWorkspaceUpdated('create-folder');
         sendJson(req, res, 200, {
           ...result,
+          tree: workspaceFs.buildTree(formatBoardAssetUrl),
           config: configStore.getConfig(),
           providers: getProviderCatalog(configStore),
           runtimeInfo: buildRuntimeInfo(),
@@ -482,6 +783,7 @@ export async function startDesktopServer({
           body.name || '新画板',
           body.baseDir || null
         );
+        emitWorkspaceUpdated('create-board');
         sendJson(req, res, 200, buildBoardBootstrapPayload(created.relPath, { newlyImportedCount: 0 }));
         return;
       }
@@ -489,8 +791,10 @@ export async function startDesktopServer({
       if (req.method === 'POST' && pathname === '/api/fs/import-root') {
         const body = await readJsonBody(req);
         const imported = workspaceFs.importRoot(body.dirPath, formatBoardAssetUrl);
+        emitWorkspaceUpdated('import-root');
         sendJson(req, res, 200, {
           ...imported,
+          tree: workspaceFs.buildTree(formatBoardAssetUrl),
           config: configStore.getConfig(),
           providers: getProviderCatalog(configStore),
           runtimeInfo: buildRuntimeInfo(),
@@ -501,6 +805,7 @@ export async function startDesktopServer({
       if (req.method === 'POST' && pathname === '/api/fs/convert-to-board') {
         const body = await readJsonBody(req);
         const converted = workspaceFs.convertToBoard(body.path);
+        emitWorkspaceUpdated('convert-to-board');
         sendJson(
           req,
           res,
@@ -517,23 +822,27 @@ export async function startDesktopServer({
         const normOld = normalizeRelPath(body.path);
         if (!normOld) throw createHttpError('不能重命名工作空间根目录', 400);
 
-        const isActiveTarget = activeBoardPath === normOld;
-        const isActiveAncestor = Boolean(activeBoardPath && activeBoardPath.startsWith(`${normOld}/`));
-        if (isActiveTarget || isActiveAncestor) {
-          abortActiveRunners();
-        }
+        const prevActive = activeBoardPath;
+        const isActiveTarget = prevActive === normOld;
+        const isActiveAncestor = Boolean(prevActive && prevActive.startsWith(`${normOld}/`));
+
+        // Only dispose runtimes inside the renamed subtree — unrelated boards stay running!
+        disposeSubtreeRuntimes(normOld);
 
         const renamed = workspaceFs.renameEntry(normOld, body.name, formatBoardAssetUrl);
 
         if (isActiveTarget) {
-          openBoardContext(renamed.nextPath, { force: true });
-        } else if (isActiveAncestor) {
-          const suffix = activeBoardPath.slice(normOld.length);
-          openBoardContext(`${renamed.nextPath}${suffix}`, { force: true });
+          getOrCreateBoardRuntime(renamed.nextPath, { setActive: true, force: true });
+        } else if (isActiveAncestor && prevActive) {
+          const suffix = prevActive.slice(normOld.length);
+          getOrCreateBoardRuntime(`${renamed.nextPath}${suffix}`, { setActive: true, force: true });
         }
 
+        emitWorkspaceUpdated('rename');
+        emitBoardsActivity();
         sendJson(req, res, 200, {
           ...renamed,
+          tree: workspaceFs.buildTree(formatBoardAssetUrl),
           config: configStore.getConfig(),
           providers: getProviderCatalog(configStore),
           runtimeInfo: buildRuntimeInfo(),
@@ -546,24 +855,19 @@ export async function startDesktopServer({
         const normTarget = normalizeRelPath(body.path);
         if (!normTarget) throw createHttpError('不能删除工作空间根目录', 400);
 
-        const affectsActive =
-          activeBoardPath === normTarget ||
-          Boolean(activeBoardPath && activeBoardPath.startsWith(`${normTarget}/`));
-        if (affectsActive) {
-          abortActiveRunners();
-        }
+        disposeSubtreeRuntimes(normTarget);
 
         const deleted = workspaceFs.deleteEntry(
           normTarget,
           { deleteFromDisk: Boolean(body.deleteFromDisk) },
           formatBoardAssetUrl
         );
-        if (affectsActive) {
-          resetActiveContext();
-        }
 
+        emitWorkspaceUpdated('delete');
+        emitBoardsActivity();
         sendJson(req, res, 200, {
           ...deleted,
+          tree: workspaceFs.buildTree(formatBoardAssetUrl),
           config: configStore.getConfig(),
           providers: getProviderCatalog(configStore),
           runtimeInfo: buildRuntimeInfo(),
@@ -577,8 +881,10 @@ export async function startDesktopServer({
           body.boardPath || body.path,
           formatBoardAssetUrl
         );
+        emitWorkspaceUpdated('folder-cover');
         sendJson(req, res, 200, {
           ...updated,
+          tree: workspaceFs.buildTree(formatBoardAssetUrl),
           config: configStore.getConfig(),
           providers: getProviderCatalog(configStore),
           runtimeInfo: buildRuntimeInfo(),
@@ -586,7 +892,7 @@ export async function startDesktopServer({
         return;
       }
 
-      // ---- Single-Board API ----
+      // ---- Single-Board API (concurrent multi-board safe) ----
       if (req.method === 'POST' && pathname === '/api/board/open') {
         const body = await readJsonBody(req);
         sendJson(req, res, 200, buildBoardBootstrapPayload(body.path));
@@ -595,13 +901,20 @@ export async function startDesktopServer({
 
       if (req.method === 'POST' && pathname === '/api/board/sync-files') {
         const body = await readJsonBody(req);
-        const { normPath } = ensureActiveBoard(body.path);
-        const syncRes = storage.syncExternalImages();
+        const rt = resolveBoardRuntime(body.path || null);
+        const normPath = rt.path;
+        const syncRes = rt.storage.syncExternalImages();
         const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
         const canvas = hydrateCanvasUrls(syncRes.canvas, localAssetUrl);
         const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
         if (syncRes.newlyImportedCount > 0) {
-          broadcast('canvas:updated', { canvas, source: 'folder-sync' });
+          broadcast('canvas:updated', {
+            canvas,
+            source: 'folder-sync',
+            boardPath: normPath,
+            boardName: board.name,
+          });
+          emitWorkspaceUpdated('folder-sync');
         }
         sendJson(req, res, 200, {
           canvas,
@@ -613,11 +926,12 @@ export async function startDesktopServer({
 
       if (req.method === 'POST' && pathname === '/api/board/save') {
         const body = await readJsonBody(req);
-        const { normPath } = ensureActiveBoard(body.path);
-        const existing = storage.loadCanvas();
+        const rt = resolveBoardRuntime(body.path || null);
+        const normPath = rt.path;
+        const existing = rt.storage.loadCanvas();
         const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
         const saved = hydrateCanvasUrls(
-          storage.saveCanvas({
+          rt.storage.saveCanvas({
             ...existing,
             nodes: body.nodes ?? existing.nodes,
             edges: body.edges ?? existing.edges,
@@ -630,8 +944,14 @@ export async function startDesktopServer({
           localAssetUrl
         );
         const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
-        activeBoardName = board.name;
-        broadcast('canvas:updated', { canvas: saved, source: body.clientId || 'client' });
+        rt.name = board.name;
+        if (activeBoardPath === normPath) activeBoardName = board.name;
+        broadcast('canvas:updated', {
+          canvas: saved,
+          source: body.clientId || 'client',
+          boardPath: normPath,
+          boardName: board.name,
+        });
         sendJson(req, res, 200, {
           canvas: saved,
           board,
@@ -642,26 +962,33 @@ export async function startDesktopServer({
 
       if (req.method === 'POST' && pathname === '/api/board/set-cover') {
         const body = await readJsonBody(req);
-        const { normPath } = ensureActiveBoard(body.path || null);
+        const rt = resolveBoardRuntime(body.path || null);
+        const normPath = rt.path;
         const rawFile = typeof body.file === 'string' ? body.file.trim() : '';
         if (!rawFile) {
           throw createHttpError('缺少封面图片文件路径', 400);
         }
-        const asset = storage.getAsset(rawFile);
+        const asset = rt.storage.getAsset(rawFile);
         if (!asset) {
           throw createHttpError('找不到该封面图片文件', 404);
         }
-        const existing = storage.loadCanvas();
+        const existing = rt.storage.loadCanvas();
         const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
         const saved = hydrateCanvasUrls(
-          storage.saveCanvas({
+          rt.storage.saveCanvas({
             ...existing,
             coverFile: asset.file,
           }),
           localAssetUrl
         );
         const board = workspaceFs.getBoardSummary(normPath, formatBoardAssetUrl);
-        broadcast('canvas:updated', { canvas: saved, source: body.clientId || 'client' });
+        broadcast('canvas:updated', {
+          canvas: saved,
+          source: body.clientId || 'client',
+          boardPath: normPath,
+          boardName: board.name,
+        });
+        emitWorkspaceUpdated('board-cover');
         sendJson(req, res, 200, {
           canvas: saved,
           board,
@@ -693,7 +1020,8 @@ export async function startDesktopServer({
 
       if (req.method === 'POST' && pathname === '/api/board/upload') {
         const boardParam = parsedUrl.searchParams.get('board');
-        const { normPath } = ensureActiveBoard(boardParam || null);
+        const rt = resolveBoardRuntime(boardParam || null);
+        const normPath = rt.path;
         const raw = await readRawBody(req);
         const contentType = String(req.headers['content-type'] || '').toLowerCase();
         let buffer = raw;
@@ -718,7 +1046,7 @@ export async function startDesktopServer({
           buffer = Buffer.from(match[2], 'base64');
         }
 
-        const saved = storage.saveAssetFromBuffer(buffer, {
+        const saved = rt.storage.saveAssetFromBuffer(buffer, {
           filename,
           mimeType,
           source: 'upload',
@@ -739,9 +1067,10 @@ export async function startDesktopServer({
       // ---- Workspace & Config ----
       if (pathname === '/api/workspace/set' && req.method === 'POST') {
         const body = await readJsonBody(req);
-        abortActiveRunners();
+        disposeAllRuntimes();
         configStore.setWorkspaceDir(body.workspaceDir);
-        resetActiveContext();
+        emitBoardsActivity();
+        emitWorkspaceUpdated('workspace-set');
         sendJson(req, res, 200, buildListPayload(''));
         return;
       }
@@ -805,25 +1134,28 @@ export async function startDesktopServer({
 
       // ---- Multi-Person Subject Detection for `识别人物` ----
       if (pathname === '/api/board/detect-subjects' && req.method === 'POST') {
-        if (!storage || !activeBoardPath) {
+        const body = await readJsonBody(req);
+        let rt;
+        try {
+          rt = resolveBoardRuntime(body.path || body.boardPath || null);
+        } catch {
           sendJson(req, res, 409, { error: '请先打开一个画布项目' });
           return;
         }
-        const body = await readJsonBody(req);
         const sourceNodeId = String(body.sourceNodeId || '').trim();
         let assetId = String(body.assetId || '').trim();
-        const canvas = storage.loadCanvas();
+        const canvas = rt.storage.loadCanvas();
         if (!assetId && sourceNodeId && canvas) {
           const srcNode = (canvas.nodes || []).find((n) => n.id === sourceNodeId);
           assetId = resolveNodeImageAsset(srcNode) || '';
         }
-        const asset = assetId ? storage.getAsset(assetId) : null;
+        const asset = assetId ? rt.storage.getAsset(assetId) : null;
         if (!asset?.filePath || !fs.existsSync(asset.filePath)) {
           sendJson(req, res, 400, { error: '找不到用于人物识别的原图文件' });
           return;
         }
         const forceRefresh = Boolean(body.force);
-        const cachePath = path.join(storage.meonDir, 'subject-cache.json');
+        const cachePath = path.join(rt.storage.meonDir, 'subject-cache.json');
         const readCache = () => {
           try {
             return fs.existsSync(cachePath) ? JSON.parse(fs.readFileSync(cachePath, 'utf8')) : {};
@@ -841,7 +1173,7 @@ export async function startDesktopServer({
               cached: true,
               elapsedMs: 1,
               sourceAssetId: asset.assetId,
-              sourceUrl: formatBoardAssetUrl(activeBoardPath, asset.file || asset.assetId),
+              sourceUrl: formatBoardAssetUrl(rt.path, asset.file || asset.assetId),
               subjects: hit.subjects,
               engine: hit.engine || 'cache',
               model: hit.model || '',
@@ -853,7 +1185,7 @@ export async function startDesktopServer({
         const cfg = configStore.getConfig();
         const t0 = Date.now();
         const jobDir = path.join(
-          storage.jobsDir,
+          rt.storage.jobsDir,
           `detect-subjects-${crypto.randomUUID().slice(0, 8)}`
         );
         try {
@@ -862,7 +1194,7 @@ export async function startDesktopServer({
             provider: cfg?.analysisProvider || null,
             model: cfg?.analysisModel || null,
             jobDir,
-            assetsDir: storage.assetsDir,
+            assetsDir: rt.storage.assetsDir,
             catalog: getProviderCatalog(configStore),
           });
           const elapsedMs = Date.now() - t0;
@@ -884,7 +1216,7 @@ export async function startDesktopServer({
             cached: false,
             elapsedMs,
             sourceAssetId: asset.assetId,
-            sourceUrl: formatBoardAssetUrl(activeBoardPath, asset.file || asset.assetId),
+            sourceUrl: formatBoardAssetUrl(rt.path, asset.file || asset.assetId),
             subjects: detected.subjects,
             engine: detected.engine,
             model: detected.model,
@@ -1015,29 +1347,35 @@ export async function startDesktopServer({
         return;
       }
 
-      // ---- Agent Bridge CLI endpoints ----
+      // ---- Agent Bridge CLI endpoints (board-isolated, never interrupts other boards) ----
       if (pathname.startsWith('/api/agent/')) {
         const body =
           req.method === 'POST'
             ? await readJsonBody(req, 4 * 1024 * 1024)
             : Object.fromEntries(parsedUrl.searchParams.entries());
-        const { normPath } = ensureActiveBoard(body.path || body.boardPath || null);
+        const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+        const normPath = rt.path;
         const localAssetUrl = (relFile) => formatBoardAssetUrl(normPath, relFile);
         const action = pathname.slice('/api/agent/'.length);
-        const canvas = storage.loadCanvas();
+        const canvas = rt.storage.loadCanvas();
 
         if (action === 'graph') {
-          sendJson(req, res, 200, summarizeCanvasGraph(canvas, storage, localAssetUrl, normPath));
+          sendJson(req, res, 200, summarizeCanvasGraph(canvas, rt.storage, localAssetUrl, normPath));
           return;
         }
         if (action === 'mutate') {
           const { canvas: saved, applied } = applyCanvasMutations(
             canvas,
             body.operations || [],
-            storage,
+            rt.storage,
             localAssetUrl
           );
-          broadcast('canvas:updated', { canvas: saved, source: 'agent-chat' });
+          broadcast('canvas:updated', {
+            canvas: saved,
+            source: 'agent-chat',
+            boardPath: normPath,
+            boardName: rt.name,
+          });
           sendJson(req, res, 200, {
             boardPath: normPath,
             applied,
@@ -1047,9 +1385,14 @@ export async function startDesktopServer({
           return;
         }
         if (action === 'attach-image') {
-          const result = attachImageToNode(canvas, body, storage, localAssetUrl);
-          broadcast('canvas:updated', { canvas: result.canvas, source: 'agent-chat' });
-          chatRunner.recordAttachedImage({
+          const result = attachImageToNode(canvas, body, rt.storage, localAssetUrl);
+          broadcast('canvas:updated', {
+            canvas: result.canvas,
+            source: 'agent-chat',
+            boardPath: normPath,
+            boardName: rt.name,
+          });
+          rt.chatRunner.recordAttachedImage({
             nodeId: result.nodeId,
             assetId: result.asset.assetId,
             file: result.asset.file,
@@ -1074,8 +1417,8 @@ export async function startDesktopServer({
       // ---- Direct Lightbox Visual-Annotation / Dialogue Edit ----
       if (pathname === '/api/board/annotated-edit' && req.method === 'POST') {
         const body = await readJsonBody(req, 26 * 1024 * 1024);
-        ensureActiveBoard(body.path || null);
-        const result = await jobRunner.runAnnotatedEdit({
+        const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+        const result = await rt.jobRunner.runAnnotatedEdit({
           nodeId: body.nodeId,
           sourceAssetId: body.sourceAssetId || null,
           sourceVersionId: body.sourceVersionId || null,
@@ -1090,26 +1433,26 @@ export async function startDesktopServer({
         return;
       }
 
-      // ---- Execution & Chat APIs ----
+      // ---- Execution & Chat APIs (board-isolated concurrent execution) ----
       if (req.method === 'POST' && pathname.startsWith('/api/')) {
         const body = await readJsonBody(req);
         if (pathname === '/api/run') {
-          ensureActiveBoard(body.path || null);
-          sendJson(req, res, 200, await jobRunner.runNodes(body.nodeIds));
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+          sendJson(req, res, 200, await rt.jobRunner.runNodes(body.nodeIds));
           return;
         }
         if (pathname === '/api/cancel') {
-          ensureActiveBoard(body.path || null);
-          sendJson(req, res, 200, { job: jobRunner.cancelJob(body.jobId) });
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+          sendJson(req, res, 200, { job: rt.jobRunner.cancelJob(body.jobId) });
           return;
         }
         if (pathname === '/api/analyze') {
-          ensureActiveBoard(body.path || null);
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
           sendJson(
             req,
             res,
             200,
-            analysisRunner.start({
+            rt.analysisRunner.start({
               nodeId: body.nodeId,
               provider: body.provider,
               model: body.model,
@@ -1118,23 +1461,23 @@ export async function startDesktopServer({
           return;
         }
         if (pathname === '/api/chat/get') {
-          ensureActiveBoard(body.path || null);
-          sendJson(req, res, 200, { session: chatRunner.getSession() });
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+          sendJson(req, res, 200, { session: rt.chatRunner.getSession() });
           return;
         }
         if (pathname === '/api/chat/send') {
-          ensureActiveBoard(body.path || null);
-          sendJson(req, res, 200, await chatRunner.sendMessage(body));
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+          sendJson(req, res, 200, await rt.chatRunner.sendMessage(body));
           return;
         }
         if (pathname === '/api/chat/stop') {
-          ensureActiveBoard(body.path || null);
-          sendJson(req, res, 200, { session: chatRunner.stopTurn() });
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+          sendJson(req, res, 200, { session: rt.chatRunner.stopTurn() });
           return;
         }
         if (pathname === '/api/chat/reset') {
-          ensureActiveBoard(body.path || null);
-          sendJson(req, res, 200, { session: chatRunner.resetSession() });
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+          sendJson(req, res, 200, { session: rt.chatRunner.resetSession() });
           return;
         }
       }
@@ -1188,7 +1531,7 @@ export async function startDesktopServer({
     broadcast,
     close: async () => {
       unsubscribeRuntimes();
-      abortActiveRunners();
+      disposeAllRuntimes();
       setupManager.cancelAll();
       clearInterval(heartbeat);
       for (const res of sseClients) {

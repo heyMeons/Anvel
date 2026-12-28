@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Loader2, RotateCw, X } from 'lucide-react';
 import { AgentChatPanel } from './components/AgentChatPanel';
+import { BoardGalleryView } from './components/BoardGalleryView';
 import { CanvasWorkspace } from './components/CanvasWorkspace';
 import { LightboxModal } from './components/LightboxModal';
 import { ProjectHub } from './components/ProjectHub';
@@ -10,6 +11,7 @@ import { ShortcutsModal } from './components/ShortcutsModal';
 import { SkillStoreModal } from './components/SkillStoreModal';
 import { Toolbar } from './components/Toolbar';
 import { UpdateToastCard } from './components/UpdateToastCard';
+import { WorkspaceSidebar } from './components/WorkspaceSidebar';
 import { desktopClient } from './lib/desktop-client';
 import { useCanvasStore } from './store/canvas-store';
 
@@ -21,6 +23,8 @@ export function App() {
   const breadcrumbs = useCanvasStore((s) => s.breadcrumbs);
   const activeBoard = useCanvasStore((s) => s.activeBoard);
   const canvasName = useCanvasStore((s) => s.canvasName);
+  const workspaceTab = useCanvasStore((s) => s.workspaceTab);
+  const toggleSidebar = useCanvasStore((s) => s.toggleSidebar);
   const loading = useCanvasStore((s) => s.loading);
   const loadingLabel = useCanvasStore((s) => s.loadingLabel);
   const loadingHint = useCanvasStore((s) => s.loadingHint);
@@ -68,6 +72,29 @@ export function App() {
     document.title = windowTitle;
   }, [windowTitle]);
 
+  // Global shortcut: Cmd/Ctrl + \ toggles workspace sidebar
+  useEffect(() => {
+    if (view !== 'canvas') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        const el = e.target as HTMLElement | null;
+        if (
+          el &&
+          (el.tagName === 'INPUT' ||
+            el.tagName === 'TEXTAREA' ||
+            el.tagName === 'SELECT' ||
+            el.isContentEditable)
+        ) {
+          return;
+        }
+        e.preventDefault();
+        toggleSidebar();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [view, toggleSidebar]);
+
   const showMacTitlebar =
     desktopClient.isElectron && desktopClient.platform === 'darwin' && !isFullscreen;
   const showLiveBanner =
@@ -106,14 +133,27 @@ export function App() {
         {view === 'projects' && <ProjectHub />}
 
         {view === 'canvas' && (
-          <>
-            <CanvasWorkspace />
-            <Toolbar />
-            <AgentChatPanel />
+          <div className="mc-workspace-shell" data-workspace-tab={workspaceTab}>
+            <WorkspaceSidebar />
+            <div className="mc-workspace-stage">
+              <div
+                className={`mc-workspace-canvas-layer ${
+                  workspaceTab !== 'canvas' ? 'is-hidden' : ''
+                }`}
+                aria-hidden={workspaceTab !== 'canvas'}
+              >
+                <CanvasWorkspace />
+              </div>
+
+              {workspaceTab === 'gallery' && <BoardGalleryView />}
+
+              <Toolbar />
+              {workspaceTab === 'canvas' && <AgentChatPanel />}
+            </div>
             <ShortcutsModal />
             <SkillStoreModal />
             <LightboxModal />
-          </>
+          </div>
         )}
 
         {view !== 'launcher' && <SettingsModal />}

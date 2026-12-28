@@ -387,3 +387,46 @@ test('ConfigStore preserves updateManifestUrl across unrelated config updates', 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('buildUpdateBundle embeds release-notes.json highlights & releaseHistory and UpdateManager exposes them', async () => {
+  const { buildUpdateBundle } = await import('../scripts/build-update-bundle.mjs');
+  const outDir = makeTempDir('meon-bundle-notes-');
+  const updatesDir = makeTempDir('meon-upd-hist-');
+  try {
+    const built = buildUpdateBundle({
+      repo: 'heyMeons/meon-canvas',
+      outDir,
+    });
+    assert.ok(Array.isArray(built.latestManifest.notes) && built.latestManifest.notes.length >= 3);
+    assert.ok(
+      Array.isArray(built.latestManifest.releaseHistory) &&
+        built.latestManifest.releaseHistory.length >= 3
+    );
+    assert.equal(built.latestManifest.releaseHistory[0].version, built.version);
+    assert.ok(built.latestManifest.releaseHistory[0].summary.length > 10);
+
+    // Feed manifest to UpdateManager from an older client version
+    const mgr = new UpdateManager({
+      updatesDir,
+      currentVersion: '1.18.0',
+      bundledVersion: '1.18.0',
+      shellVersion: '1.0.0',
+      getSourceInput: () => 'heyMeons/meon-canvas',
+      getManifestUrl: () => 'https://example.test/latest.json',
+      fetchImpl: async () =>
+        new Response(JSON.stringify(built.latestManifest), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+    });
+    const st = await mgr.checkForUpdates({ manual: true });
+    assert.equal(st.status, 'available');
+    assert.equal(st.latestVersion, built.version);
+    assert.ok(st.notes.length >= 3);
+    assert.ok(Array.isArray(st.releaseHistory) && st.releaseHistory.length >= 3);
+    assert.equal(st.releaseHistory[0].version, built.version);
+  } finally {
+    fs.rmSync(outDir, { recursive: true, force: true });
+    fs.rmSync(updatesDir, { recursive: true, force: true });
+  }
+});

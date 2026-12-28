@@ -834,3 +834,144 @@ test('POST /api/board/set-cover and POST /api/fs/set-folder-cover persist board 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('GET /api/fs/tree, POST /api/fs/toggle-pin sync pinned top-level projects and multi-board operations remain isolated', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-tree-pin-multi-'));
+  const server = await startDesktopServer({
+    workspaceDir: tmpDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+
+  let sse = null;
+  try {
+    // 1. Create two top-level projects and nested boards
+    const p1 = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: '',
+      name: '项目甲',
+    });
+    const p2 = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: '',
+      name: '项目乙',
+    });
+    const root1 = p1.json.created.path;
+    const root2 = p2.json.created.path;
+
+    const sub = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
+      parentPath: root1,
+      name: '子目录',
+    });
+    const subPath = sub.json.created.path;
+
+    const b1 = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: subPath,
+      name: '画板 A',
+    });
+    const b2 = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: root2,
+      name: '画板 B',
+    });
+    const boardA = b1.json.board.path;
+    const boardB = b2.json.board.path;
+
+    // 2. Open SSE stream — must receive initial boards:activity
+    sse = openSseClient(`${server.origin}/api/events?token=${encodeURIComponent(server.token)}`);
+    await sse.ready;
+    await new Promise((r) => setTimeout(r, 40));
+    assert.ok(sse.events.some((e) => e.event === 'boards:activity'));
+
+    // 3. Pin 项目甲 -> persisted in projects.json, appears first in listDir and tree
+    const pinRes = await apiJson(server.origin, server.token, 'POST', '/api/fs/toggle-pin', {
+      path: root1,
+      pinned: true,
+    });
+    assert.equal(pinRes.status, 200);
+    assert.equal(pinRes.json.pinned, true);
+    assert.ok(pinRes.json.pinnedAt);
+    assert.equal(pinRes.json.folders[0].path, root1);
+    assert.equal(pinRes.json.folders[0].pinned, true);
+
+    // Non-root folder cannot be pinned
+    const invalidPin = await apiJson(server.origin, server.token, 'POST', '/api/fs/toggle-pin', {
+      path: subPath,
+      pinned: true,
+    });
+    assert.equal(invalidPin.status, 400);
+
+    // Tree endpoint returns full hierarchy with pinned metadata
+    const treeRes = await apiJson(server.origin, server.token, 'GET', '/api/fs/tree');
+    assert.equal(treeRes.status, 200);
+    assert.equal(treeRes.json.tree[0].path, root1);
+    assert.equal(treeRes.json.tree[0].pinned, true);
+    assert.equal(treeRes.json.tree[0].children[0].path, subPath);
+    assert.equal(treeRes.json.tree[0].children[0].children[0].path, boardA);
+
+    // 4. Multi-board isolation: open boardB, then mutate/save boardA via explicit path without corrupting boardB
+    const openB = await apiJson(server.origin, server.token, 'POST', '/api/board/open', {
+      path: boardB,
+    });
+    assert.equal(openB.status, 200);
+    assert.equal(openB.json.board.path, boardB);
+
+    const saveA = await apiJson(server.origin, server.token, 'POST', '/api/board/save', {
+      path: boardA,
+      nodes: [
+        {
+          id: 'prompt-a1',
+          type: 'prompt',
+          position: { x: 100, y: 100 },
+          data: { title: 'A 的提示词', role: 'main', text: '仅属于画板 A' },
+        },
+      ],
+      edges: [],
+    });
+    assert.equal(saveA.status, 200);
+    assert.equal(saveA.json.board.path, boardA);
+
+    const saveB = await apiJson(server.origin, server.token, 'POST', '/api/board/save', {
+      path: boardB,
+      nodes: [
+        {
+          id: 'prompt-b1',
+          type: 'prompt',
+          position: { x: 200, y: 200 },
+          data: { title: 'B 的提示词', role: 'main', text: '仅属于画板 B' },
+        },
+      ],
+      edges: [],
+    });
+    assert.equal(saveB.status, 200);
+    assert.equal(saveB.json.board.path, boardB);
+
+    // Reopen both boards and verify zero cross-contamination
+    const checkA = await apiJson(server.origin, server.token, 'POST', '/api/board/open', {
+      path: boardA,
+    });
+    const checkB = await apiJson(server.origin, server.token, 'POST', '/api/board/open', {
+      path: boardB,
+    });
+    assert.equal(checkA.json.canvas.nodes.length, 1);
+    assert.equal(checkA.json.canvas.nodes[0].id, 'prompt-a1');
+    assert.equal(checkB.json.canvas.nodes.length, 1);
+    assert.equal(checkB.json.canvas.nodes[0].id, 'prompt-b1');
+
+    // SSE canvas:updated events include boardPath for client-side isolation
+    await new Promise((r) => setTimeout(r, 40));
+    const canvasEvs = sse.events.filter((e) => e.event === 'canvas:updated');
+    assert.ok(canvasEvs.some((e) => e.data.boardPath === boardA));
+    assert.ok(canvasEvs.some((e) => e.data.boardPath === boardB));
+
+    // Toggle pin off
+    const unpinRes = await apiJson(server.origin, server.token, 'POST', '/api/fs/toggle-pin', {
+      path: root1,
+      pinned: false,
+    });
+    assert.equal(unpinRes.status, 200);
+    assert.equal(unpinRes.json.pinned, false);
+  } finally {
+    sse?.close();
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

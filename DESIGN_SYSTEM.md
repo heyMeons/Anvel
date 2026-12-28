@@ -36,6 +36,7 @@
 - `.nc-lightbox-info-pill`（全屏预览左上信息与版本胶囊：`38px` / `4px` / 版本项高 `28px`）
 - `.mc-image-action-bar`（选中图片节点上方快捷派生工具栏：`4px` 四边等距）
 - `.nc-bottom-dock`（画布底部居中主工具栏：`40px` / `4px` / 项高 `30px`）
+- `.mc-workspace-view-tabs`（工作区顶部居中「画布 / 图库」切换胶囊：`40px` / `4px` / 项高 `30px`）
 - `.nc-hud-top-left` / `.nc-hud-top-right` / `.nc-hud-runtime-capsule` / `.nc-bottom-left`（画布四角悬浮 HUD 与本地模型下载胶囊：`40px` / `4px` / 项高 `30px`）
 - `.nc-media-hover-pill` / `.nc-lightbox-versions`（紧凑浮条：`3px` 四边等距）
 

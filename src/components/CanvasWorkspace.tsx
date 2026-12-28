@@ -13,6 +13,7 @@ import {
 import {
   ChevronLeft,
   ChevronRight,
+  FolderSync,
   Hand,
   Image as ImageIcon,
   ImagePlus,
@@ -97,7 +98,11 @@ function FlowInner() {
   const providers = useCanvasStore((s) => s.providers);
   const config = useCanvasStore((s) => s.config);
   const layoutTick = useCanvasStore((s) => s.layoutTick);
+  const pendingFocusNodeId = useCanvasStore((s) => s.pendingFocusNodeId);
+  const clearPendingFocusNode = useCanvasStore((s) => s.clearPendingFocusNode);
   const showMiniMap = useCanvasStore((s) => s.showMiniMap);
+  const syncingBoardFiles = useCanvasStore((s) => s.syncingBoardFiles);
+  const syncBoardFiles = useCanvasStore((s) => s.syncBoardFiles);
   const interactionMode = useCanvasStore((s) => s.interactionMode);
   const shortcutsOpen = useCanvasStore((s) => s.shortcutsOpen);
   const searchOpen = useCanvasStore((s) => s.searchOpen);
@@ -320,6 +325,22 @@ function FlowInner() {
     }, 30);
     return () => clearTimeout(t);
   }, [layoutTick, fitView]);
+
+  // Smoothly focus a node when jumping from Gallery tab -> Canvas tab
+  useEffect(() => {
+    if (!pendingFocusNodeId) return;
+    const targetId = pendingFocusNodeId;
+    const t = setTimeout(() => {
+      void fitView({
+        nodes: [{ id: targetId }],
+        padding: 0.55,
+        duration: 280,
+        maxZoom: 1.05,
+      });
+      clearPendingFocusNode();
+    }, 40);
+    return () => clearTimeout(t);
+  }, [pendingFocusNodeId, fitView, clearPendingFocusNode]);
 
   useEffect(() => {
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
@@ -854,6 +875,18 @@ function FlowInner() {
               onClick={toggleMiniMap}
             >
               <MapIcon size={14} />
+            </button>
+
+            <button
+              type="button"
+              className="nc-tool-btn nc-tip"
+              data-tip="同步文件夹图片"
+              aria-label="同步文件夹图片"
+              disabled={syncingBoardFiles}
+              data-action="bottom-sync-folder"
+              onClick={() => void syncBoardFiles()}
+            >
+              <FolderSync size={14} className={syncingBoardFiles ? 'nc-spin' : undefined} />
             </button>
 
             <button

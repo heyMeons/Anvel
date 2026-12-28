@@ -345,10 +345,9 @@ export class AgentChatRunner {
       model: selectedModel,
       messages: [...session.messages, userMsg, assistantMsg],
     });
-    this.broadcast('chat:updated', this.getSession());
-
     const controller = new AbortController();
     this.activeTurn = { controller, assistantMsgId: assistantMsg.id };
+    this.broadcast('chat:updated', this.getSession());
 
     void this.#runTurn({
       provider: chosen,

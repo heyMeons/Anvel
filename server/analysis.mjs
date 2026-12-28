@@ -772,6 +772,8 @@ export class AnalysisRunner {
     this.broadcast('canvas:updated', {
       canvas: this.hydrate ? this.hydrate(saved, this.formatAssetUrl) : saved,
       source: 'analysis',
+      analysisStatus: patch.status || null,
+      analysisError: patch.error || null,
     });
     return saved;
   }
@@ -823,6 +825,7 @@ export class AnalysisRunner {
           catalog: this.getCatalog(),
         });
         if (this.disposed || controller.signal.aborted) return;
+        if (this.running.get(nodeId) === controller) this.running.delete(nodeId);
         this.patchAnalysis(nodeId, {
           status: 'done',
           error: null,
@@ -834,6 +837,7 @@ export class AnalysisRunner {
         });
       } catch (err) {
         if (this.disposed || controller.signal.aborted) return;
+        if (this.running.get(nodeId) === controller) this.running.delete(nodeId);
         this.patchAnalysis(nodeId, {
           status: 'error',
           error: err instanceof Error ? err.message : String(err),

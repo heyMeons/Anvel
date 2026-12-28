@@ -25,6 +25,7 @@ import {
 import { describeJobError } from '../lib/job-error';
 import type {
   AppConfig,
+  BoardActivitySummary,
   BoardBootstrapPayload,
   BoardSummary,
   CanvasDocument,
@@ -37,6 +38,7 @@ import type {
   FolderSummary,
   FsBreadcrumb,
   FsListPayload,
+  FsTreePayload,
   GenerateInputSlot,
   GenerationJob,
   ImagePresetKind,
@@ -52,6 +54,8 @@ import type {
   SkillCatalogItem,
   SkillRegistryMeta,
   UpdateState,
+  WorkspaceTab,
+  WorkspaceTreeNode,
 } from '../types';
 
 function syncAutoCharacterPrompts(nodes: CanvasNode[], edges: CanvasEdge[]): CanvasNode[] {
@@ -245,6 +249,17 @@ interface CanvasStoreState {
   syncingBoardFiles: boolean;
   config: AppConfig | null;
 
+  // Sidebar tree, multi-board concurrency & workspace tabs
+  workspaceTree: WorkspaceTreeNode[];
+  workspaceTreeLoading: boolean;
+  boardActivities: Record<string, BoardActivitySummary>;
+  unreadCompletedBoards: Record<string, { at: string; summary?: string }>;
+  sidebarOpen: boolean;
+  sidebarWidth: number;
+  workspaceTab: WorkspaceTab;
+  expandedFolderPaths: Record<string, boolean>;
+  pendingFocusNodeId: string | null;
+
   // Canvas session state
   ready: boolean;
   loading: boolean;
@@ -311,6 +326,19 @@ interface CanvasStoreState {
 
   // Nested folder & board actions
   listDir: (dirPath?: string) => Promise<void>;
+  fetchWorkspaceTree: () => Promise<void>;
+  togglePinRoot: (entryPath: string, pinned?: boolean) => Promise<ActionResult>;
+  toggleSidebar: () => void;
+  setSidebarOpen: (open: boolean) => void;
+  setSidebarWidth: (width: number) => void;
+  setWorkspaceTab: (tab: WorkspaceTab) => void;
+  toggleFolderExpanded: (folderPath: string) => void;
+  setFolderExpanded: (folderPath: string, expanded: boolean) => void;
+  expandAncestorsOfPath: (entryPath: string) => void;
+  markBoardRead: (boardPath: string) => void;
+  focusCanvasNode: (nodeId: string) => void;
+  clearPendingFocusNode: () => void;
+  openFolderInHub: (folderPath?: string) => Promise<void>;
   createFolder: (name: string, parentPath?: string, baseDir?: string) => Promise<ActionResult>;
   createBoard: (name: string, parentPath?: string, baseDir?: string) => Promise<ActionResult>;
   importRoot: (dirPath?: string) => Promise<ActionResult & { alreadyExisted?: boolean }>;
@@ -348,10 +376,21 @@ interface CanvasStoreState {
     payload: BoardBootstrapPayload,
     options?: { keepLoading?: boolean }
   ) => void;
-  handleSseCanvasUpdated: (canvas: CanvasDocument, source?: string) => void;
-  handleSseJobUpdated: (job: GenerationJob) => void;
-  handleSseChatUpdated: (session: ChatSession) => void;
-  handleSseChatDelta: (delta: { canvasId: string; messageId: string; text: string }) => void;
+  handleSseCanvasUpdated: (canvas: CanvasDocument, source?: string, boardPath?: string) => void;
+  handleSseJobUpdated: (job: GenerationJob, boardPath?: string) => void;
+  handleSseChatUpdated: (session: ChatSession, boardPath?: string) => void;
+  handleSseChatDelta: (
+    delta: { canvasId: string; messageId: string; text: string; boardPath?: string },
+    boardPath?: string
+  ) => void;
+  handleSseBoardsActivity: (payload: {
+    boards?: Record<string, BoardActivitySummary>;
+    activeBoardPath?: string | null;
+  }) => void;
+  handleSseWorkspaceUpdated: (payload: {
+    reason?: string;
+    tree?: WorkspaceTreeNode[];
+  }) => void;
 
   pushToast: (type: ToastMessage['type'], text: string) => void;
   dismissToast: (id: string) => void;
@@ -473,8 +512,67 @@ let inflightSavePromise: Promise<void> | null = null;
 let hasPendingDirty = false;
 let lastSavedViewport: Viewport | null = null;
 let eventSource: EventSource | null = null;
+let connectedSseKey = '';
 let setupPollTimer: ReturnType<typeof setInterval> | null = null;
 let unsubs: Array<() => void> = [];
+
+const SIDEBAR_OPEN_STORAGE_KEY = 'anvel.sidebarOpen';
+const SIDEBAR_WIDTH_STORAGE_KEY = 'anvel.sidebarWidth';
+const MIN_SIDEBAR_WIDTH = 216;
+const MAX_SIDEBAR_WIDTH = 360;
+const DEFAULT_SIDEBAR_WIDTH = 256;
+
+function readInitialSidebarOpen(): boolean {
+  try {
+    const raw = window.localStorage?.getItem(SIDEBAR_OPEN_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    if (raw === '1' || raw === 'true') return true;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+function readInitialSidebarWidth(): number {
+  try {
+    const raw = Number(window.localStorage?.getItem(SIDEBAR_WIDTH_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= MIN_SIDEBAR_WIDTH && raw <= MAX_SIDEBAR_WIDTH) {
+      return Math.round(raw);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return DEFAULT_SIDEBAR_WIDTH;
+}
+
+function persistSidebarOpen(open: boolean) {
+  try {
+    window.localStorage?.setItem(SIDEBAR_OPEN_STORAGE_KEY, open ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
+function persistSidebarWidth(width: number) {
+  try {
+    window.localStorage?.setItem(SIDEBAR_WIDTH_STORAGE_KEY, String(Math.round(width)));
+  } catch {
+    // ignore
+  }
+}
+
+function ancestorPathsOf(entryPath: string): string[] {
+  const clean = String(entryPath || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+  if (!clean) return [];
+  const parts = clean.split('/');
+  const out: string[] = [];
+  let acc = '';
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    acc = acc ? `${acc}/${parts[i]}` : parts[i];
+    out.push(acc);
+  }
+  return out;
+}
 
 const ACTIVE_SETUP_PHASES = new Set([
   'checking',
@@ -537,29 +635,46 @@ function disconnectSse() {
     eventSource.close();
     eventSource = null;
   }
+  connectedSseKey = '';
 }
 
 function connectSse(
   httpOrigin: string,
   token: string,
-  onCanvasUpdated: (canvas: CanvasDocument, source?: string) => void,
-  onJobUpdated: (job: GenerationJob) => void,
-  onChatUpdated: (session: ChatSession) => void,
-  onChatDelta: (delta: { canvasId: string; messageId: string; text: string }) => void,
-  onProviderSetup?: (payload: {
-    setup?: ProviderSetupState;
-    providers?: ProviderInfo[];
-    config?: AppConfig;
-  }) => void,
-  onRuntimesUpdated?: (runtimes: LocalRuntimeStatus[]) => void
+  handlers: {
+    onCanvasUpdated: (canvas: CanvasDocument, source?: string, boardPath?: string) => void;
+    onJobUpdated: (job: GenerationJob, boardPath?: string) => void;
+    onChatUpdated: (session: ChatSession, boardPath?: string) => void;
+    onChatDelta: (
+      delta: { canvasId: string; messageId: string; text: string; boardPath?: string },
+      boardPath?: string
+    ) => void;
+    onProviderSetup?: (payload: {
+      setup?: ProviderSetupState;
+      providers?: ProviderInfo[];
+      config?: AppConfig;
+    }) => void;
+    onRuntimesUpdated?: (runtimes: LocalRuntimeStatus[]) => void;
+    onBoardsActivity?: (payload: {
+      boards?: Record<string, BoardActivitySummary>;
+      activeBoardPath?: string | null;
+    }) => void;
+    onWorkspaceUpdated?: (payload: {
+      reason?: string;
+      tree?: WorkspaceTreeNode[];
+    }) => void;
+  }
 ) {
+  const key = `${httpOrigin}::${token}`;
+  if (eventSource && connectedSseKey === key) return;
   disconnectSse();
+  connectedSseKey = key;
   const url = `${httpOrigin}/api/events?token=${encodeURIComponent(token)}`;
   const es = new EventSource(url);
   es.addEventListener('canvas:updated', (ev) => {
     try {
       const parsed = JSON.parse((ev as MessageEvent).data);
-      if (parsed?.canvas) onCanvasUpdated(parsed.canvas, parsed.source);
+      if (parsed?.canvas) handlers.onCanvasUpdated(parsed.canvas, parsed.source, parsed.boardPath);
     } catch {
       // ignore malformed event
     }
@@ -567,7 +682,7 @@ function connectSse(
   es.addEventListener('job:updated', (ev) => {
     try {
       const job = JSON.parse((ev as MessageEvent).data) as GenerationJob;
-      if (job?.id) onJobUpdated(job);
+      if (job?.id) handlers.onJobUpdated(job, job.boardPath);
     } catch {
       // ignore
     }
@@ -575,7 +690,9 @@ function connectSse(
   es.addEventListener('chat:updated', (ev) => {
     try {
       const session = JSON.parse((ev as MessageEvent).data) as ChatSession;
-      if (session?.canvasId) onChatUpdated(session);
+      if (session?.canvasId || session?.boardPath) {
+        handlers.onChatUpdated(session, session.boardPath);
+      }
     } catch {
       // ignore
     }
@@ -586,8 +703,9 @@ function connectSse(
         canvasId: string;
         messageId: string;
         text: string;
+        boardPath?: string;
       };
-      if (delta?.messageId) onChatDelta(delta);
+      if (delta?.messageId) handlers.onChatDelta(delta, delta.boardPath);
     } catch {
       // ignore
     }
@@ -599,7 +717,7 @@ function connectSse(
         providers?: ProviderInfo[];
         config?: AppConfig;
       };
-      if (payload?.setup) onProviderSetup?.(payload);
+      if (payload?.setup) handlers.onProviderSetup?.(payload);
     } catch {
       // ignore
     }
@@ -609,7 +727,29 @@ function connectSse(
       const payload = JSON.parse((ev as MessageEvent).data) as {
         runtimes?: LocalRuntimeStatus[];
       };
-      if (Array.isArray(payload?.runtimes)) onRuntimesUpdated?.(payload.runtimes);
+      if (Array.isArray(payload?.runtimes)) handlers.onRuntimesUpdated?.(payload.runtimes);
+    } catch {
+      // ignore
+    }
+  });
+  es.addEventListener('boards:activity', (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent).data) as {
+        boards?: Record<string, BoardActivitySummary>;
+        activeBoardPath?: string | null;
+      };
+      if (payload && typeof payload === 'object') handlers.onBoardsActivity?.(payload);
+    } catch {
+      // ignore
+    }
+  });
+  es.addEventListener('workspace:updated', (ev) => {
+    try {
+      const payload = JSON.parse((ev as MessageEvent).data) as {
+        reason?: string;
+        tree?: WorkspaceTreeNode[];
+      };
+      if (payload && typeof payload === 'object') handlers.onWorkspaceUpdated?.(payload);
     } catch {
       // ignore
     }
@@ -728,16 +868,30 @@ function flushSaveKeepalive(state: CanvasStoreState) {
 }
 
 function countActiveWork(state: CanvasStoreState) {
-  const activeJobs = Object.values(state.jobs).filter(
+  const localJobs = Object.values(state.jobs).filter(
     (j) => j.status === 'queued' || j.status === 'running' || j.status === 'awaiting_agent'
   ).length;
-  const activeAnalyses = state.nodes.filter(
+  const localAnalyses = state.nodes.filter(
     (n) => n.type === 'generate' && n.data.analysis?.status === 'analyzing'
   ).length;
-  const chatStreaming = Boolean(
+  const localChatStreaming = Boolean(
     state.chatSession?.messages?.some((m) => m.status === 'streaming')
   );
-  return { activeJobs, activeAnalyses, chatStreaming };
+
+  let serverJobs = 0;
+  let serverAnalyses = 0;
+  let serverChatStreaming = false;
+  for (const act of Object.values(state.boardActivities || {})) {
+    serverJobs += act.runningJobs || 0;
+    serverAnalyses += act.runningAnalyses || 0;
+    if (act.chatStreaming) serverChatStreaming = true;
+  }
+
+  return {
+    activeJobs: Math.max(localJobs, serverJobs),
+    activeAnalyses: Math.max(localAnalyses, serverAnalyses),
+    chatStreaming: localChatStreaming || serverChatStreaming,
+  };
 }
 
 const TRANSIENT_UI_RESET = {
@@ -1017,6 +1171,16 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   syncingBoardFiles: false,
   config: null,
 
+  workspaceTree: [],
+  workspaceTreeLoading: false,
+  boardActivities: {},
+  unreadCompletedBoards: {},
+  sidebarOpen: readInitialSidebarOpen(),
+  sidebarWidth: readInitialSidebarWidth(),
+  workspaceTab: 'canvas',
+  expandedFolderPaths: {},
+  pendingFocusNodeId: null,
+
   ready: false,
   loading: false,
   loadingLabel: null,
@@ -1282,7 +1446,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         workspaceDir: status.workspaceDir || '',
         view: 'projects',
       });
-      await get().listDir('');
+      connectSse(status.httpOrigin, status.token, {
+        onCanvasUpdated: (canvas, source, bp) => get().handleSseCanvasUpdated(canvas, source, bp),
+        onJobUpdated: (job, bp) => get().handleSseJobUpdated(job, bp),
+        onChatUpdated: (session, bp) => get().handleSseChatUpdated(session, bp),
+        onChatDelta: (delta, bp) => get().handleSseChatDelta(delta, bp),
+        onProviderSetup: (setupPayload) => get().handleSseProviderSetup(setupPayload),
+        onRuntimesUpdated: (runtimes) => get().handleSseRuntimesUpdated(runtimes),
+        onBoardsActivity: (payload) => get().handleSseBoardsActivity(payload),
+        onWorkspaceUpdated: (payload) => get().handleSseWorkspaceUpdated(payload),
+      });
+      await Promise.all([get().listDir(''), get().fetchWorkspaceTree()]);
     } else {
       set({
         serviceState: 'stopped',
@@ -1309,7 +1483,17 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         devRuntime: devInfo,
         view: 'projects',
       });
-      await get().listDir('');
+      connectSse(status.httpOrigin, status.token, {
+        onCanvasUpdated: (canvas, source, bp) => get().handleSseCanvasUpdated(canvas, source, bp),
+        onJobUpdated: (job, bp) => get().handleSseJobUpdated(job, bp),
+        onChatUpdated: (session, bp) => get().handleSseChatUpdated(session, bp),
+        onChatDelta: (delta, bp) => get().handleSseChatDelta(delta, bp),
+        onProviderSetup: (setupPayload) => get().handleSseProviderSetup(setupPayload),
+        onRuntimesUpdated: (runtimes) => get().handleSseRuntimesUpdated(runtimes),
+        onBoardsActivity: (payload) => get().handleSseBoardsActivity(payload),
+        onWorkspaceUpdated: (payload) => get().handleSseWorkspaceUpdated(payload),
+      });
+      await Promise.all([get().listDir(''), get().fetchWorkspaceTree()]);
       // Trigger a fresh CLI scan in background after entering ProjectHub
       void get().refreshProviders();
     } catch (err) {
@@ -1365,11 +1549,21 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         token: status.token,
         devRuntime: devInfo,
       });
+      connectSse(status.httpOrigin, status.token, {
+        onCanvasUpdated: (canvas, source, bp) => get().handleSseCanvasUpdated(canvas, source, bp),
+        onJobUpdated: (job, bp) => get().handleSseJobUpdated(job, bp),
+        onChatUpdated: (session, bp) => get().handleSseChatUpdated(session, bp),
+        onChatDelta: (delta, bp) => get().handleSseChatDelta(delta, bp),
+        onProviderSetup: (setupPayload) => get().handleSseProviderSetup(setupPayload),
+        onRuntimesUpdated: (runtimes) => get().handleSseRuntimesUpdated(runtimes),
+        onBoardsActivity: (payload) => get().handleSseBoardsActivity(payload),
+        onWorkspaceUpdated: (payload) => get().handleSseWorkspaceUpdated(payload),
+      });
       const currentBoard = get().activeBoard;
       if (currentBoard && get().view === 'canvas') {
-        await get().openBoard(currentBoard.path);
+        await Promise.all([get().openBoard(currentBoard.path), get().fetchWorkspaceTree()]);
       } else {
-        await get().listDir(get().currentDirPath);
+        await Promise.all([get().listDir(get().currentDirPath), get().fetchWorkspaceTree()]);
       }
       get().pushToast('success', desktopClient.isElectron ? '本地服务已热重启' : '已重新连接本地服务');
     } catch (err) {
@@ -1431,6 +1625,143 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       set({ projectsLoading: false });
       get().pushToast('error', `读取目录失败: ${err instanceof Error ? err.message : String(err)}`);
     }
+  },
+
+  fetchWorkspaceTree: async () => {
+    if (!get().httpOrigin || !get().token) return;
+    set({ workspaceTreeLoading: true });
+    try {
+      const payload = await desktopClient.request<FsTreePayload>('GET', '/api/fs/tree');
+      set((s) => ({
+        workspaceTreeLoading: false,
+        workspaceTree: Array.isArray(payload.tree) ? payload.tree : s.workspaceTree,
+        boardActivities: payload.activities || s.boardActivities,
+      }));
+    } catch {
+      set({ workspaceTreeLoading: false });
+    }
+  },
+
+  togglePinRoot: async (entryPath, pinned) => {
+    try {
+      const payload = await desktopClient.request<
+        FsListPayload & {
+          path: string;
+          pinned: boolean;
+          pinnedAt: string | null;
+          tree?: WorkspaceTreeNode[];
+        }
+      >('POST', '/api/fs/toggle-pin', {
+        path: entryPath,
+        ...(typeof pinned === 'boolean' ? { pinned } : {}),
+      });
+      if (!get().currentDirPath) {
+        get().applyFsListPayload(payload);
+      }
+      set((s) => ({
+        workspaceTree: Array.isArray(payload.tree) ? payload.tree : s.workspaceTree,
+      }));
+      get().pushToast('info', payload.pinned ? '已置顶至最顶部' : '已取消置顶');
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      get().pushToast('error', `置顶操作失败: ${msg}`);
+      return { ok: false, error: msg };
+    }
+  },
+
+  toggleSidebar: () => {
+    const next = !get().sidebarOpen;
+    persistSidebarOpen(next);
+    set({ sidebarOpen: next });
+  },
+
+  setSidebarOpen: (open) => {
+    persistSidebarOpen(open);
+    set({ sidebarOpen: open });
+  },
+
+  setSidebarWidth: (width) => {
+    const clamped = Math.max(MIN_SIDEBAR_WIDTH, Math.min(MAX_SIDEBAR_WIDTH, Math.round(width)));
+    persistSidebarWidth(clamped);
+    set({ sidebarWidth: clamped });
+  },
+
+  setWorkspaceTab: (workspaceTab) => {
+    set({ workspaceTab });
+  },
+
+  toggleFolderExpanded: (folderPath) => {
+    set((s) => ({
+      expandedFolderPaths: {
+        ...s.expandedFolderPaths,
+        [folderPath]: !s.expandedFolderPaths[folderPath],
+      },
+    }));
+  },
+
+  setFolderExpanded: (folderPath, expanded) => {
+    set((s) => ({
+      expandedFolderPaths: {
+        ...s.expandedFolderPaths,
+        [folderPath]: expanded,
+      },
+    }));
+  },
+
+  expandAncestorsOfPath: (entryPath) => {
+    const ancestors = ancestorPathsOf(entryPath);
+    if (ancestors.length === 0) return;
+    set((s) => {
+      const next = { ...s.expandedFolderPaths };
+      for (const p of ancestors) next[p] = true;
+      return { expandedFolderPaths: next };
+    });
+  },
+
+  markBoardRead: (boardPath) => {
+    if (!boardPath || !get().unreadCompletedBoards[boardPath]) return;
+    set((s) => {
+      const next = { ...s.unreadCompletedBoards };
+      delete next[boardPath];
+      return { unreadCompletedBoards: next };
+    });
+  },
+
+  focusCanvasNode: (nodeId) => {
+    if (!nodeId) return;
+    set((s) => ({
+      workspaceTab: 'canvas',
+      pendingFocusNodeId: nodeId,
+      nodes: s.nodes.map((n) => ({ ...n, selected: n.id === nodeId })) as CanvasNode[],
+    }));
+  },
+
+  clearPendingFocusNode: () => {
+    if (get().pendingFocusNodeId !== null) {
+      set({ pendingFocusNodeId: null });
+    }
+  },
+
+  openFolderInHub: async (folderPath = '') => {
+    boardTransitionSeq += 1;
+    if (get().view === 'canvas') {
+      await flushSaveNow(get()).catch(() => {});
+    }
+    set({
+      view: 'projects',
+      loading: false,
+      loadingLabel: null,
+      loadingHint: null,
+      activeBoard: null,
+      activeCanvasId: null,
+      chatOpen: false,
+      searchOpen: false,
+      shortcutsOpen: false,
+      lightbox: null,
+      currentDirPath: folderPath,
+    });
+    await Promise.all([get().listDir(folderPath), get().fetchWorkspaceTree()]);
   },
 
   createFolder: async (name, parentPath, baseDir) => {
@@ -1740,7 +2071,6 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       get().applyFsListPayload(payload);
       if (affectsActiveBoard) {
         boardTransitionSeq += 1;
-        disconnectSse();
         set({
           ...TRANSIENT_UI_RESET,
           loading: false,
@@ -1755,6 +2085,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
           edges: [],
         });
       }
+      void get().fetchWorkspaceTree();
       get().pushToast(
         'info',
         isRootEntry && !deleteFromDisk
@@ -1775,7 +2106,6 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     if (get().view === 'canvas') {
       await flushSaveNow(get()).catch(() => {});
     }
-    disconnectSse();
     set({
       view: 'projects',
       loading: false,
@@ -1789,7 +2119,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       lightbox: null,
       currentDirPath: targetParent,
     });
-    await get().listDir(targetParent);
+    await Promise.all([get().listDir(targetParent), get().fetchWorkspaceTree()]);
   },
 
   changeWorkspaceDir: async (dirPath) => {
@@ -1831,7 +2161,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         edges: [],
         ...(devInfo ? { devRuntime: devInfo } : {}),
       });
-      await get().listDir('');
+      await Promise.all([get().listDir(''), get().fetchWorkspaceTree()]);
       get().pushToast('success', '已切换本地工作目录');
     } catch (err) {
       get().pushToast('error', `切换目录失败: ${err instanceof Error ? err.message : String(err)}`);
@@ -1906,6 +2236,13 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     lastSavedViewport = { ...initialVp };
     hasPendingDirty = false;
 
+    const prevUnread = { ...get().unreadCompletedBoards };
+    delete prevUnread[payload.board.path];
+    const nextExpanded = { ...get().expandedFolderPaths };
+    for (const anc of ancestorPathsOf(payload.board.path)) {
+      nextExpanded[anc] = true;
+    }
+
     set({
       ready: true,
       loading: options?.keepLoading ? get().loading : false,
@@ -1939,6 +2276,9 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       localRuntimes: Array.isArray(payload.localRuntimes)
         ? payload.localRuntimes
         : get().localRuntimes,
+      boardActivities: payload.boardActivities || get().boardActivities,
+      unreadCompletedBoards: prevUnread,
+      expandedFolderPaths: nextExpanded,
       past: [],
       future: [],
     });
@@ -1962,24 +2302,31 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       payload.token &&
       (!eventSource || payload.httpOrigin !== prevOrigin || payload.token !== prevToken)
     ) {
-      connectSse(
-        payload.httpOrigin,
-        payload.token,
-        (canvas, source) => get().handleSseCanvasUpdated(canvas, source),
-        (job) => get().handleSseJobUpdated(job),
-        (session) => get().handleSseChatUpdated(session),
-        (delta) => get().handleSseChatDelta(delta),
-        (setupPayload) => get().handleSseProviderSetup(setupPayload),
-        (runtimes) => get().handleSseRuntimesUpdated(runtimes)
-      );
+      connectSse(payload.httpOrigin, payload.token, {
+        onCanvasUpdated: (canvas, source, bp) => get().handleSseCanvasUpdated(canvas, source, bp),
+        onJobUpdated: (job, bp) => get().handleSseJobUpdated(job, bp),
+        onChatUpdated: (session, bp) => get().handleSseChatUpdated(session, bp),
+        onChatDelta: (delta, bp) => get().handleSseChatDelta(delta, bp),
+        onProviderSetup: (setupPayload) => get().handleSseProviderSetup(setupPayload),
+        onRuntimesUpdated: (runtimes) => get().handleSseRuntimesUpdated(runtimes),
+        onBoardsActivity: (actPayload) => get().handleSseBoardsActivity(actPayload),
+        onWorkspaceUpdated: (wsPayload) => get().handleSseWorkspaceUpdated(wsPayload),
+      });
+    }
+    if (get().workspaceTree.length === 0) {
+      void get().fetchWorkspaceTree();
     }
   },
 
-  handleSseCanvasUpdated: (canvas, source) => {
+  handleSseCanvasUpdated: (canvas, source, boardPath) => {
     if (source === CLIENT_ID) return;
     const state = get();
     if (state.view !== 'canvas' || !state.activeBoard) return;
+    if (boardPath && boardPath !== state.activeBoard.path) {
+      return;
+    }
     if (
+      !boardPath &&
       canvas.id &&
       state.activeCanvasId &&
       canvas.id !== state.activeCanvasId &&
@@ -2016,24 +2363,55 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     });
   },
 
-  handleSseJobUpdated: (job) => {
-    set((s) => ({
-      jobs: {
-        ...s.jobs,
-        [job.id]: job,
-      },
-    }));
+  handleSseJobUpdated: (job, boardPath) => {
+    const state = get();
+    const effectiveBoardPath = boardPath || job.boardPath || null;
+    const isCurrentBoard =
+      state.view === 'canvas' &&
+      Boolean(state.activeBoard) &&
+      (!effectiveBoardPath || effectiveBoardPath === state.activeBoard?.path);
+
+    if (isCurrentBoard) {
+      set((s) => ({
+        jobs: {
+          ...s.jobs,
+          [job.id]: job,
+        },
+      }));
+    }
+
+    const boardPrefix =
+      !isCurrentBoard && job.boardName ? `「${job.boardName}」的` : '';
     if (job.status === 'failed' && job.error) {
-      get().pushToast('error', `「${job.nodeTitle}」生成失败：${describeJobError(job.error, job.finishedAt).title}`);
+      get().pushToast(
+        'error',
+        `${boardPrefix}「${job.nodeTitle}」生成失败：${describeJobError(job.error, job.finishedAt).title}`
+      );
     } else if (job.status === 'succeeded') {
-      get().pushToast('success', `「${job.nodeTitle}」生成完成`);
+      if (!isCurrentBoard && effectiveBoardPath) {
+        set((s) => ({
+          unreadCompletedBoards: {
+            ...s.unreadCompletedBoards,
+            [effectiveBoardPath]: {
+              at: job.finishedAt || new Date().toISOString(),
+              summary: `「${job.nodeTitle}」生成完成`,
+            },
+          },
+        }));
+      }
+      get().pushToast('success', `${boardPrefix}「${job.nodeTitle}」生成完成`);
     }
   },
 
-  handleSseChatUpdated: (session) => {
+  handleSseChatUpdated: (session, boardPath) => {
     const state = get();
-    if (!state.activeBoard) return;
+    if (state.view !== 'canvas' || !state.activeBoard) return;
+    const effectiveBoardPath = boardPath || session.boardPath || null;
+    if (effectiveBoardPath && effectiveBoardPath !== state.activeBoard.path) {
+      return;
+    }
     if (
+      !effectiveBoardPath &&
       session.canvasId &&
       state.activeCanvasId &&
       session.canvasId !== state.activeCanvasId &&
@@ -2044,10 +2422,15 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     set({ chatSession: session });
   },
 
-  handleSseChatDelta: (delta) => {
+  handleSseChatDelta: (delta, boardPath) => {
     const state = get();
-    if (!state.activeBoard || !state.chatSession) return;
+    if (state.view !== 'canvas' || !state.activeBoard || !state.chatSession) return;
+    const effectiveBoardPath = boardPath || delta.boardPath || null;
+    if (effectiveBoardPath && effectiveBoardPath !== state.activeBoard.path) {
+      return;
+    }
     if (
+      !effectiveBoardPath &&
       delta.canvasId &&
       state.activeCanvasId &&
       delta.canvasId !== state.activeCanvasId &&
@@ -2064,6 +2447,42 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         messages,
       },
     });
+  },
+
+  handleSseBoardsActivity: (payload) => {
+    const nextBoards = payload?.boards || {};
+    const state = get();
+    const prevBoards = state.boardActivities || {};
+    const nextUnread = { ...state.unreadCompletedBoards };
+    const viewingBoardPath = state.view === 'canvas' ? state.activeBoard?.path || null : null;
+
+    for (const [bPath, act] of Object.entries(nextBoards)) {
+      if (bPath === viewingBoardPath) {
+        delete nextUnread[bPath];
+        continue;
+      }
+      const prevCompleted = prevBoards[bPath]?.lastCompletedAt || null;
+      if (act.lastCompletedAt && act.lastCompletedAt !== prevCompleted) {
+        nextUnread[bPath] = {
+          at: act.lastCompletedAt,
+          summary: act.lastSummary || '后台任务已完成',
+        };
+      }
+    }
+
+    set({
+      boardActivities: nextBoards,
+      unreadCompletedBoards: nextUnread,
+    });
+  },
+
+  handleSseWorkspaceUpdated: (payload) => {
+    if (Array.isArray(payload?.tree)) {
+      set({ workspaceTree: payload.tree });
+    }
+    if (get().view === 'projects') {
+      void get().listDir(get().currentDirPath);
+    }
   },
 
   onNodesChange: (changes) => {
@@ -3044,6 +3463,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         engine?: string;
         model?: string;
       }>('POST', '/api/board/detect-subjects', {
+        path: get().activeBoard?.path,
         sourceNodeId: effectiveSourceNodeId,
         assetId: effectiveAssetId,
         force,
@@ -3314,17 +3734,21 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   toggleSettings: () =>
     set((s) => {
       if (s.settingsOpen) return { settingsOpen: false };
-      const hasConnected = s.providers.some((p) => p.connected && p.installed);
-      return { settingsOpen: true, settingsTab: hasConnected ? 'models' : 'cli' };
+      return { settingsOpen: true, settingsTab: 'models' };
     }),
   setSettingsOpen: (settingsOpen) => set({ settingsOpen }),
-  setSettingsTab: (settingsTab) => set({ settingsTab }),
+  setSettingsTab: (tab) => {
+    const normalized =
+      tab === 'cli' ? 'models' : tab === 'workspace' ? 'general' : tab;
+    set({ settingsTab: normalized });
+  },
   openSettingsTab: (tab) =>
-    set((s) => {
-      const hasConnected = s.providers.some((p) => p.connected && p.installed);
+    set(() => {
+      const normalized =
+        tab === 'cli' ? 'models' : tab === 'workspace' ? 'general' : tab || 'models';
       return {
         settingsOpen: true,
-        settingsTab: tab || (hasConnected ? 'models' : 'cli'),
+        settingsTab: normalized,
       };
     }),
 
