@@ -15,6 +15,7 @@ import {
   validateEdgeClient,
 } from '../lib/dag';
 import { desktopClient, type PrepareCloseReport } from '../lib/desktop-client';
+import { appendVersionWithNumber, stampVersionNumbers } from '../lib/versions';
 import { snapCoord, snapPosition } from '../lib/grid';
 import {
   buildMultiCharacterReplacePrompt,
@@ -414,6 +415,10 @@ interface CanvasStoreState {
   ) => CanvasNode;
   updateNodeData: (nodeId: string, patch: Record<string, unknown>) => void;
   toggleNodeStar: (nodeId: string, versionId?: string | null) => void;
+  deleteNodeVersion: (
+    nodeId: string,
+    versionId: string
+  ) => { deleted: boolean; deletedNumber: number | null; nextVersionId: string | null };
   deleteSelected: () => void;
   deleteNode: (nodeId: string) => void;
   duplicateSelected: () => void;
@@ -2861,6 +2866,75 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
+  deleteNodeVersion: (nodeId, versionId) => {
+    const state = get();
+    const targetNode = state.nodes.find((n) => n.id === nodeId);
+    if (!targetNode || targetNode.type !== 'generate') {
+      return { deleted: false, deletedNumber: null, nextVersionId: null };
+    }
+    const rawVersions = Array.isArray(targetNode.data.versions) ? targetNode.data.versions : [];
+    if (rawVersions.length <= 1) {
+      return { deleted: false, deletedNumber: null, nextVersionId: rawVersions[0]?.id || null };
+    }
+
+    const { versions: stamped, nextVersionNumber } = stampVersionNumbers(
+      rawVersions,
+      targetNode.data.nextVersionNumber
+    );
+    const delIdx = stamped.findIndex((v) => v.id === versionId);
+    if (delIdx < 0) {
+      return { deleted: false, deletedNumber: null, nextVersionId: targetNode.data.activeVersionId };
+    }
+
+    const deletedVersion = stamped[delIdx];
+    const deletedNumber = deletedVersion.versionNumber;
+    const remaining = stamped.filter((v) => v.id !== versionId);
+    const neighbor = remaining[Math.max(0, delIdx - 1)] || remaining[0] || null;
+    const nextActiveId =
+      targetNode.data.activeVersionId === versionId
+        ? neighbor?.id || null
+        : targetNode.data.activeVersionId || neighbor?.id || null;
+
+    state.pushHistory();
+    const removedSynth: CanvasNode[] = [
+      {
+        ...targetNode,
+        data: {
+          ...targetNode.data,
+          versions: [deletedVersion],
+          inlineRefs: [],
+        },
+      } as CanvasNode,
+    ];
+    set((s) => {
+      const nextNodes = s.nodes.map((n) =>
+        n.id === nodeId && n.type === 'generate'
+          ? ({
+              ...n,
+              data: {
+                ...n.data,
+                versions: remaining,
+                nextVersionNumber,
+                activeVersionId: nextActiveId,
+              },
+            } as CanvasNode)
+          : n
+      );
+      return {
+        nodes: nextNodes,
+        dismissedFiles: mergeDismissedAfterDelete(s.dismissedFiles, removedSynth, nextNodes),
+      };
+    });
+    scheduleSave(get, set);
+    const undoKey = desktopClient.platform === 'darwin' ? '⌘Z' : 'Ctrl+Z';
+    get().pushToast('info', `已删除 v${deletedNumber}（可按 ${undoKey} 撤销）`);
+    return {
+      deleted: true,
+      deletedNumber,
+      nextVersionId: neighbor?.id || null,
+    };
+  },
+
   deleteSelected: () => {
     const state = get();
     const selectedNodeIds = new Set(state.nodes.filter((n) => n.selected).map((n) => n.id));
@@ -3284,7 +3358,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
             count: 1,
             extraPrompt: '',
             inlineRefs: [],
-            versions: [uploadedVersion],
+            versions: [{ ...uploadedVersion, versionNumber: 1 }],
+            nextVersionNumber: 2,
             activeVersionId: versionId,
           },
         } as CanvasNode;
@@ -3330,9 +3405,15 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         } else if (target?.type === 'generate') {
           state.pushHistory();
           const prevVersions = Array.isArray(target.data.versions) ? target.data.versions : [];
+          const { versions: nextVersions, appended, nextVersionNumber } = appendVersionWithNumber(
+            prevVersions,
+            uploadedVersion,
+            target.data.nextVersionNumber
+          );
           state.updateNodeData(options.nodeId, {
-            versions: [...prevVersions, uploadedVersion],
-            activeVersionId: versionId,
+            versions: nextVersions,
+            nextVersionNumber,
+            activeVersionId: appended.id,
           });
         } else {
           state.updateNodeData(options.nodeId, {
@@ -3355,7 +3436,8 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
             count: 1,
             extraPrompt: '',
             inlineRefs: [],
-            versions: [uploadedVersion],
+            versions: [{ ...uploadedVersion, versionNumber: 1 }],
+            nextVersionNumber: 2,
             activeVersionId: versionId,
           },
           { select: options.select }

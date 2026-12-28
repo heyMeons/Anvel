@@ -315,6 +315,30 @@ export function applyCanvasMutations(canvas, operations, storage, formatAssetUrl
   return { canvas: saved, applied };
 }
 
+export function appendVersionWithNumber(prevVersions, newVersion, existingNext) {
+  const list = Array.isArray(prevVersions) ? prevVersions : [];
+  let maxNum = 0;
+  const stamped = list.map((v, idx) => {
+    const num =
+      typeof v?.versionNumber === 'number' && Number.isInteger(v.versionNumber) && v.versionNumber >= 1
+        ? v.versionNumber
+        : idx + 1;
+    if (num > maxNum) maxNum = num;
+    return v?.versionNumber === num ? v : { ...v, versionNumber: num };
+  });
+  const storedNext =
+    typeof existingNext === 'number' && Number.isInteger(existingNext) && existingNext >= 1
+      ? existingNext
+      : 1;
+  const assignedNum = Math.max(storedNext, maxNum + 1);
+  const appended = { ...newVersion, versionNumber: assignedNum };
+  return {
+    versions: [...stamped, appended],
+    appended,
+    nextVersionNumber: assignedNum + 1,
+  };
+}
+
 export function attachImageToNode(
   canvas,
   {
@@ -354,15 +378,19 @@ export function attachImageToNode(
 
   if (idx >= 0 && nodes[idx].type === 'generate') {
     const existing = nodes[idx];
-    const versions = Array.isArray(existing.data?.versions)
-      ? [...existing.data.versions, version]
-      : [version];
+    const { versions, appended, nextVersionNumber } = appendVersionWithNumber(
+      existing.data?.versions,
+      version,
+      existing.data?.nextVersionNumber
+    );
+    version.versionNumber = appended.versionNumber;
     nodes[idx] = {
       ...existing,
       data: {
         ...existing.data,
         versions,
-        activeVersionId: version.id,
+        nextVersionNumber,
+        activeVersionId: appended.id,
       },
     };
   } else if (idx >= 0 && nodes[idx].type === 'image') {
@@ -380,6 +408,8 @@ export function attachImageToNode(
   } else {
     targetNodeId = targetNodeId || `gen-${crypto.randomUUID().slice(0, 8)}`;
     const maxX = nodes.reduce((m, n) => Math.max(m, n.position?.x ?? 100), 100);
+    const { versions, appended, nextVersionNumber } = appendVersionWithNumber([], version, 1);
+    version.versionNumber = appended.versionNumber;
     nodes.push({
       id: targetNodeId,
       type: 'generate',
@@ -390,8 +420,9 @@ export function attachImageToNode(
         model: modelLabel,
         aspectRatio: 'auto',
         extraPrompt: promptSnapshot,
-        versions: [version],
-        activeVersionId: version.id,
+        versions,
+        nextVersionNumber,
+        activeVersionId: appended.id,
       },
     });
   }

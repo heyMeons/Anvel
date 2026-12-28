@@ -473,6 +473,7 @@ export class BoardStorage {
           versions: [
             {
               id: versionId,
+              versionNumber: 1,
               assetId: img.file,
               file: img.file,
               url: '',
@@ -483,6 +484,7 @@ export class BoardStorage {
               summary: '',
             },
           ],
+          nextVersionNumber: 2,
           activeVersionId: versionId,
         },
       });

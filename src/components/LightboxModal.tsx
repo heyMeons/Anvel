@@ -35,6 +35,7 @@ import {
   type AnnotationStroke,
 } from '../lib/annotation-canvas';
 import { desktopClient } from '../lib/desktop-client';
+import { getVersionNumber } from '../lib/versions';
 import { resolveDefaultProvider, useCanvasStore } from '../store/canvas-store';
 import type { GeneratedVersion } from '../types';
 
@@ -77,6 +78,7 @@ export function LightboxModal() {
   const closeLightbox = useCanvasStore((s) => s.closeLightbox);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
+  const deleteNodeVersion = useCanvasStore((s) => s.deleteNodeVersion);
   const runAnnotatedEdit = useCanvasStore((s) => s.runAnnotatedEdit);
   const cancelJob = useCanvasStore((s) => s.cancelJob);
   const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
@@ -238,8 +240,18 @@ export function LightboxModal() {
       : lightbox?.activeVersionId;
 
   const activeId = selectedVerId || liveActiveId || versions[versions.length - 1]?.id;
-  const activeVersion =
-    versions.find((v) => v.id === activeId) || versions[versions.length - 1] || null;
+  const activeVersionIndex = useMemo(() => {
+    if (versions.length === 0) return -1;
+    const idx = versions.findIndex((v) => v.id === activeId);
+    return idx >= 0 ? idx : versions.length - 1;
+  }, [versions, activeId]);
+  const activeVersion = activeVersionIndex >= 0 ? versions[activeVersionIndex] : null;
+  const activeVersionNumber = activeVersion
+    ? getVersionNumber(activeVersion, activeVersionIndex)
+    : null;
+  const canDeleteCurrentVersion = Boolean(
+    liveNode?.type === 'generate' && activeVersion && versions.length > 1
+  );
   const displayUrl =
     activeVersion?.url ||
     (liveNode && liveNode.type === 'image' ? liveNode.data.url : null) ||
@@ -981,31 +993,35 @@ export function LightboxModal() {
             <>
               <span className="nc-lightbox-sep" aria-hidden="true" />
               <div className="nc-lb-inline-versions" role="tablist" aria-label="图片版本">
-                {versions.map((v, idx) => (
-                  <button
-                    key={v.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={activeVersion?.id === v.id}
-                    className={`nc-lightbox-ver-pill ${activeVersion?.id === v.id ? 'is-active' : ''}`}
-                    onClick={() => {
-                      setSelectedVerId(v.id);
-                      updateNodeData(lightbox.nodeId, { activeVersionId: v.id });
-                      resetView();
-                    }}
-                  >
-                    v{idx + 1}
-                    {v.skillMeta ? ' ✦' : ''}
-                    {v.starred && (
-                      <Star
-                        size={10}
-                        fill="currentColor"
-                        className="nc-lb-ver-star"
-                        aria-label="已星标"
-                      />
-                    )}
-                  </button>
-                ))}
+                {versions.map((v, idx) => {
+                  const verNum = getVersionNumber(v, idx);
+                  return (
+                    <button
+                      key={v.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={activeVersion?.id === v.id}
+                      className={`nc-lightbox-ver-pill ${activeVersion?.id === v.id ? 'is-active' : ''}`}
+                      data-lightbox-version-num={verNum}
+                      onClick={() => {
+                        setSelectedVerId(v.id);
+                        updateNodeData(lightbox.nodeId, { activeVersionId: v.id });
+                        resetView();
+                      }}
+                    >
+                      v{verNum}
+                      {v.skillMeta ? ' ✦' : ''}
+                      {v.starred && (
+                        <Star
+                          size={10}
+                          fill="currentColor"
+                          className="nc-lb-ver-star"
+                          aria-label="已星标"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
               </div>
             </>
           )}
@@ -1069,6 +1085,27 @@ export function LightboxModal() {
               >
                 {saving ? <Loader2 size={13} className="nc-spin" /> : <Download size={13} />}
                 {saving ? '保存中…' : '下载'}
+              </button>
+            )}
+            {canDeleteCurrentVersion && activeVersion && lightbox?.nodeId && (
+              <button
+                type="button"
+                className="nc-lightbox-pill-btn nc-lb-delete-ver-btn"
+                data-action="lightbox-delete-version"
+                disabled={isBusy}
+                onClick={() => {
+                  const res = deleteNodeVersion(lightbox.nodeId, activeVersion.id);
+                  if (res.deleted) {
+                    setSelectedVerId(res.nextVersionId);
+                    setStrokes([]);
+                    setActiveStroke(null);
+                    setPromptOpen(false);
+                    resetView();
+                  }
+                }}
+                title={`删除当前版本 v${activeVersionNumber}（其余版本序号保持不变）`}
+              >
+                <Trash2 size={13} /> 删除 v{activeVersionNumber}
               </button>
             )}
             <span className="nc-lightbox-sep" aria-hidden="true" />

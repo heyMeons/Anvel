@@ -31,6 +31,7 @@ import {
   Sparkles,
   Square,
   Star,
+  Trash2,
   Type,
   Wand2,
   X,
@@ -44,6 +45,7 @@ import {
   resolvePromptPreview,
 } from '../../lib/dag';
 import { formatExpressionParamsSummary } from '../../lib/image-presets';
+import { getVersionNumber } from '../../lib/versions';
 import { EMPTY_MEDIA_HEIGHT } from '../../lib/grid';
 import { describeJobError } from '../../lib/job-error';
 import {
@@ -149,6 +151,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
 
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
+  const deleteNodeVersion = useCanvasStore((s) => s.deleteNodeVersion);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const removeInlineRef = useCanvasStore((s) => s.removeInlineRef);
   const removeEdges = useCanvasStore((s) => s.removeEdges);
@@ -1146,13 +1149,14 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
           <div className="nc-version-spread-grid">
             {versions.map((v, idx) => {
               const isActive = v.id === activeVersion?.id;
+              const verNum = getVersionNumber(v, idx);
               return (
                 <div
                   key={v.id}
                   role="button"
                   tabIndex={0}
                   data-version-id={v.id}
-                  data-version-index={idx + 1}
+                  data-version-index={verNum}
                   className={`nc-version-tile ${isActive ? 'is-active' : ''}`}
                   onClick={() => {
                     updateNodeData(id, { activeVersionId: v.id });
@@ -1166,9 +1170,9 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     }
                   }}
                 >
-                  <img src={v.url} alt={`版本 ${idx + 1}`} draggable={false} />
+                  <img src={v.url} alt={`版本 ${verNum}`} draggable={false} />
                   <span className="nc-version-tile-badge nc-glass">
-                    {isActive && <Check size={10} />} v{idx + 1}
+                    {isActive && <Check size={10} />} v{verNum}
                   </span>
                   <button
                     type="button"
@@ -1176,7 +1180,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                     data-action="toggle-version-star"
                     data-starred={v.starred ? 'true' : 'false'}
                     aria-pressed={Boolean(v.starred)}
-                    aria-label={v.starred ? `取消版本 ${idx + 1} 星标` : `星标版本 ${idx + 1}`}
+                    aria-label={v.starred ? `取消版本 ${verNum} 星标` : `星标版本 ${verNum}`}
                     title={v.starred ? '取消该版本星标' : '星标该版本'}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1185,6 +1189,21 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   >
                     <Star size={11.5} fill={v.starred ? 'currentColor' : 'none'} />
                   </button>
+                  {versions.length > 1 && (
+                    <button
+                      type="button"
+                      className="nc-version-tile-delete nc-glass"
+                      data-action="delete-version-tile"
+                      aria-label={`删除版本 ${verNum}`}
+                      title={`删除版本 v${verNum}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteNodeVersion(id, v.id);
+                      }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="nc-version-tile-zoom nc-glass"

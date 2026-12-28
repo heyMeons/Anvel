@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { runVisionInstructionOnImage } from './analysis.mjs';
 import { resolveGenerateInputs, topoSortGenerateNodes } from './dag.mjs';
-import { hydrateCanvasUrls } from './graph-mutations.mjs';
+import { appendVersionWithNumber, hydrateCanvasUrls } from './graph-mutations.mjs';
 import { decodeImageFile, encodeImageFile } from './pixel-codec.mjs';
 import {
   REALESRGAN_RUNTIME_ID,
@@ -160,13 +160,17 @@ export class JobRunner {
       const idx = canvas.nodes.findIndex((n) => n.id === job.nodeId);
       if (idx >= 0) {
         const node = canvas.nodes[idx];
-        const versions = Array.isArray(node.data?.versions)
-          ? [...node.data.versions, version]
-          : [version];
+        const { versions, appended, nextVersionNumber } = appendVersionWithNumber(
+          node.data?.versions,
+          version,
+          node.data?.nextVersionNumber
+        );
+        version.versionNumber = appended.versionNumber;
         const nextData = {
           ...node.data,
           versions,
-          activeVersionId: version.id,
+          nextVersionNumber,
+          activeVersionId: appended.id,
         };
         // Keep legacy `image` nodes cleanly updated if edited from Lightbox
         if (node.type === 'image') {

@@ -117,6 +117,7 @@ export interface VersionSkillMeta {
 
 export interface GeneratedVersion {
   id: string;
+  versionNumber?: number;
   assetId: string;
   file?: string;
   url: string;
@@ -172,6 +173,7 @@ export interface GenerateNodeData extends Record<string, unknown> {
   extraPrompt: string;
   inlineRefs?: InlineRefImage[];
   versions: GeneratedVersion[];
+  nextVersionNumber?: number;
   activeVersionId: string | null;
   analysis?: ImageAnalysis;
   inputSlot?: GenerateInputSlot | null;

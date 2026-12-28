@@ -12,6 +12,7 @@ import {
   isReadablePermissionError,
   moveDirSafeSync,
 } from '../server/fs-utils.mjs';
+import { appendVersionWithNumber } from '../server/graph-mutations.mjs';
 import { startDesktopServer } from '../server/desktop-server.mjs';
 import { BoardStorage, readBoardAsset } from '../server/storage.mjs';
 import { sanitizeSegmentName } from '../server/workspace-fs.mjs';
@@ -1344,6 +1345,71 @@ test('moveDirSafeSync recovers from Windows transient & persistent EPERM and rea
     assert.equal(fs.readFileSync(path.join(dst2, 'canvas.json'), 'utf8'), '{"name":"t2"}');
     assert.equal(fs.existsSync(path.join(dst2, 'assets', 'img.png')), true);
   } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('HEAD /api/board/asset returns exact size/mime and monotonic versionNumber preserves V1/V3 -> V4 after deleting V2', async () => {
+  // Pure monotonic numbering check: V1, V2, V3 -> delete V2 -> V1, V3 (next=4) -> append -> V1, V3, V4 (next=5)
+  const legacyV1 = { id: 'ver-1', url: 'u1' };
+  const legacyV3 = { id: 'ver-3', url: 'u3', versionNumber: 3 };
+  const appended1 = appendVersionWithNumber([legacyV1, legacyV3], { id: 'ver-4', url: 'u4' }, 4);
+  assert.deepEqual(
+    appended1.versions.map((v) => v.versionNumber),
+    [1, 3, 4]
+  );
+  assert.equal(appended1.appended.versionNumber, 4);
+  assert.equal(appended1.nextVersionNumber, 5);
+
+  // Even if V4 (highest) is deleted leaving [V1, V3] with next=5, next generated version is V5
+  const afterDel4 = appended1.versions.filter((v) => v.id !== 'ver-4');
+  const appended2 = appendVersionWithNumber(
+    afterDel4,
+    { id: 'ver-5', url: 'u5' },
+    appended1.nextVersionNumber
+  );
+  assert.deepEqual(
+    appended2.versions.map((v) => v.versionNumber),
+    [1, 3, 5]
+  );
+  assert.equal(appended2.nextVersionNumber, 6);
+
+  // HTTP HEAD /api/board/asset check
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-head-asset-'));
+  const server = await startDesktopServer({
+    workspaceDir: tmpDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+  try {
+    const created = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: '',
+      name: 'HEAD 校验',
+    });
+    const boardPath = created.json.board.path;
+    const uploadRes = await fetch(
+      `${server.origin}/api/board/upload?board=${encodeURIComponent(boardPath)}`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'image/png',
+          'X-Canvas-Token': server.token,
+          'X-File-Name': encodeURIComponent('sample.png'),
+        },
+        body: SAMPLE_PNG,
+      }
+    );
+    const uploaded = await uploadRes.json();
+
+    const headRes = await fetch(uploaded.url, { method: 'HEAD' });
+    assert.equal(headRes.status, 200);
+    assert.equal(Number(headRes.headers.get('content-length')), SAMPLE_PNG.length);
+    assert.equal(Number(headRes.headers.get('x-asset-size')), SAMPLE_PNG.length);
+    assert.match(String(headRes.headers.get('content-type')), /image\/png/i);
+    assert.equal((await headRes.arrayBuffer()).byteLength, 0);
+  } finally {
+    await server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

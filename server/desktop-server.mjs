@@ -67,8 +67,12 @@ function setCorsHeaders(req, res) {
     res.setHeader('Access-Control-Allow-Origin', reqOrigin);
     res.setHeader('Vary', 'Origin');
   }
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+  res.setHeader('Access-Control-Allow-Methods', 'GET, HEAD, POST, OPTIONS');
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-Canvas-Token, X-File-Name');
+  res.setHeader(
+    'Access-Control-Expose-Headers',
+    'Content-Length, Content-Type, X-Asset-Size, X-Asset-Filename'
+  );
   res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
 }
 
@@ -110,10 +114,12 @@ function buildContentDisposition(rawName, fallback = 'image.png') {
 
 const INLINE_ASSET_BUFFER_LIMIT = 32 * 1024 * 1024;
 
-function serveAsset(res, asset, parsedUrl) {
+function serveAsset(res, asset, parsedUrl, { headOnly = false } = {}) {
   const headers = {
     'Content-Type': asset.mimeType || 'image/png',
     'Content-Length': asset.size,
+    'X-Asset-Size': String(asset.size),
+    'X-Asset-Filename': encodeURIComponent(asset.filename || asset.storedName || 'image.png'),
     'Cache-Control': 'public, max-age=31536000, immutable',
   };
   if (parsedUrl.searchParams.get('download') === '1') {
@@ -123,6 +129,11 @@ function serveAsset(res, asset, parsedUrl) {
       requestedName,
       asset.storedName || 'image.png'
     );
+  }
+  if (headOnly) {
+    res.writeHead(200, headers);
+    res.end();
+    return;
   }
   // Read normal-sized images into memory and close the OS file handle immediately so Windows never
   // locks the board directory with an in-flight HTTP read stream during drag-move / rename / delete.
@@ -1082,7 +1093,7 @@ export async function startDesktopServer({
         return;
       }
 
-      if (req.method === 'GET' && pathname === '/api/board/asset') {
+      if ((req.method === 'GET' || req.method === 'HEAD') && pathname === '/api/board/asset') {
         const boardParam = parsedUrl.searchParams.get('board');
         const fileParam = parsedUrl.searchParams.get('file');
         if (boardParam === null || fileParam === null) {
@@ -1096,10 +1107,15 @@ export async function startDesktopServer({
         });
         const asset = readBoardAsset(absPath, fileParam);
         if (!asset) {
+          if (req.method === 'HEAD') {
+            res.writeHead(404);
+            res.end();
+            return;
+          }
           sendJson(req, res, 404, { error: 'Asset not found' });
           return;
         }
-        serveAsset(res, asset, parsedUrl);
+        serveAsset(res, asset, parsedUrl, { headOnly: req.method === 'HEAD' });
         return;
       }
 

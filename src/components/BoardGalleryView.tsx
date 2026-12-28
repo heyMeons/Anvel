@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -23,30 +24,16 @@ import {
   X,
 } from 'lucide-react';
 import { desktopClient } from '../lib/desktop-client';
+import { getVersionNumber } from '../lib/versions';
 import { useCanvasStore } from '../store/canvas-store';
-import type { GeneratedVersion } from '../types';
+import {
+  GalleryInspector,
+  type GalleryInspectorItem,
+  type ImageDimension,
+} from './GalleryInspector';
 
-interface GalleryItem {
-  key: string;
-  nodeId: string;
-  title: string;
-  url: string | null;
-  file: string | null;
-  assetId: string | null;
-  versionId: string | null;
-  versions: GeneratedVersion[];
-  versionCount: number;
-  versionNumber?: number;
-  isGenerated: boolean;
-  isBusy: boolean;
-  isCover: boolean;
-  isStarred: boolean;
-  starredAt: string | null;
-  starredVersionCount: number;
-  modelLabel: string;
-  promptSnapshot: string;
+interface GalleryItem extends GalleryInspectorItem {
   aspectWeight: number;
-  createdAt: string;
   nodeOrder: number;
 }
 
@@ -114,10 +101,24 @@ export function BoardGalleryView() {
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [isDragOver, setIsDragOver] = useState(false);
   const [colCount, setColCount] = useState(4);
-  const [ratioMap, setRatioMap] = useState<Record<string, number>>({});
+  const [dimensionsMap, setDimensionsMap] = useState<Record<string, ImageDimension>>({});
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleRecordDimension = useCallback((url: string, width: number, height: number) => {
+    if (!url || width <= 0 || height <= 0) return;
+    setDimensionsMap((prev) => {
+      const cur = prev[url];
+      if (cur && cur.width === width && cur.height === height) return prev;
+      return { ...prev, [url]: { width, height } };
+    });
+  }, []);
+
+  // Reset inspector selection when switching boards
+  useEffect(() => {
+    setSelectedKey(null);
+  }, [activeBoard?.path]);
 
   // Dynamically recompute masonry column count when sidebar opens/closes or window resizes
   useEffect(() => {
@@ -181,6 +182,9 @@ export function BoardGalleryView() {
               starredAt: null,
               starredVersionCount: 0,
               modelLabel: node.data.model || '生成中',
+              providerLabel: node.data.provider || undefined,
+              resolutionSpec: node.data.resolution || null,
+              aspectRatioSpec: node.data.aspectRatio || null,
               promptSnapshot: node.data.extraPrompt || '',
               aspectWeight: estimateAspectWeight(node.data.aspectRatio),
               createdAt: new Date().toISOString(),
@@ -195,6 +199,7 @@ export function BoardGalleryView() {
           if (!ver.starred) return;
           const fileRef = ver.file || ver.assetId || null;
           const isGen = ver.provider !== 'upload';
+          const verNum = getVersionNumber(ver, vIdx);
           starredList.push({
             key: `${node.id}:${ver.id}`,
             nodeId: node.id,
@@ -205,7 +210,7 @@ export function BoardGalleryView() {
             versionId: ver.id,
             versions,
             versionCount: versions.length,
-            versionNumber: versions.length > 1 ? vIdx + 1 : undefined,
+            versionNumber: versions.length > 1 || verNum > 1 ? verNum : undefined,
             isGenerated: isGen,
             isBusy: isBusy && vIdx === versions.length - 1,
             isCover: Boolean(coverFile && fileRef && coverFile === fileRef),
@@ -213,7 +218,13 @@ export function BoardGalleryView() {
             starredAt: ver.starredAt || null,
             starredVersionCount,
             modelLabel: ver.skillMeta?.skillName || ver.model || (isGen ? 'AI 生成' : '本地原图'),
+            providerLabel: ver.provider || undefined,
+            resolutionSpec: node.data.resolution || null,
+            aspectRatioSpec: node.data.aspectRatio || null,
+            filename: fileRef ? fileRef.split('/').pop() || fileRef : null,
             promptSnapshot: ver.promptSnapshot || '',
+            summary: ver.summary || null,
+            skillName: ver.skillMeta?.skillName || null,
             aspectWeight: estimateAspectWeight(node.data.aspectRatio),
             createdAt: ver.createdAt || '',
             nodeOrder: idx,
@@ -224,6 +235,7 @@ export function BoardGalleryView() {
           versions.forEach((ver, vIdx) => {
             const fileRef = ver.file || ver.assetId || null;
             const isGen = ver.provider !== 'upload';
+            const verNum = getVersionNumber(ver, vIdx);
             list.push({
               key: `${node.id}:${ver.id}`,
               nodeId: node.id,
@@ -234,7 +246,7 @@ export function BoardGalleryView() {
               versionId: ver.id,
               versions,
               versionCount: versions.length,
-              versionNumber: vIdx + 1,
+              versionNumber: verNum,
               isGenerated: isGen,
               isBusy: isBusy && vIdx === versions.length - 1,
               isCover: Boolean(coverFile && fileRef && coverFile === fileRef),
@@ -242,18 +254,30 @@ export function BoardGalleryView() {
               starredAt: ver.starredAt || null,
               starredVersionCount,
               modelLabel: ver.skillMeta?.skillName || ver.model || (isGen ? 'AI 生成' : '本地原图'),
+              providerLabel: ver.provider || undefined,
+              resolutionSpec: node.data.resolution || null,
+              aspectRatioSpec: node.data.aspectRatio || null,
+              filename: fileRef ? fileRef.split('/').pop() || fileRef : null,
               promptSnapshot: ver.promptSnapshot || '',
+              summary: ver.summary || null,
+              skillName: ver.skillMeta?.skillName || null,
               aspectWeight: estimateAspectWeight(node.data.aspectRatio),
               createdAt: ver.createdAt || '',
               nodeOrder: idx,
             });
           });
         } else {
+          const activeVerIdx = Math.max(
+            0,
+            versions.findIndex((v) => v.id === node.data.activeVersionId)
+          );
           const activeVer =
             versions.find((v) => v.id === node.data.activeVersionId) ||
             versions[versions.length - 1];
+          const resolvedIdx = activeVer ? versions.indexOf(activeVer) : activeVerIdx;
           const fileRef = activeVer?.file || activeVer?.assetId || null;
           const isGen = activeVer ? activeVer.provider !== 'upload' : true;
+          const verNum = activeVer ? getVersionNumber(activeVer, Math.max(0, resolvedIdx)) : undefined;
           list.push({
             key: `${node.id}:${activeVer?.id || 'active'}`,
             nodeId: node.id,
@@ -264,6 +288,7 @@ export function BoardGalleryView() {
             versionId: activeVer?.id || null,
             versions,
             versionCount: versions.length,
+            versionNumber: verNum,
             isGenerated: isGen,
             isBusy,
             isCover: Boolean(coverFile && fileRef && coverFile === fileRef),
@@ -274,7 +299,13 @@ export function BoardGalleryView() {
               activeVer?.skillMeta?.skillName ||
               activeVer?.model ||
               (isGen ? 'AI 生成' : '本地原图'),
+            providerLabel: activeVer?.provider || undefined,
+            resolutionSpec: node.data.resolution || null,
+            aspectRatioSpec: node.data.aspectRatio || null,
+            filename: fileRef ? fileRef.split('/').pop() || fileRef : null,
             promptSnapshot: activeVer?.promptSnapshot || '',
+            summary: activeVer?.summary || null,
+            skillName: activeVer?.skillMeta?.skillName || null,
             aspectWeight: estimateAspectWeight(node.data.aspectRatio),
             createdAt: activeVer?.createdAt || '',
             nodeOrder: idx,
@@ -300,6 +331,8 @@ export function BoardGalleryView() {
           starredAt: node.data.starredAt || null,
           starredVersionCount: isStarred ? 1 : 0,
           modelLabel: '本地原图',
+          providerLabel: 'upload',
+          filename: node.data.filename || (fileRef ? fileRef.split('/').pop() || fileRef : null),
           promptSnapshot: '',
           aspectWeight: 1,
           createdAt: '',
@@ -346,6 +379,52 @@ export function BoardGalleryView() {
     });
   }, [allItems, allStarredItems, filterMode, searchQuery]);
 
+  const selectedItem = useMemo<GalleryItem | null>(() => {
+    if (!selectedKey) return null;
+    const exact = filteredItems.find((it) => it.key === selectedKey);
+    if (exact) return exact;
+    // If a version key changed after deleting a version inside a node, keep inspecting the same node
+    const nodePrefix = selectedKey.split(':')[0];
+    if (nodePrefix) {
+      return filteredItems.find((it) => it.nodeId === nodePrefix) || null;
+    }
+    return null;
+  }, [filteredItems, selectedKey]);
+
+  // Keyboard navigation inside Gallery when right inspector is open (Esc closes, ←/→ steps items)
+  useEffect(() => {
+    if (!selectedItem) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const store = useCanvasStore.getState();
+      if (store.lightbox || store.settingsOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setSelectedKey(null);
+      } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+        if (filteredItems.length <= 1) return;
+        const idx = filteredItems.findIndex((it) => it.key === selectedItem.key);
+        if (idx < 0) return;
+        e.preventDefault();
+        const nextIdx =
+          e.key === 'ArrowRight'
+            ? (idx + 1) % filteredItems.length
+            : (idx - 1 + filteredItems.length) % filteredItems.length;
+        setSelectedKey(filteredItems[nextIdx].key);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedItem, filteredItems]);
+
   // Shortest-column greedy distribution keeps all masonry columns visually balanced
   const masonryColumns = useMemo(() => {
     const cols: GalleryItem[][] = Array.from({ length: colCount }, () => []);
@@ -356,27 +435,40 @@ export function BoardGalleryView() {
         if (heights[i] < heights[shortestIdx]) shortestIdx = i;
       }
       cols[shortestIdx].push(item);
-      const ratio = (item.url && ratioMap[item.url]) || item.aspectWeight || 1;
+      const dims = item.url ? dimensionsMap[item.url] : undefined;
+      const ratio = dims ? dims.height / dims.width : item.aspectWeight || 1;
       heights[shortestIdx] += Math.max(0.45, Math.min(2.2, ratio)) + 0.08;
     }
     return cols;
-  }, [filteredItems, colCount, ratioMap]);
+  }, [filteredItems, colCount, dimensionsMap]);
 
-  const handleOpenPreview = (item: GalleryItem) => {
-    if (!item.url) return;
+  const handleOpenPreview = (
+    item: GalleryInspectorItem,
+    overrideVersionId?: string | null
+  ) => {
+    const targetVerId = overrideVersionId !== undefined ? overrideVersionId : item.versionId;
+    const matchedVer = targetVerId
+      ? item.versions.find((v) => v.id === targetVerId)
+      : null;
+    const previewUrl = matchedVer?.url || item.url;
+    if (!previewUrl) return;
     openLightbox({
       nodeId: item.nodeId,
       title: item.title,
       versions: item.versions,
-      activeVersionId: item.versionId,
-      singleUrl: item.url,
+      activeVersionId: targetVerId,
+      singleUrl: previewUrl,
     });
   };
 
-  const handleDownload = async (item: GalleryItem) => {
-    if (!item.url) return;
-    const filename = buildDownloadName(item.title, item.url);
-    const res = await desktopClient.saveImage(item.url, filename);
+  const handleDownload = async (
+    item: GalleryInspectorItem,
+    overrideUrl?: string | null
+  ) => {
+    const targetUrl = overrideUrl || item.url;
+    if (!targetUrl) return;
+    const filename = buildDownloadName(item.title, targetUrl);
+    const res = await desktopClient.saveImage(targetUrl, filename);
     if (res.canceled) return;
     if (res.saved) {
       pushToast('success', res.filePath ? '已保存图片到本地' : '已开始下载图片');
@@ -406,7 +498,7 @@ export function BoardGalleryView() {
   };
 
   const renderCard = (item: GalleryItem) => {
-    const isSelected = selectedKey === item.key;
+    const isSelected = selectedItem?.key === item.key;
     return (
       <article
         key={item.key}
@@ -416,7 +508,10 @@ export function BoardGalleryView() {
         data-gallery-node={item.nodeId}
         data-gallery-version={item.versionId || undefined}
         data-starred={item.isStarred ? 'true' : 'false'}
-        onClick={() => setSelectedKey(item.key)}
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelectedKey(item.key);
+        }}
         onDoubleClick={() => handleOpenPreview(item)}
       >
         <div className="mc-gallery-media">
@@ -430,12 +525,7 @@ export function BoardGalleryView() {
               onLoad={(e) => {
                 const img = e.currentTarget;
                 if (img.naturalWidth > 0 && img.naturalHeight > 0 && item.url) {
-                  const r = img.naturalHeight / img.naturalWidth;
-                  setRatioMap((prev) =>
-                    prev[item.url!] && Math.abs(prev[item.url!] - r) < 0.02
-                      ? prev
-                      : { ...prev, [item.url!]: r }
-                  );
+                  handleRecordDimension(item.url, img.naturalWidth, img.naturalHeight);
                 }
               }}
             />
@@ -552,7 +642,9 @@ export function BoardGalleryView() {
 
   return (
     <div
-      className={`mc-gallery-view ${isDragOver ? 'is-drag-over' : ''}`}
+      className={`mc-gallery-view ${isDragOver ? 'is-drag-over' : ''} ${
+        selectedItem ? 'has-inspector' : ''
+      }`}
       data-testid="board-gallery-view"
       onDragOver={(e) => {
         if (e.dataTransfer?.types?.includes('Files')) {
@@ -574,10 +666,11 @@ export function BoardGalleryView() {
         onChange={(e) => void handleInputUpload(e)}
       />
 
-      {/* Two-row clean Gallery Header:
-          Row 1: Standalone Board Title
-          Row 2: Left filters (全部/生成图/原图 + 全部版本) aligned with Right controls (搜索 + 布局 + 上传) */}
-      <div className="mc-gallery-header">
+      <div className="mc-gallery-main">
+        {/* Two-row clean Gallery Header:
+            Row 1: Standalone Board Title
+            Row 2: Left filters (全部/星标/生成图/原图 + 全部版本) aligned with Right controls (搜索 + 布局 + 上传) */}
+        <div className="mc-gallery-header">
         <div className="mc-gallery-title-row">
           <h1 className="mc-gallery-heading" title={activeBoard?.name || '图库'}>
             {activeBoard?.name || '画板图库'}
@@ -703,7 +796,15 @@ export function BoardGalleryView() {
       </div>
 
       {/* Main Gallery Scroll Surface */}
-      <div className="mc-gallery-body" ref={scrollBodyRef}>
+      <div
+        className="mc-gallery-body"
+        ref={scrollBodyRef}
+        onClick={(e) => {
+          if (selectedKey && !(e.target as HTMLElement).closest('.mc-gallery-card')) {
+            setSelectedKey(null);
+          }
+        }}
+      >
         {filteredItems.length === 0 ? (
           <div className="mc-gallery-empty">
             {allItems.length === 0 ? (
@@ -774,6 +875,19 @@ export function BoardGalleryView() {
           <div className="mc-gallery-grid">{filteredItems.map(renderCard)}</div>
         )}
       </div>
+      </div>
+
+      {/* Right Image Details Inspector Sidebar (appears on selecting any gallery image) */}
+      {selectedItem && (
+        <GalleryInspector
+          item={selectedItem}
+          dimensionsMap={dimensionsMap}
+          onRecordDimension={handleRecordDimension}
+          onOpenPreview={handleOpenPreview}
+          onDownload={(target, overrideUrl) => void handleDownload(target, overrideUrl)}
+          onClose={() => setSelectedKey(null)}
+        />
+      )}
     </div>
   );
 }

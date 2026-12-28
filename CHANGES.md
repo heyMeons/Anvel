@@ -1,5 +1,15 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-28 19:35 — Anvel 1.19.2（增补）：图库右侧详情侧边栏与多版本单指定版本删除（单调续号）
+- **改动步骤**：
+  1. **后端零开销 `HEAD` 元数据查询与单调版本号分配（`server/desktop-server.mjs`、`server/graph-mutations.mjs`、`server/job-runner.mjs`、`server/storage.mjs`）**：为 `/api/board/asset` 增加 `HEAD` 支持（返回 `Content-Length` / `X-Asset-Size` / `Content-Type`，零响应体）；新增 `appendVersionWithNumber` 统一维护 `GeneratedVersion.versionNumber` 与 `GenerateNodeData.nextVersionNumber`，确保删除任意中间或末尾版本后其余版本序号绝不重排，后续新生成严格续接最大序号 +1（如 V1/V2/V3 删 V2 保留 V1/V3，下次生成 V4）。
+  2. **多版本单删 Store 动作与全端联动（`src/lib/versions.ts`、`src/types.ts`、`src/store/canvas-store.ts`、`src/components/LightboxModal.tsx`、`src/components/nodes/GenerateNode.tsx`）**：新增 `deleteNodeVersion(nodeId, versionId)`（删除前先压入撤销栈支持 `⌘Z` / `Ctrl+Z` 恢复，同步将已删版本文件写入 `dismissedFiles` 防止重新打开画板时被自动复原为新节点，自动切换至相邻存活版本并持久化 `nextVersionNumber`）；双击全屏预览顶栏、画布展开全部版本卡及图库详情栏均支持一键删除指定版本并准确显示真实序号。
+  3. **图库右侧详情侧边栏与居中联动（`src/components/GalleryInspector.tsx`、`src/components/BoardGalleryView.tsx`、`src/styles/app.css`）**：图库选中任意图片后右侧平滑展开 `312px` 详情栏（含大图预览、多版本切换与设为画布当前版、内联重命名、星标/预览/定位画布/设封面/下载/删当前版本快捷操作、真实像素尺寸/分辨率档位/文件大小/格式参数网格、来源模型与生成时间及可一键复制的提示词）；同步支持 `Esc` 关闭与 `←/→` 键盘切换，并在展开右侧栏时自动将顶部「画布 / 图库」切换胶囊平滑居中至主图库区域避免边界重叠。
+  - **自主假设**：沿用尚未远端推送的 `1.19.2` 版本号汇总发布并同步更新 `release-notes.json`；仅做本地检查点提交，未推送远端。
+- **涉及范围**：`server/desktop-server.mjs`、`server/graph-mutations.mjs`、`server/job-runner.mjs`、`server/storage.mjs`、`src/lib/versions.ts`（新增）、`src/components/GalleryInspector.tsx`（新增）、`src/types.ts`、`src/store/canvas-store.ts`、`src/components/LightboxModal.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/components/BoardGalleryView.tsx`、`src/styles/app.css`、`tests/desktop-server.test.mjs`、`release-notes.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，改动前基线 Commit `6c0f79d`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build`（单文件 `dist/app.html` 编译通过）与全量 `npm test` **63/63** 通过（含 `HEAD /api/board/asset` 与 V1/V2/V3 删 V2→V4/V5 单调续号单测）；真实 Chromium 浏览器实拍核验深浅双色图库详情栏（含真实像素尺寸、文件大小、重命名与顶部胶囊零重叠居中）以及全屏预览删除 V2 后严格保留 V1/V3 全流程，全程 0 报错。
+
 ## 2026-12-28 18:32 — Anvel 1.19.2：修复 Windows 移动画板/文件夹误报 EPERM 权限错误与跨平台权限提示文案
 - **改动步骤**：
   1. **定位根因**：Windows 下 `serveAsset` 原先以 `fs.createReadStream` 长持图片句柄且 `moveDirSync` 仅兜底 `EXDEV`、不处理只读属性与 Windows `EPERM`/`EBUSY` 目录重命名锁；同时 `server/fs-utils.mjs` 将所有 `EPERM`/`EACCES` 一刀切翻译为写死的 macOS「系统设置 → 隐私与安全性 → 文件与文件夹」文案，导致 Windows 用户移动文件时误触权限报错并看到 macOS 文案。
