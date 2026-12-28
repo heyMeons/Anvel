@@ -8,6 +8,10 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { ConfigStore, writeWorkspacePointer } from '../server/config-store.mjs';
+import {
+  isReadablePermissionError,
+  moveDirSafeSync,
+} from '../server/fs-utils.mjs';
 import { startDesktopServer } from '../server/desktop-server.mjs';
 import { BoardStorage, readBoardAsset } from '../server/storage.mjs';
 import { sanitizeSegmentName } from '../server/workspace-fs.mjs';
@@ -1262,6 +1266,84 @@ test('POST /api/board/save and /api/board/open preserve independent per-version 
     assert.equal(imgNode.data.starredAt, starTime2);
   } finally {
     await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('isReadablePermissionError formats platform-accurate messages for Windows, macOS & Linux', () => {
+  const eperm = Object.assign(new Error('operation not permitted'), { code: 'EPERM' });
+  const eacces = Object.assign(new Error('permission denied'), { code: 'EACCES' });
+  const ebusy = Object.assign(new Error('resource busy'), { code: 'EBUSY' });
+
+  const winEperm = isReadablePermissionError(eperm, 'win32');
+  assert.ok(winEperm);
+  assert.match(winEperm, /Windows/);
+  assert.doesNotMatch(winEperm, /macOS|访达|隐私与安全性|文稿/);
+
+  const winEacces = isReadablePermissionError(eacces, 'win32');
+  assert.ok(winEacces);
+  assert.match(winEacces, /Windows/);
+  assert.doesNotMatch(winEacces, /macOS|隐私与安全性/);
+
+  const winEbusy = isReadablePermissionError(ebusy, 'win32');
+  assert.ok(winEbusy);
+  assert.match(winEbusy, /EBUSY|资源管理器/);
+  assert.doesNotMatch(winEbusy, /macOS/);
+
+  const macEperm = isReadablePermissionError(eperm, 'darwin');
+  assert.ok(macEperm);
+  assert.match(macEperm, /macOS/);
+
+  const linuxEperm = isReadablePermissionError(eperm, 'linux');
+  assert.ok(linuxEperm);
+  assert.doesNotMatch(linuxEperm, /macOS|Windows/);
+});
+
+test('moveDirSafeSync recovers from Windows transient & persistent EPERM and read-only files without elevation', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-win-move-'));
+  try {
+    // Case 1: transient EPERM twice then rename succeeds
+    const src1 = path.join(tmpDir, 'board-transient');
+    const dst1 = path.join(tmpDir, 'moved-transient');
+    fs.mkdirSync(src1, { recursive: true });
+    fs.writeFileSync(path.join(src1, 'canvas.json'), '{"name":"t1"}', 'utf8');
+
+    let attempts1 = 0;
+    const res1 = moveDirSafeSync(src1, dst1, {
+      requiredFiles: ['canvas.json'],
+      renameImpl: (from, to) => {
+        attempts1 += 1;
+        if (attempts1 <= 2) {
+          throw Object.assign(new Error('EPERM transient'), { code: 'EPERM' });
+        }
+        fs.renameSync(from, to);
+      },
+    });
+    assert.equal(res1.method, 'rename');
+    assert.equal(attempts1, 3);
+    assert.equal(fs.existsSync(src1), false);
+    assert.equal(fs.readFileSync(path.join(dst1, 'canvas.json'), 'utf8'), '{"name":"t1"}');
+
+    // Case 2: persistent Windows directory-rename EPERM + read-only file -> falls back to copy-verify-remove cleanly
+    const src2 = path.join(tmpDir, 'board-persistent');
+    const dst2 = path.join(tmpDir, 'moved-persistent');
+    fs.mkdirSync(path.join(src2, 'assets'), { recursive: true });
+    fs.writeFileSync(path.join(src2, 'canvas.json'), '{"name":"t2"}', 'utf8');
+    const roFile = path.join(src2, 'assets', 'img.png');
+    fs.writeFileSync(roFile, SAMPLE_PNG);
+    fs.chmodSync(roFile, 0o444);
+
+    const res2 = moveDirSafeSync(src2, dst2, {
+      requiredFiles: ['canvas.json'],
+      renameImpl: () => {
+        throw Object.assign(new Error('EPERM locked dir rename'), { code: 'EPERM' });
+      },
+    });
+    assert.equal(res2.method, 'copy-remove');
+    assert.equal(fs.existsSync(src2), false);
+    assert.equal(fs.readFileSync(path.join(dst2, 'canvas.json'), 'utf8'), '{"name":"t2"}');
+    assert.equal(fs.existsSync(path.join(dst2, 'assets', 'img.png')), true);
+  } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });

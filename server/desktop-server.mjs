@@ -108,6 +108,8 @@ function buildContentDisposition(rawName, fallback = 'image.png') {
   return `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(finalName)}`;
 }
 
+const INLINE_ASSET_BUFFER_LIMIT = 32 * 1024 * 1024;
+
 function serveAsset(res, asset, parsedUrl) {
   const headers = {
     'Content-Type': asset.mimeType || 'image/png',
@@ -122,8 +124,33 @@ function serveAsset(res, asset, parsedUrl) {
       asset.storedName || 'image.png'
     );
   }
+  // Read normal-sized images into memory and close the OS file handle immediately so Windows never
+  // locks the board directory with an in-flight HTTP read stream during drag-move / rename / delete.
+  if (asset.size <= INLINE_ASSET_BUFFER_LIMIT) {
+    fs.promises
+      .readFile(asset.filePath)
+      .then((buf) => {
+        if (res.writableEnded || res.destroyed) return;
+        res.writeHead(200, { ...headers, 'Content-Length': buf.length });
+        res.end(buf);
+      })
+      .catch(() => {
+        if (res.writableEnded || res.destroyed) return;
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Asset not found' }));
+      });
+    return;
+  }
+
   res.writeHead(200, headers);
-  fs.createReadStream(asset.filePath).pipe(res);
+  const stream = fs.createReadStream(asset.filePath);
+  res.on('close', () => {
+    if (!stream.destroyed) stream.destroy();
+  });
+  stream.on('error', () => {
+    if (!res.writableEnded && !res.destroyed) res.end();
+  });
+  stream.pipe(res);
 }
 
 function readRawBody(req, maxBytes = 26 * 1024 * 1024) {

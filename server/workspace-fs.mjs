@@ -1,7 +1,14 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWriteJson, createHttpError, readJsonSafe } from './fs-utils.mjs';
+import {
+  atomicWriteJson,
+  createHttpError,
+  moveDirSafeSync,
+  readJsonSafe,
+  removeDirSafeSync,
+  renameDirWithRetrySync,
+} from './fs-utils.mjs';
 import {
   BoardStorage,
   CANVAS_FILENAME,
@@ -69,18 +76,17 @@ function isInsideDir(parentDir, targetPath) {
   return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
 }
 
-function moveDirSync(srcAbs, destAbs) {
+function safeRealpathSync(targetPath) {
   try {
-    fs.renameSync(srcAbs, destAbs);
-    return;
-  } catch (err) {
-    if (!err || err.code !== 'EXDEV') throw err;
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
   }
-  fs.cpSync(srcAbs, destAbs, { recursive: true, preserveTimestamps: true });
-  if (!fs.existsSync(destAbs)) {
-    throw createHttpError('跨卷移动文件夹失败：目标目录未成功写入', 500);
-  }
-  fs.rmSync(srcAbs, { recursive: true, force: true });
+}
+
+function moveDirSync(srcAbs, destAbs) {
+  const requiredFiles = isBoardDir(srcAbs) ? [CANVAS_FILENAME] : [];
+  return moveDirSafeSync(srcAbs, destAbs, { requiredFiles });
 }
 
 function isRealDirectory(dirPath) {
@@ -531,8 +537,8 @@ export class WorkspaceFs {
         throw createHttpError('目标路径不是文件夹', 400);
       }
       if (subParts.length > 0) {
-        const realRoot = fs.realpathSync(rootAbs);
-        const realTarget = fs.realpathSync(absPath);
+        const realRoot = safeRealpathSync(rootAbs);
+        const realTarget = safeRealpathSync(absPath);
         if (!isInsideDir(realRoot, realTarget)) {
           throw createHttpError('安全校验失败：符号链接逃逸项目目录', 400);
         }
@@ -949,15 +955,15 @@ export class WorkspaceFs {
       } else if (candidateFolder.toLowerCase() === currentFolder.toLowerCase()) {
         const tmpAbs = path.join(parentAbs, `.rename-${crypto.randomUUID().slice(0, 8)}`);
         try {
-          fs.renameSync(absPath, tmpAbs);
+          renameDirWithRetrySync(absPath, tmpAbs);
           try {
-            fs.renameSync(tmpAbs, candidateAbs);
+            renameDirWithRetrySync(tmpAbs, candidateAbs);
             targetAbs = candidateAbs;
             targetFolder = candidateFolder;
             folderRenamed = true;
           } catch (err) {
             try {
-              fs.renameSync(tmpAbs, absPath);
+              renameDirWithRetrySync(tmpAbs, absPath);
             } catch {
               // ignore rollback error
             }
@@ -970,7 +976,7 @@ export class WorkspaceFs {
         }
       } else if (!fs.existsSync(candidateAbs)) {
         try {
-          fs.renameSync(absPath, candidateAbs);
+          renameDirWithRetrySync(absPath, candidateAbs);
           targetAbs = candidateAbs;
           targetFolder = candidateFolder;
           folderRenamed = true;
@@ -1120,8 +1126,8 @@ export class WorkspaceFs {
         throw createHttpError('不能将文件夹移动到自身或其子文件夹内', 400);
       }
 
-      const realSrc = fs.realpathSync(source.absPath);
-      const realDst = fs.realpathSync(target.absPath);
+      const realSrc = safeRealpathSync(source.absPath);
+      const realDst = safeRealpathSync(target.absPath);
       if (
         canonicalForCompare(realSrc) === canonicalForCompare(realDst) ||
         isInsideDir(realSrc, realDst)
@@ -1257,7 +1263,7 @@ export class WorkspaceFs {
       const remaining = roots.filter((r) => r.id !== root.id);
       this.#saveRegistry(remaining);
       if (deleteFromDisk === true) {
-        fs.rmSync(absPath, { recursive: true, force: true });
+        removeDirSafeSync(absPath);
       }
       return {
         deletedPath: normPath,
@@ -1271,7 +1277,7 @@ export class WorkspaceFs {
       throw createHttpError('安全校验失败：路径超出当前项目目录', 400);
     }
     const parentPath = getParentRelPath(normPath);
-    fs.rmSync(absPath, { recursive: true, force: true });
+    removeDirSafeSync(absPath);
     return {
       deletedPath: normPath,
       parentPath,

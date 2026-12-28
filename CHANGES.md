@@ -1,5 +1,15 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-28 18:32 — Anvel 1.19.2：修复 Windows 移动画板/文件夹误报 EPERM 权限错误与跨平台权限提示文案
+- **改动步骤**：
+  1. **定位根因**：Windows 下 `serveAsset` 原先以 `fs.createReadStream` 长持图片句柄且 `moveDirSync` 仅兜底 `EXDEV`、不处理只读属性与 Windows `EPERM`/`EBUSY` 目录重命名锁；同时 `server/fs-utils.mjs` 将所有 `EPERM`/`EACCES` 一刀切翻译为写死的 macOS「系统设置 → 隐私与安全性 → 文件与文件夹」文案，导致 Windows 用户移动文件时误触权限报错并看到 macOS 文案。
+  2. **免提权三层自愈目录移动与句柄即时释放（`server/fs-utils.mjs`、`server/workspace-fs.mjs`、`server/desktop-server.mjs`）**：将 `serveAsset` 常规图片（≤32MB）改为 `fs.promises.readFile` 读取即刻关闭 OS 文件句柄（超大文件流补齐 `res.on('close')` 销毁）；新增 `clearReadOnlyRecursive`、`renameDirWithRetrySync`、`removeDirSafeSync` 与 `moveDirSafeSync`（短退避重试 + 自动清除只读位 + 遇 `EPERM`/`EBUSY`/`EACCES`/`EXDEV` 自动无提权走「复制 → 校验 → 清理源目录」兜底，失败自动回滚不产生重复目录）；同步加固 `renameEntry`、`deleteEntry`、`atomicWriteJson` 与 `safeRealpathSync`（兼容 Windows OneDrive 重解析点）。
+  3. **按系统区分精准提示文案（`server/fs-utils.mjs`）**：`isReadablePermissionError(err, platform)` 改为按 `win32` / `darwin` / 其他系统分别输出对应提示（Windows 指向文件占用或「安全中心 → 勒索软件防护（受控文件夹访问）」，不再出现 macOS 文案）。
+  - **自主假设**：因 `v1.19.1` 已推送远端发布，本次修复递增版本号至 `1.19.2` 并同步更新 `release-notes.json`；仅做本地检查点提交，待确认后再推送远端发版。
+- **涉及范围**：`server/fs-utils.mjs`、`server/workspace-fs.mjs`、`server/desktop-server.mjs`、`tests/desktop-server.test.mjs`、`package.json`、`release-notes.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，改动前基线 Commit `8882cea`（`v1.19.1`；本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 与全量 `npm test` **62/62** 通过（含模拟 Windows 瞬时/持续 `EPERM` + 只读文件免提权兜底移动单测，及 `win32` / `darwin` / `linux` 三平台文案严格断言）。
+
 ## 2026-12-28 18:16 — Anvel 1.19.1（增补）：画板图片多版本独立星标收藏与图库星标置顶/独立分类筛选
 - **改动步骤**：
   1. **多版本独立星标持久化（`src/types.ts`、`src/store/canvas-store.ts`）**：为 `GeneratedVersion` 与 `ImageNodeData` 扩展 `starred` / `starredAt`（随 `canvas.json` 原生原子保存与水合），新增 `toggleNodeStar(nodeId, versionId?)` 支持生图节点各版本与单图节点独立切换星标。
