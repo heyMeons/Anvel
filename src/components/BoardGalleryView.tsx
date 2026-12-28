@@ -19,6 +19,7 @@ import {
   Maximize2,
   Search,
   Sparkles,
+  Star,
   X,
 } from 'lucide-react';
 import { desktopClient } from '../lib/desktop-client';
@@ -39,6 +40,9 @@ interface GalleryItem {
   isGenerated: boolean;
   isBusy: boolean;
   isCover: boolean;
+  isStarred: boolean;
+  starredAt: string | null;
+  starredVersionCount: number;
   modelLabel: string;
   promptSnapshot: string;
   aspectWeight: number;
@@ -63,8 +67,25 @@ function estimateAspectWeight(aspectRatio?: string | null): number {
   }
 }
 
-type FilterMode = 'all' | 'generated' | 'upload';
+type FilterMode = 'all' | 'starred' | 'generated' | 'upload';
 type LayoutMode = 'masonry' | 'grid';
+
+function sortGalleryItems(list: GalleryItem[]): GalleryItem[] {
+  return [...list].sort((a, b) => {
+    if (a.isBusy !== b.isBusy) return a.isBusy ? -1 : 1;
+    // Starred items float cleanly to the front; stacks containing other starred versions follow right behind
+    const aRank = a.isStarred ? 0 : a.starredVersionCount > 0 ? 1 : 2;
+    const bRank = b.isStarred ? 0 : b.starredVersionCount > 0 ? 1 : 2;
+    if (aRank !== bRank) return aRank - bRank;
+    if (a.isStarred && b.isStarred) {
+      const cmpStar = String(b.starredAt || '').localeCompare(String(a.starredAt || ''));
+      if (cmpStar !== 0) return cmpStar;
+    }
+    const cmp = String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    if (cmp !== 0) return cmp;
+    return b.nodeOrder - a.nodeOrder;
+  });
+}
 
 function buildDownloadName(title: string, url?: string | null): string {
   const cleaned = title.replace(/[\\/:*?"<>|]+/g, '_').trim() || 'anvel';
@@ -81,6 +102,7 @@ export function BoardGalleryView() {
   const openLightbox = useCanvasStore((s) => s.openLightbox);
   const focusCanvasNode = useCanvasStore((s) => s.focusCanvasNode);
   const setBoardCover = useCanvasStore((s) => s.setBoardCover);
+  const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const setWorkspaceTab = useCanvasStore((s) => s.setWorkspaceTab);
   const pushToast = useCanvasStore((s) => s.pushToast);
@@ -126,14 +148,19 @@ export function BoardGalleryView() {
     return set;
   }, [jobs]);
 
-  const allItems = useMemo<GalleryItem[]>(() => {
+  const { allItems, allStarredItems } = useMemo<{
+    allItems: GalleryItem[];
+    allStarredItems: GalleryItem[];
+  }>(() => {
     const coverFile = activeBoard?.coverFile || null;
     const list: GalleryItem[] = [];
+    const starredList: GalleryItem[] = [];
 
     nodes.forEach((node, idx) => {
       if (node.type === 'generate') {
         const versions = Array.isArray(node.data.versions) ? node.data.versions : [];
         const isBusy = busyNodeIds.has(node.id);
+        const starredVersionCount = versions.filter((v) => Boolean(v.starred)).length;
 
         if (versions.length === 0) {
           if (isBusy) {
@@ -150,6 +177,9 @@ export function BoardGalleryView() {
               isGenerated: true,
               isBusy: true,
               isCover: false,
+              isStarred: false,
+              starredAt: null,
+              starredVersionCount: 0,
               modelLabel: node.data.model || '生成中',
               promptSnapshot: node.data.extraPrompt || '',
               aspectWeight: estimateAspectWeight(node.data.aspectRatio),
@@ -159,6 +189,36 @@ export function BoardGalleryView() {
           }
           return;
         }
+
+        // Collect every individually starred version so the "星标" category always surfaces all starred versions
+        versions.forEach((ver, vIdx) => {
+          if (!ver.starred) return;
+          const fileRef = ver.file || ver.assetId || null;
+          const isGen = ver.provider !== 'upload';
+          starredList.push({
+            key: `${node.id}:${ver.id}`,
+            nodeId: node.id,
+            title: node.data.title || '图片',
+            url: ver.url || null,
+            file: fileRef,
+            assetId: ver.assetId || null,
+            versionId: ver.id,
+            versions,
+            versionCount: versions.length,
+            versionNumber: versions.length > 1 ? vIdx + 1 : undefined,
+            isGenerated: isGen,
+            isBusy: isBusy && vIdx === versions.length - 1,
+            isCover: Boolean(coverFile && fileRef && coverFile === fileRef),
+            isStarred: true,
+            starredAt: ver.starredAt || null,
+            starredVersionCount,
+            modelLabel: ver.skillMeta?.skillName || ver.model || (isGen ? 'AI 生成' : '本地原图'),
+            promptSnapshot: ver.promptSnapshot || '',
+            aspectWeight: estimateAspectWeight(node.data.aspectRatio),
+            createdAt: ver.createdAt || '',
+            nodeOrder: idx,
+          });
+        });
 
         if (expandAllVersions) {
           versions.forEach((ver, vIdx) => {
@@ -178,6 +238,9 @@ export function BoardGalleryView() {
               isGenerated: isGen,
               isBusy: isBusy && vIdx === versions.length - 1,
               isCover: Boolean(coverFile && fileRef && coverFile === fileRef),
+              isStarred: Boolean(ver.starred),
+              starredAt: ver.starredAt || null,
+              starredVersionCount,
               modelLabel: ver.skillMeta?.skillName || ver.model || (isGen ? 'AI 生成' : '本地原图'),
               promptSnapshot: ver.promptSnapshot || '',
               aspectWeight: estimateAspectWeight(node.data.aspectRatio),
@@ -204,6 +267,9 @@ export function BoardGalleryView() {
             isGenerated: isGen,
             isBusy,
             isCover: Boolean(coverFile && fileRef && coverFile === fileRef),
+            isStarred: Boolean(activeVer?.starred),
+            starredAt: activeVer?.starredAt || null,
+            starredVersionCount,
             modelLabel:
               activeVer?.skillMeta?.skillName ||
               activeVer?.model ||
@@ -216,7 +282,8 @@ export function BoardGalleryView() {
         }
       } else if (node.type === 'image' && node.data.url) {
         const fileRef = node.data.assetId || null;
-        list.push({
+        const isStarred = Boolean(node.data.starred);
+        const item: GalleryItem = {
           key: `${node.id}:img`,
           nodeId: node.id,
           title: node.data.title || node.data.filename || '图片',
@@ -229,24 +296,24 @@ export function BoardGalleryView() {
           isGenerated: false,
           isBusy: false,
           isCover: Boolean(coverFile && fileRef && coverFile === fileRef),
+          isStarred,
+          starredAt: node.data.starredAt || null,
+          starredVersionCount: isStarred ? 1 : 0,
           modelLabel: '本地原图',
           promptSnapshot: '',
           aspectWeight: 1,
           createdAt: '',
           nodeOrder: idx,
-        });
+        };
+        list.push(item);
+        if (isStarred) starredList.push(item);
       }
     });
 
-    // Latest first, fallback to canvas order
-    list.sort((a, b) => {
-      if (a.isBusy !== b.isBusy) return a.isBusy ? -1 : 1;
-      const cmp = String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
-      if (cmp !== 0) return cmp;
-      return b.nodeOrder - a.nodeOrder;
-    });
-
-    return list;
+    return {
+      allItems: sortGalleryItems(list),
+      allStarredItems: sortGalleryItems(starredList),
+    };
   }, [nodes, busyNodeIds, activeBoard?.coverFile, expandAllVersions]);
 
   const counts = useMemo(() => {
@@ -256,12 +323,18 @@ export function BoardGalleryView() {
       if (item.isGenerated) generated += 1;
       else upload += 1;
     }
-    return { all: allItems.length, generated, upload };
-  }, [allItems]);
+    return {
+      all: allItems.length,
+      starred: allStarredItems.length,
+      generated,
+      upload,
+    };
+  }, [allItems, allStarredItems]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return allItems.filter((item) => {
+    const base = filterMode === 'starred' ? allStarredItems : allItems;
+    return base.filter((item) => {
       if (filterMode === 'generated' && !item.isGenerated) return false;
       if (filterMode === 'upload' && item.isGenerated) return false;
       if (!q) return true;
@@ -271,7 +344,7 @@ export function BoardGalleryView() {
         item.promptSnapshot.toLowerCase().includes(q)
       );
     });
-  }, [allItems, filterMode, searchQuery]);
+  }, [allItems, allStarredItems, filterMode, searchQuery]);
 
   // Shortest-column greedy distribution keeps all masonry columns visually balanced
   const masonryColumns = useMemo(() => {
@@ -339,8 +412,10 @@ export function BoardGalleryView() {
         key={item.key}
         className={`mc-gallery-card ${layoutMode === 'grid' ? 'is-grid' : 'is-masonry'} ${
           isSelected ? 'is-selected' : ''
-        } ${item.isBusy ? 'is-busy' : ''}`}
+        } ${item.isBusy ? 'is-busy' : ''} ${item.isStarred ? 'is-starred' : ''}`}
         data-gallery-node={item.nodeId}
+        data-gallery-version={item.versionId || undefined}
+        data-starred={item.isStarred ? 'true' : 'false'}
         onClick={() => setSelectedKey(item.key)}
         onDoubleClick={() => handleOpenPreview(item)}
       >
@@ -371,10 +446,15 @@ export function BoardGalleryView() {
             </div>
           )}
 
-          {/* Top-left subtle badge: Cover or Version # when expanded */}
+          {/* Top-left subtle badge: Star, Cover or Version # when expanded / in starred filter */}
           <div className="mc-gallery-badges-left">
+            {item.isStarred && (
+              <span className="mc-gallery-pill is-star" data-starred-badge="true" title="已星标">
+                <Star size={10} fill="currentColor" />
+              </span>
+            )}
             {item.isCover && <span className="mc-gallery-pill">封面</span>}
-            {expandAllVersions && item.versionNumber && (
+            {(expandAllVersions || filterMode === 'starred') && item.versionNumber && (
               <span className="mc-gallery-pill is-mono">v{item.versionNumber}</span>
             )}
             {item.isBusy && item.url && (
@@ -385,19 +465,38 @@ export function BoardGalleryView() {
           </div>
 
           {/* SOOTY-inspired top-right multi-version stack badge */}
-          {!expandAllVersions && item.versionCount > 1 && (
+          {!expandAllVersions && filterMode !== 'starred' && item.versionCount > 1 && (
             <span
               className="mc-gallery-stack-badge"
-              title={`该节点共有 ${item.versionCount} 个版本，双击全屏预览切换`}
+              title={
+                item.starredVersionCount > 0
+                  ? `该节点共有 ${item.versionCount} 个版本（其中 ${item.starredVersionCount} 个已星标），双击全屏预览切换`
+                  : `该节点共有 ${item.versionCount} 个版本，双击全屏预览切换`
+              }
             >
               <Layers size={10.5} />
               <span>{item.versionCount}</span>
+              {item.starredVersionCount > 0 && !item.isStarred && (
+                <Star size={9.5} fill="currentColor" className="mc-gallery-stack-star" />
+              )}
             </span>
           )}
 
           {/* Hover quick action bar (top-right, replaces stack badge cleanly on hover) */}
           {item.url && (
             <div className="mc-gallery-hover-actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className={`mc-gallery-act-btn ${item.isStarred ? 'is-starred' : ''}`}
+                data-action="gallery-toggle-star"
+                data-starred={item.isStarred ? 'true' : 'false'}
+                aria-pressed={item.isStarred}
+                title={item.isStarred ? '取消星标' : '星标收藏'}
+                aria-label={item.isStarred ? '取消星标' : '星标收藏'}
+                onClick={() => toggleNodeStar(item.nodeId, item.versionId)}
+              >
+                <Star size={12.5} fill={item.isStarred ? 'currentColor' : 'none'} />
+              </button>
               <button
                 type="button"
                 className="mc-gallery-act-btn"
@@ -494,6 +593,7 @@ export function BoardGalleryView() {
                 role="tab"
                 aria-selected={filterMode === 'all'}
                 className={`mc-gallery-filter-btn ${filterMode === 'all' ? 'is-active' : ''}`}
+                data-gallery-filter="all"
                 onClick={() => setFilterMode('all')}
               >
                 全部 <span>{counts.all}</span>
@@ -501,8 +601,24 @@ export function BoardGalleryView() {
               <button
                 type="button"
                 role="tab"
+                aria-selected={filterMode === 'starred'}
+                className={`mc-gallery-filter-btn ${filterMode === 'starred' ? 'is-active' : ''}`}
+                data-gallery-filter="starred"
+                onClick={() => setFilterMode('starred')}
+              >
+                <Star
+                  size={11}
+                  fill={counts.starred > 0 ? 'currentColor' : 'none'}
+                  className={counts.starred > 0 ? 'mc-gallery-filter-star' : undefined}
+                />
+                星标 <span>{counts.starred}</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
                 aria-selected={filterMode === 'generated'}
                 className={`mc-gallery-filter-btn ${filterMode === 'generated' ? 'is-active' : ''}`}
+                data-gallery-filter="generated"
                 onClick={() => setFilterMode('generated')}
               >
                 生成图 <span>{counts.generated}</span>
@@ -512,6 +628,7 @@ export function BoardGalleryView() {
                 role="tab"
                 aria-selected={filterMode === 'upload'}
                 className={`mc-gallery-filter-btn ${filterMode === 'upload' ? 'is-active' : ''}`}
+                data-gallery-filter="upload"
                 onClick={() => setFilterMode('upload')}
               >
                 原图 <span>{counts.upload}</span>
@@ -620,8 +737,15 @@ export function BoardGalleryView() {
                 <p className="mc-gallery-empty-title">
                   {searchQuery.trim()
                     ? `未找到包含“${searchQuery.trim()}”的图片`
-                    : '当前筛选条件下暂无图片'}
+                    : filterMode === 'starred'
+                      ? '还没有星标收藏的图片'
+                      : '当前筛选条件下暂无图片'}
                 </p>
+                {filterMode === 'starred' && !searchQuery.trim() && (
+                  <p className="mc-gallery-empty-desc">
+                    在画布悬停图片左上角、图库卡片或双击全屏预览顶部点击星标，即可按版本独立收藏并置顶展示。
+                  </p>
+                )}
                 <button
                   type="button"
                   className="mc-secondary-btn mc-hub-create-btn"
@@ -630,7 +754,7 @@ export function BoardGalleryView() {
                     setFilterMode('all');
                   }}
                 >
-                  清空筛选
+                  {filterMode === 'starred' && !searchQuery.trim() ? '查看全部图片' : '清空筛选'}
                 </button>
               </>
             )}

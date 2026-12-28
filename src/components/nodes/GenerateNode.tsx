@@ -30,6 +30,7 @@ import {
   ScanSearch,
   Sparkles,
   Square,
+  Star,
   Type,
   Wand2,
   X,
@@ -147,6 +148,7 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
   const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
 
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
+  const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const removeInlineRef = useCanvasStore((s) => s.removeInlineRef);
   const removeEdges = useCanvasStore((s) => s.removeEdges);
@@ -948,13 +950,48 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
         </div>
 
         {/* Unified Liquid Glass Corner Controls when image is present */}
-        {hasImage && activeVersion && !isBusy && !failure && (
+        {hasImage && activeVersion && !isBusy && !failure && (() => {
+          const isActiveStarred = Boolean(activeVersion.starred);
+          const otherStarredCount = versions.filter(
+            (v) => v.id !== activeVersion.id && Boolean(v.starred)
+          ).length;
+          const pinStarSlot = isActiveStarred || otherStarredCount > 0;
+          return (
           <>
-            {versions.length > 1 && (
-              <div className="nc-corner-slot nc-corner-tl nc-corner-hover-only">
+            <div className={`nc-corner-slot nc-corner-tl nc-corner-tl-group ${pinStarSlot ? 'is-pinned' : ''}`}>
+              <button
+                type="button"
+                className={`nc-star-corner-btn nc-glass nodrag ${
+                  isActiveStarred ? 'is-starred' : otherStarredCount > 0 ? 'has-other-starred' : 'nc-corner-hover-only'
+                }`}
+                data-action="toggle-node-star"
+                data-starred={isActiveStarred ? 'true' : 'false'}
+                data-other-starred={otherStarredCount > 0 ? String(otherStarredCount) : undefined}
+                aria-pressed={isActiveStarred}
+                aria-label={isActiveStarred ? '取消当前版本星标' : '星标当前版本'}
+                title={
+                  isActiveStarred
+                    ? '取消星标（当前版本）'
+                    : otherStarredCount > 0
+                      ? `其他版本中已有 ${otherStarredCount} 张星标 · 点击星标当前版本`
+                      : '星标当前版本'
+                }
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleNodeStar(id, activeVersion.id);
+                }}
+              >
+                <Star size={13} fill={isActiveStarred ? 'currentColor' : 'none'} />
+                {!isActiveStarred && otherStarredCount > 0 && (
+                  <span className="nc-star-other-count">{otherStarredCount}</span>
+                )}
+              </button>
+
+              {versions.length > 1 && (
                 <button
                   type="button"
-                  className="nc-corner-pill nc-glass nodrag"
+                  className="nc-corner-pill nc-glass nodrag nc-corner-inline-hover"
                   data-action="expand-versions"
                   onMouseDown={(e) => e.stopPropagation()}
                   onClick={(e) => {
@@ -965,8 +1002,8 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   <Layers size={11} /> 查看全部版本
                   <span className="nc-stack-count">{versions.length}</span>
                 </button>
-              </div>
-            )}
+              )}
+            </div>
 
             {activeVersion.skillMeta?.sourceUrl && (
               <div className="nc-corner-slot nc-corner-tr nc-corner-hover-only">
@@ -1025,7 +1062,8 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
               </button>
             </div>
           </>
-        )}
+          );
+        })()}
 
         {/* Aspect-locked bottom-right corner resize indicator */}
         {hasVisualMedia && !versionsExpanded && (
@@ -1132,6 +1170,21 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   <span className="nc-version-tile-badge nc-glass">
                     {isActive && <Check size={10} />} v{idx + 1}
                   </span>
+                  <button
+                    type="button"
+                    className={`nc-version-tile-star nc-glass ${v.starred ? 'is-starred' : ''}`}
+                    data-action="toggle-version-star"
+                    data-starred={v.starred ? 'true' : 'false'}
+                    aria-pressed={Boolean(v.starred)}
+                    aria-label={v.starred ? `取消版本 ${idx + 1} 星标` : `星标版本 ${idx + 1}`}
+                    title={v.starred ? '取消该版本星标' : '星标该版本'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      toggleNodeStar(id, v.id);
+                    }}
+                  >
+                    <Star size={11.5} fill={v.starred ? 'currentColor' : 'none'} />
+                  </button>
                   <button
                     type="button"
                     className="nc-version-tile-zoom nc-glass"

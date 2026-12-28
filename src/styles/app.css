@@ -11481,3 +11481,182 @@ html[data-theme='light'] .mc-sidebar-root-dropzone.is-active {
 .mc-move-target-check {
   flex-shrink: 0;
 }
+
+/* ---- Image Node & Per-Version Star (Canvas, Version Spread, Lightbox & Gallery) ---- */
+.nc-corner-tl-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nc-corner-tl-group .nc-corner-inline-hover {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease, background 0.14s ease, border-color 0.14s ease;
+}
+
+.nc-board:hover .nc-corner-tl-group .nc-corner-inline-hover {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.nc-star-corner-btn {
+  min-width: 28px;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(16, 16, 16, 0.72);
+  color: rgba(245, 245, 245, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  cursor: pointer;
+  transition: background 130ms ease, border-color 130ms ease, color 130ms ease, transform 120ms ease;
+}
+
+.nc-star-corner-btn:hover {
+  background: rgba(24, 24, 24, 0.9);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #ffffff;
+}
+
+.nc-star-corner-btn:active {
+  transform: scale(0.92);
+}
+
+.nc-star-corner-btn.is-starred {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.42);
+  background: rgba(18, 18, 18, 0.78);
+}
+
+.nc-star-corner-btn.is-starred:hover {
+  color: #fcd34d;
+  border-color: rgba(251, 191, 36, 0.65);
+  background: rgba(24, 24, 24, 0.92);
+}
+
+.nc-star-corner-btn.has-other-starred {
+  color: rgba(251, 191, 36, 0.9);
+  border-color: rgba(251, 191, 36, 0.3);
+  background: rgba(18, 18, 18, 0.74);
+  padding: 0 8px;
+}
+
+.nc-star-other-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+html[data-theme='light'] .nc-star-corner-btn {
+  background: rgba(20, 20, 20, 0.68);
+  color: rgba(255, 255, 255, 0.92);
+  border-color: rgba(255, 255, 255, 0.18);
+}
+
+html[data-theme='light'] .nc-star-corner-btn.is-starred {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.5);
+  background: rgba(20, 20, 20, 0.78);
+}
+
+/* Version Spread Tile Independent Star Button */
+.nc-version-tile-star {
+  position: absolute;
+  bottom: 8px;
+  left: 8px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--nc-glass-border);
+  background: rgba(18, 18, 18, 0.74);
+  color: rgba(245, 245, 245, 0.88);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.14s, background 0.14s, color 0.14s, transform 0.12s;
+}
+
+.nc-version-tile:hover .nc-version-tile-star,
+.nc-version-tile-star.is-starred {
+  opacity: 1;
+}
+
+.nc-version-tile-star.is-starred {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.45);
+  background: rgba(18, 18, 18, 0.84);
+}
+
+.nc-version-tile-star:hover {
+  background: rgba(28, 28, 28, 0.92);
+}
+
+.nc-version-tile-star:active {
+  transform: scale(0.92);
+}
+
+/* Lightbox Top Bar Star & Version Pill Star */
+.nc-lb-star-btn.is-starred {
+  color: #fbbf24;
+}
+
+html[data-theme='light'] .nc-lb-star-btn.is-starred {
+  color: #d97706;
+}
+
+.nc-lb-ver-star {
+  margin-left: 3px;
+  color: #fbbf24;
+  flex-shrink: 0;
+}
+
+.nc-lightbox-ver-pill.is-active .nc-lb-ver-star {
+  color: #d97706;
+}
+
+html[data-theme='light'] .nc-lightbox-ver-pill.is-active .nc-lb-ver-star {
+  color: #fbbf24;
+}
+
+/* Gallery Filter & Card Star Badges */
+.mc-gallery-filter-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.mc-gallery-filter-star {
+  color: #f59e0b;
+}
+
+.mc-gallery-filter-btn.is-active .mc-gallery-filter-star {
+  color: #f59e0b;
+}
+
+.mc-gallery-pill.is-star {
+  padding: 3px 6px;
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.36);
+  background: rgba(16, 16, 16, 0.76);
+}
+
+.mc-gallery-stack-star {
+  color: #fbbf24;
+  margin-left: 1px;
+}
+
+.mc-gallery-act-btn.is-starred {
+  color: #fbbf24;
+}
+
+.mc-gallery-act-btn.is-starred:hover {
+  color: #fcd34d;
+}

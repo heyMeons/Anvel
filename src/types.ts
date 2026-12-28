@@ -126,6 +126,8 @@ export interface GeneratedVersion {
   promptSnapshot: string;
   summary?: string;
   skillMeta?: VersionSkillMeta | null;
+  starred?: boolean;
+  starredAt?: string | null;
 }
 
 export interface PromptNodeData extends Record<string, unknown> {
@@ -140,6 +142,8 @@ export interface ImageNodeData extends Record<string, unknown> {
   assetId: string | null;
   url: string | null;
   filename: string | null;
+  starred?: boolean;
+  starredAt?: string | null;
 }
 
 export interface ConcatNodeData extends Record<string, unknown> {

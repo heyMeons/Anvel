@@ -1,6 +1,6 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Image as ImageIcon, MessageSquare, Upload } from 'lucide-react';
+import { Image as ImageIcon, MessageSquare, Star, Upload } from 'lucide-react';
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { ImageNodeData, ImageRole } from '../../types';
@@ -22,6 +22,7 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
 
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
+  const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const openLightbox = useCanvasStore((s) => s.openLightbox);
   const openChatWithNode = useCanvasStore((s) => s.openChatWithNode);
@@ -55,6 +56,7 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
   };
 
   const hasImage = Boolean(data.url);
+  const isStarred = Boolean(data.starred);
 
   return (
     <div className="nc-artboard-wrap" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
@@ -107,6 +109,28 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
           >
             <Upload size={19} strokeWidth={1.6} />
             <div style={{ fontSize: 12 }}>点击或拖入参考图</div>
+          </div>
+        )}
+
+        {/* Top-Left Star Button: pinned visible when starred, revealed on hover when unstarred */}
+        {hasImage && (
+          <div className={`nc-corner-slot nc-corner-tl ${isStarred ? 'is-pinned' : 'nc-corner-hover-only'}`}>
+            <button
+              type="button"
+              className={`nc-star-corner-btn nc-glass nodrag ${isStarred ? 'is-starred' : ''}`}
+              data-action="toggle-node-star"
+              data-starred={isStarred ? 'true' : 'false'}
+              aria-pressed={isStarred}
+              aria-label={isStarred ? '取消星标' : '星标收藏'}
+              title={isStarred ? '取消星标' : '星标收藏'}
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleNodeStar(id);
+              }}
+            >
+              <Star size={13} fill={isStarred ? 'currentColor' : 'none'} />
+            </button>
           </div>
         )}
 

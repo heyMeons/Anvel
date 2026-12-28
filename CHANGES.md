@@ -1,5 +1,16 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-28 18:16 — Anvel 1.19.1（增补）：画板图片多版本独立星标收藏与图库星标置顶/独立分类筛选
+- **改动步骤**：
+  1. **多版本独立星标持久化（`src/types.ts`、`src/store/canvas-store.ts`）**：为 `GeneratedVersion` 与 `ImageNodeData` 扩展 `starred` / `starredAt`（随 `canvas.json` 原生原子保存与水合），新增 `toggleNodeStar(nodeId, versionId?)` 支持生图节点各版本与单图节点独立切换星标。
+  2. **无线画布默认星标展示与悬停操作（`src/components/nodes/ImageNode.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/styles/app.css`）**：在图片/生图节点左上角接入圆形磨砂玻璃星标按钮——当前版本或单图已星标时默认静息常显金色星标，未星标时悬停左上角显示并一键标星；多版本生图节点在其他版本已星标时静息展示 `★ N` 提示，展开全部版本平铺卡中每个版本亦可独立标星。
+  3. **双击全屏预览星标与版本联动（`src/components/LightboxModal.tsx`）**：在顶栏右侧胶囊加入「星标 / 已星标」按钮、在顶栏左侧版本切换胶囊（`v1 / v2 / v3`）中为已星标版本附加星标小图标，并修复双击指定历史版本打开预览时直接定位到对应版本。
+  4. **图库星标置顶与「星标」独立分类（`src/components/BoardGalleryView.tsx`）**：在筛选栏新增「星标」分类标签（默认聚合展示全画板所有独立星标版本并附 `vN` 角标，无需先开「全部版本」），同时在「全部 / 生成图 / 原图」视图中自动将已星标图片优先排在最前，并在图库卡片左上角静息显示星标徽标、右上角悬停栏支持快捷星标。
+  - **自主假设**：图库同时启用「已星标优先置顶 + 独立『星标』分类标签」双机制，并同步更新 `release-notes.json` 中 `1.19.1` 简介；仅打本地检查点提交，未推送远端。
+- **涉及范围**：`src/types.ts`、`src/store/canvas-store.ts`、`src/components/nodes/ImageNode.tsx`、`src/components/nodes/GenerateNode.tsx`、`src/components/LightboxModal.tsx`、`src/components/BoardGalleryView.tsx`、`src/styles/app.css`、`tests/desktop-server.test.mjs`、`release-notes.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，改动前基线 Commit `607fed9`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build`（单文件 `dist/app.html` 编译通过）与全量 `npm test` **60/60** 通过（含多版本与单图星标落盘持久化单测）；真实 Chromium 浏览器完成画布静息星标、悬停标星、多版本独立星标（`v1` 星标 / `v3` 未星标）、全屏预览顶栏按钮与版本角标、图库置顶与「星标」独立分类筛选及整页刷新持久化全流程实拍验收，全程 0 报错。
+
 ## 2026-12-28 18:06 — Anvel 1.19.1：侧边栏目录树与完整文件夹管理页拖拽移动画板/文件夹（含面包屑回拖与「移动到…」选择器）
 - **改动步骤**：
   1. **后端目录移动引擎与运行中保护（`server/workspace-fs.mjs`、`server/desktop-server.mjs`）**：新增 `WorkspaceFs.moveEntry` 与 `POST /api/fs/move`，打通「嵌套项↔任意文件夹」「顶级根项→文件夹」「嵌套项→根目录（自动登记 `projects.json`）」与「文件夹整目录嵌套移动」全路径；内置逻辑与物理 `realpath` 防自循环校验、重名自动消歧（`-2`）、跨卷 `EXDEV` 拷贝回退、原父文件夹封面指针清理及后台运行中任务 409 冲突保护。

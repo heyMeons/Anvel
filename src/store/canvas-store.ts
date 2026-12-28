@@ -413,6 +413,7 @@ interface CanvasStoreState {
     options?: { select?: boolean }
   ) => CanvasNode;
   updateNodeData: (nodeId: string, patch: Record<string, unknown>) => void;
+  toggleNodeStar: (nodeId: string, versionId?: string | null) => void;
   deleteSelected: () => void;
   deleteNode: (nodeId: string) => void;
   duplicateSelected: () => void;
@@ -2802,6 +2803,62 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       return { nodes: nextNodes };
     });
     scheduleSave(get, set);
+  },
+
+  toggleNodeStar: (nodeId, versionId) => {
+    let changed = false;
+    const now = new Date().toISOString();
+    set((s) => {
+      const updated = s.nodes.map((n) => {
+        if (n.id !== nodeId) return n;
+        if (n.type === 'image') {
+          if (!n.data.url) return n;
+          changed = true;
+          const nextStarred = !Boolean(n.data.starred);
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              starred: nextStarred,
+              starredAt: nextStarred ? now : null,
+            },
+          } as CanvasNode;
+        }
+        if (n.type === 'generate') {
+          const versions = Array.isArray(n.data.versions) ? n.data.versions : [];
+          if (versions.length === 0) return n;
+          const targetId =
+            versionId ||
+            n.data.activeVersionId ||
+            versions[versions.length - 1]?.id ||
+            null;
+          if (!targetId) return n;
+          const nextVersions = versions.map((v) => {
+            if (v.id !== targetId) return v;
+            changed = true;
+            const nextStarred = !Boolean(v.starred);
+            return {
+              ...v,
+              starred: nextStarred,
+              starredAt: nextStarred ? now : null,
+            };
+          });
+          if (!changed) return n;
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              versions: nextVersions,
+            },
+          } as CanvasNode;
+        }
+        return n;
+      });
+      return changed ? { nodes: updated } : {};
+    });
+    if (changed) {
+      scheduleSave(get, set);
+    }
   },
 
   deleteSelected: () => {

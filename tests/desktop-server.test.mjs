@@ -1146,3 +1146,122 @@ test('POST /api/fs/move supports moving boards & folders across folders, to/from
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('POST /api/board/save and /api/board/open preserve independent per-version & image-node starred metadata', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-star-persist-'));
+  const server = await startDesktopServer({
+    workspaceDir: tmpDir,
+    port: 0,
+    persistPointer: false,
+    htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
+  });
+
+  try {
+    const created = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+      parentPath: '',
+      name: '星标持久化验证',
+    });
+    assert.equal(created.status, 200);
+    const boardPath = created.json.board.path;
+
+    const upload = async (name) => {
+      const res = await fetch(
+        `${server.origin}/api/board/upload?board=${encodeURIComponent(boardPath)}`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'image/png',
+            'X-Canvas-Token': server.token,
+            'X-File-Name': encodeURIComponent(name),
+          },
+          body: SAMPLE_PNG,
+        }
+      );
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+
+    const f1 = await upload('v1.png');
+    const f2 = await upload('v2.png');
+    const f3 = await upload('orig.png');
+    const starTime1 = '2026-12-28T10:15:00.000Z';
+    const starTime2 = '2026-12-28T10:16:00.000Z';
+
+    const saveRes = await apiJson(server.origin, server.token, 'POST', '/api/board/save', {
+      path: boardPath,
+      nodes: [
+        {
+          id: 'gen-multi',
+          type: 'generate',
+          position: { x: 0, y: 0 },
+          data: {
+            title: '多版本测试',
+            provider: '',
+            model: '',
+            aspectRatio: '1:1',
+            extraPrompt: '',
+            activeVersionId: 'ver-2',
+            versions: [
+              {
+                id: 'ver-1',
+                assetId: f1.assetId,
+                file: f1.file,
+                url: f1.url,
+                createdAt: '2026-12-28T10:00:00.000Z',
+                provider: 'codex-cli',
+                model: 'gpt-image-1.5',
+                promptSnapshot: 'v1 prompt',
+                starred: true,
+                starredAt: starTime1,
+              },
+              {
+                id: 'ver-2',
+                assetId: f2.assetId,
+                file: f2.file,
+                url: f2.url,
+                createdAt: '2026-12-28T10:05:00.000Z',
+                provider: 'codex-cli',
+                model: 'gpt-image-1.5',
+                promptSnapshot: 'v2 prompt',
+                starred: false,
+                starredAt: null,
+              },
+            ],
+          },
+        },
+        {
+          id: 'img-single',
+          type: 'image',
+          position: { x: 400, y: 0 },
+          data: {
+            title: '参考原图',
+            role: 'reference',
+            assetId: f3.assetId,
+            file: f3.file,
+            url: f3.url,
+            filename: 'orig.png',
+            starred: true,
+            starredAt: starTime2,
+          },
+        },
+      ],
+      edges: [],
+    });
+    assert.equal(saveRes.status, 200);
+
+    const reopened = await apiJson(server.origin, server.token, 'POST', '/api/board/open', {
+      path: boardPath,
+    });
+    assert.equal(reopened.status, 200);
+    const genNode = reopened.json.canvas.nodes.find((n) => n.id === 'gen-multi');
+    const imgNode = reopened.json.canvas.nodes.find((n) => n.id === 'img-single');
+    assert.equal(genNode.data.versions[0].starred, true);
+    assert.equal(genNode.data.versions[0].starredAt, starTime1);
+    assert.equal(genNode.data.versions[1].starred, false);
+    assert.equal(imgNode.data.starred, true);
+    assert.equal(imgNode.data.starredAt, starTime2);
+  } finally {
+    await server.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

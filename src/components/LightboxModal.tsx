@@ -21,6 +21,7 @@ import {
   Plus,
   RotateCcw,
   Square,
+  Star,
   Trash2,
   Undo2,
   X,
@@ -75,6 +76,7 @@ export function LightboxModal() {
   const lightbox = useCanvasStore((s) => s.lightbox);
   const closeLightbox = useCanvasStore((s) => s.closeLightbox);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
+  const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
   const runAnnotatedEdit = useCanvasStore((s) => s.runAnnotatedEdit);
   const cancelJob = useCanvasStore((s) => s.cancelJob);
   const setSettingsOpen = useCanvasStore((s) => s.setSettingsOpen);
@@ -203,9 +205,9 @@ export function LightboxModal() {
     return mod?.label || effectiveModelId || prov.shortName;
   }, [imageGenProviders, effectiveProviderId, effectiveModelId]);
 
-  // Reset state whenever opening a different node/image in Lightbox
+  // Reset state whenever opening a different node/version/image in Lightbox
   useEffect(() => {
-    setSelectedVerId(null);
+    setSelectedVerId(lightbox?.activeVersionId || null);
     setPromptOpen(false);
     setCompareEnabled(true);
     setSplitPct(50);
@@ -220,7 +222,7 @@ export function LightboxModal() {
     setSelectedModelId('');
     lastHandledJobRef.current = null;
     resetView();
-  }, [lightbox?.nodeId, lightbox?.singleUrl, resetView]);
+  }, [lightbox?.nodeId, lightbox?.activeVersionId, lightbox?.singleUrl, resetView]);
 
   // Live versions list (prefers store liveNode so new versions appear without closing Lightbox)
   const versions: GeneratedVersion[] = useMemo(() => {
@@ -242,6 +244,19 @@ export function LightboxModal() {
     activeVersion?.url ||
     (liveNode && liveNode.type === 'image' ? liveNode.data.url : null) ||
     lightbox?.singleUrl;
+
+  const canStarCurrent = Boolean(
+    displayUrl &&
+      ((liveNode?.type === 'generate' && activeVersion) ||
+        (liveNode?.type === 'image' && liveNode.data.url))
+  );
+  const isCurrentStarred = Boolean(
+    liveNode?.type === 'generate'
+      ? activeVersion?.starred
+      : liveNode?.type === 'image'
+        ? liveNode.data.starred
+        : false
+  );
 
   const skillMeta = activeVersion?.skillMeta || null;
   const beforeUrl =
@@ -981,6 +996,14 @@ export function LightboxModal() {
                   >
                     v{idx + 1}
                     {v.skillMeta ? ' ✦' : ''}
+                    {v.starred && (
+                      <Star
+                        size={10}
+                        fill="currentColor"
+                        className="nc-lb-ver-star"
+                        aria-label="已星标"
+                      />
+                    )}
                   </button>
                 ))}
               </div>
@@ -990,6 +1013,28 @@ export function LightboxModal() {
 
         <div className="nc-lb-top-right-wrap">
           <div className="nc-lb-top-actions nc-glass">
+            {canStarCurrent && lightbox?.nodeId && (
+              <button
+                type="button"
+                className={`nc-lightbox-pill-btn nc-lb-star-btn ${isCurrentStarred ? 'is-starred' : ''}`}
+                data-action="lightbox-toggle-star"
+                data-starred={isCurrentStarred ? 'true' : 'false'}
+                aria-pressed={isCurrentStarred}
+                onClick={() => toggleNodeStar(lightbox.nodeId, activeVersion?.id || null)}
+                title={
+                  versions.length > 1
+                    ? isCurrentStarred
+                      ? '取消当前版本星标'
+                      : '星标当前版本'
+                    : isCurrentStarred
+                      ? '取消星标'
+                      : '星标收藏'
+                }
+              >
+                <Star size={13} fill={isCurrentStarred ? 'currentColor' : 'none'} />
+                {isCurrentStarred ? '已星标' : '星标'}
+              </button>
+            )}
             {hasCompare && (
               <button
                 type="button"
