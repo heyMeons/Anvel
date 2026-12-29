@@ -1,5 +1,16 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-29 17:08 — 蜂群体系梳理 Anvel v1.19.2 产品内核、重构图文并排 README 与搭建独立静态产品官网（含 GitHub 下载入口）
+- **改动步骤**：
+  1. **全量源码深挖与视觉体系确立**：基于 `v1.19.2` 源码审计画布 DAG 隔离引擎、多人物 3 层像素防串改、全屏红圈标注对比、画布/图库双视图 + `312px` 检视器、5 大本地 CLI 角色解耦与分辨率真话裁剪、8 项官方零依赖内置 Skill（含本地 Real-ESRGAN 2K/4K 4 级自愈与云端安全白名单）以及多画板并发本地底座；提炼出独立于 `meon.uno` 的 Anvel 专属暗房曜石/展廊纯白产品官网视觉语言。
+  2. **隔离实机拍摄 10 组高清界面素材（`docs/assets/` & `site/assets/`）**：在完全隔离的临时工作区运行真实 `Anvel v1.19.2` 服务与无版权样图，采集 `2880×1800 @2x` 深浅双模 Hero、多人物框选插槽、全屏红圈中轴对比、图库瀑布流 + 检视器、8 项 Skill 商店、5 大 CLI 设置页与 3D 玻璃文件夹工作台共 8 组真机截图及前后对比原图（脱敏零私人路径，拍后彻底清理临时目录）。
+  3. **多轮精修图文并排 `README.md`**：围绕「从素材到 4K 终稿的 6 步创作闭环」与 4 组 GitHub 安全 `58% / 42%` Z-Pattern 图文表格重构文档，配双模 `<picture>` Hero、macOS/Windows 直达下载表（`releases/latest`）、8 项 Skill 与 5 大 CLI 实证表、Mermaid 架构图、63/63 测试基线、6 条诚实前提边界及底部可折叠 `An + v + el` 品牌由来。
+  4. **构建零依赖自包含独立静态官网（`site/`）**：交付 `site/index.html`、`site/styles.css`、`site/app.js` 与完整自包含 `site/assets/`；在首屏 Hero、滚动悬浮顶栏与页尾落位三处高辨识度主下载按钮直链 `https://github.com/heyMeons/meon-canvas/releases/latest`（附 `GitHub 源码` 与 `Made by Meon · meon.uno` 克制落款），内置「线性对话 vs 节点 DAG 对照台」「全屏红圈 + 中轴线前后对比滑块」「8 项 Skill 实时可调节点速览器」三处原生产品互动，并经无源码独立视觉盲审完成 6 项终修闭环。
+  - **自主假设**：独立产品官网落盘于仓库根目录 `site/`（不在 `package.json` `files` 打包列表内，不影响客户端包体与热更新），下载按钮统一指向 evergreen 链接 `https://github.com/heyMeons/meon-canvas/releases/latest` 以免后续发版断链；仅做本地检查点提交，不自动 `git push`。
+- **涉及范围**：`README.md`、`docs/assets/*`（新增 10 个素材）、`site/index.html`、`site/styles.css`、`site/app.js`、`site/assets/*`（新增独立静态官网与全量资产）、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `d6cf835`（`v1.19.2`；本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm test` **63/63** 全通过（业务源码 0 修改）；无头 Chrome 实机验证 `site/` 深色/浅色 `1440×900` 与移动端 `390×844` 全屏渲染，实测 `15/15` 图片 0 破图、0 控制台报错、0 横向溢出、全页 40px 胶囊四边精确 `4.0px`、Skill 双栏等高 `565px == 565px`，并通过无源码独立视觉盲审终修闭环。
+
 ## 2026-12-28 19:35 — Anvel 1.19.2（增补）：图库右侧详情侧边栏与多版本单指定版本删除（单调续号）
 - **改动步骤**：
   1. **后端零开销 `HEAD` 元数据查询与单调版本号分配（`server/desktop-server.mjs`、`server/graph-mutations.mjs`、`server/job-runner.mjs`、`server/storage.mjs`）**：为 `/api/board/asset` 增加 `HEAD` 支持（返回 `Content-Length` / `X-Asset-Size` / `Content-Type`，零响应体）；新增 `appendVersionWithNumber` 统一维护 `GeneratedVersion.versionNumber` 与 `GenerateNodeData.nextVersionNumber`，确保删除任意中间或末尾版本后其余版本序号绝不重排，后续新生成严格续接最大序号 +1（如 V1/V2/V3 删 V2 保留 V1/V3，下次生成 V4）。
