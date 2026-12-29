@@ -1,5 +1,16 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-29 23:08 — 对标 Elva Labs 推倒重构 Anvel 9 幕动态独立产品官网（双核心「灵感库 × 无限画布」、Skill 扩展热拉、小白一键接入与 `anvel.meon.uno` 域名预设）
+- **改动步骤**：
+  1. **逆向实勘 `https://elvalabs.ai/` 并重构双核心产品蓝图**：通过浏览器实勘提取暗房纵向渐变噪点、双层 3D 色散玻璃球群、超紧致 `7vw–8.5vw` 失焦显影排印、48px 磨砂顶栏与 SVG 蓝紫流光描边（`btn-draw`）、右侧 `1/4→4/4` SVG 进度环、3D 弧形视差画廊与巨字 2D 弹簧预览窗等核心设计语言；同步将产品定位升级为「**本地文件夹灵感库 × 节点式无限画布**」双核心（强调拿掉画布亦是完整本地视觉灵感库）。
+  2. **双路并行重建 `site/`（删除旧 `site/app.js`）**：`site/index.html` + `site/styles.css` 实现 9 幕纯暗房电影体验（Preloader → Hero 3D 光学玻璃视窗与流光连线 → 双核心 3D 球阵切换 → 前后穿插失焦痛点巨字 → 7 球奇点脉冲 → 4 幕固定活态舞台与 1/4–4/4 进度环 → 3 列 3D 倾斜画廊 → 5 大能力巨字弹簧预览 → 暗玻璃 3 Tab 底座 → 对标 Elva 巨字星团 Footer）；`site/engine.js` 以零外部依赖纯原生 ES Module + 离屏 256² 色散球体精灵驱动 60fps 物理引擎（0 `getImageData`，兼容 `http://` 与 `file://`）。
+  3. **落实 Skill 精简可扩展叙事、小白一键接入与域名预设**：Skill 模块去 8 项长清单化，聚焦「可持续扩展生态 + 免发版云端热拉 + 重型依赖按需自动下载校验缓存」与 2 组可交互演练；本地 CLI 聚焦小白一键接入（自动补 PATH、豆包免 Node 直装与内嵌二维码扫码登录、三角色自动路由）；在 `site/index.html` 预设 `https://anvel.meon.uno` canonical/OG 元信息与底栏标识（备案未完不配 DNS），所有主下载按钮直链 `https://github.com/heyMeons/meon-canvas/releases/latest`。
+  4. **同步升级 `README.md` 与终修微调**：同步 `README.md` 为双核心架构并精炼 Skill/CLI 章节；实拍检视后收口 Act 02 球阵底距、Act 04 奇点宣言时机、Act 05 进度环净距与同步胶囊位置及移动端防孤点。
+  - **自主假设**：遵循 Elva 暗房光学电影质感取消单调浅色切换；将 6 张高质感摄影样图同步落盘为 `site/assets/orb-*.jpg` 实现零外链自包含；`anvel.meon.uno` 在备案通过前仅写入元信息与静态文本，不作为跳转死链亦不触碰 DNS；仅做本地检查点提交，不自动 `git push`。
+- **涉及范围**：`site/index.html`、`site/styles.css`、`site/engine.js`（新增，移除旧 `site/app.js`）、`site/assets/orb-*.jpg`（新增 6 张自包含球体与画廊资产）、`README.md`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `7b93be1`（本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`node --check site/engine.js` 0 语法错误；`npm test` **63/63** 全通过（业务源码零修改）；无头 Chrome 逐幕核验全部 9 幕（`1440×900` 与 `390×844`），**37/37 图片 0 破图、0 控制台报错、0 横向溢出**，并通过终修收口细节。
+
 ## 2026-12-29 17:08 — 蜂群体系梳理 Anvel v1.19.2 产品内核、重构图文并排 README 与搭建独立静态产品官网（含 GitHub 下载入口）
 - **改动步骤**：
   1. **全量源码深挖与视觉体系确立**：基于 `v1.19.2` 源码审计画布 DAG 隔离引擎、多人物 3 层像素防串改、全屏红圈标注对比、画布/图库双视图 + `312px` 检视器、5 大本地 CLI 角色解耦与分辨率真话裁剪、8 项官方零依赖内置 Skill（含本地 Real-ESRGAN 2K/4K 4 级自愈与云端安全白名单）以及多画板并发本地底座；提炼出独立于 `meon.uno` 的 Anvel 专属暗房曜石/展廊纯白产品官网视觉语言。

@@ -5,16 +5,16 @@
 <h1 align="center">Anvel</h1>
 
 <p align="center">
-  <strong>/ˈæn.vel/</strong> · 纯本地节点式 AI 图像 Mix 引擎（macOS / Windows）
+  <strong>/ˈæn.vel/</strong> · 本地文件夹灵感库 × 节点式无限画布（macOS / Windows）
 </p>
 
 <p align="center">
-  不是又一个按张卖积分的云端 AI 画布——而是架在<strong>本机已有 Agent CLI 会员</strong>与<strong>明文文件夹</strong>之上的本地图像工作台。<br />
-  用节点连线隔离每次生图上下文、用本地像素与超分算力为生成模型兜底；纯黑白 22px 细点阵的低打扰界面把注意力留给画面本身。
+  一款双核心纯本地视觉工作台：<strong>即便拿掉画布，它本身也是一套完整自洽的本地文件夹视觉灵感库</strong>，未来演进亦持续围绕灵感库生长；<br />
+  同时架在本机已有 Agent CLI 会员之上，以零抽成的节点式无限画布驱动多图 Mix、局部精修与 4K 超分。纯黑白 22px 细点阵的低打扰界面把注意力留给画面本身。
 </p>
 
 <p align="center">
-  <sub>Local-first, node-based AI image Mix studio built on your existing local Agent CLI subscriptions and plain folders—no cloud markup, no bloated chat-history drift.</sub>
+  <sub>Local-first visual inspiration vault &amp; node-based AI Mix canvas—complete on its own as a plain-folder visual library, powered by the local Agent CLI subscriptions you already own.</sub>
 </p>
 
 <p align="center">
@@ -22,9 +22,9 @@
   &nbsp;·&nbsp;
   <a href="#核心工作流">核心工作流</a>
   &nbsp;·&nbsp;
-  <a href="#官方内置-skill-商店">Skill 商店</a>
+  <a href="#skill-扩展生态">Skill 生态</a>
   &nbsp;·&nbsp;
-  <a href="#纯本地-5-大-agent-cli-免-key-路由">5 大本地 CLI</a>
+  <a href="#纯本地-5-大-agent-cli-一键接入">一键接入 CLI</a>
   &nbsp;·&nbsp;
   <a href="#快速开始">快速开始</a>
 </p>
@@ -45,22 +45,52 @@
 
 ---
 
-## 从一张素材到 4K 终稿：完整创作闭环
+## 双核心架构：本地灵感库 × 节点式无限画布
 
-高频 AI 生图与改图长期卡在四个瓶颈里：按张扣费与云端锁死、线性聊天越改越偏越拖越慢、局部改图一动全身，以及创作、精修、选片彼此割裂。在 Anvel 里，这些环节被串成一条零摩擦的本地闭环：
+视觉资产散落在聊天记录里难找回、云端画布按张计费锁死数据、线性改图越改越偏、创作与选片彼此割裂——Anvel 以同等权重的双核心在本地一次性打通：
 
-1. **导入素材**：拖图、`⌘/Ctrl+V` 粘贴，或直接把图片丢进项目文件夹即自动入画布。
-2. **DAG 分支 Mix**：一张底图同时分叉出多条独立实验线，每条分支只读取显式连入的参考图与指令，彻底隔离历史上下文；支持 `@图N` 缩略图胶囊秒换参考图、`⌘/Ctrl+L` 多图聚合、最高 24 节点的 M×N 交叉实验矩阵，以及「主体零泄露」6 维画面属性反推（姿势、风格、线条、构图、光影、色调独立出线）。
-3. **精准可控精修**：多人合影用「识别人物」插槽定向换人或调表情，三层保护确保旁人不串脸；局部瑕疵双击进全屏红圈直出，不退全屏直接拉中轴线对比。
-4. **图库选片协同**：顶栏一键切换瀑布流图库，按版本打星标置顶、展开详情栏核对参数与提示词，必要时唤出原生画布 Agent 直接改流、连线并回写成片。
-5. **本地去噪与 4K 超分**：右键挂接官方零依赖 Skill，秒级离线清除 GPT 迷宫纹、修正 Banana 偏粉，或用本地 GPU/CPU 引擎真实超分至 2K / 4K。
-6. **明文目录归档**：多画板后台并发跑图不串台，所有画布状态、原图与成片都存为普通文件夹，拷走目录即带走整个项目。
+| 核心支柱 | 独立价值与核心能力 |
+| --- | --- |
+| **核心一 · 本地文件夹与视觉灵感库** | **拿掉画布依然完整自洽**（也是持续演进重心）：3D 液态玻璃文件夹工作台、树状目录拖拽整理与双向置顶、图片丢进本地目录即自动同步、瀑布流选片图库、单版本星标与单删续号、属性检视器，以及多画板后台并发 5 态感知。 |
+| **核心二 · 节点式无限画布与本地算力** | **零云端抽成、免配 API Key**：小白一键接入本机 5 大 Agent CLI 会员，用强类型 DAG 隔离上下文，提供多图 Mix、6 维属性反推、多人物三层防串脸、全屏红圈直出与中轴线对比，以及可持续扩展的云端热拉 Skill 与本地 2K/4K 超分。 |
 
-全程零云端抽成、免配 API Key——底层直接复用你本机已登录的 5 大 Agent CLI 会员，并以确定性本地像素与超分算力为生成模型兜底。
+**从素材入库到 4K 终稿的 6 步闭环**：
+1. **入库归档**：拖图、`⌘/Ctrl+V` 粘贴或直接把图丢进本地文件夹，自动入库并保留清晰目录层级。
+2. **DAG 分支 Mix**：一图分叉多条独立实验线（不带冗余历史），支持 `@图N` 胶囊换图、`⌘/Ctrl+L` 多图聚合、最高 24 节点的 M×N 交叉矩阵与「主体零泄露」6 维属性反推。
+3. **精准局部精修**：合影用「识别人物」插槽定向换人或调表情，三层保护不串脸；局部瑕疵双击全屏画红圈直出，原地拉中轴线对比。
+4. **图库选片协同**：一键切到瀑布流图库打星标置顶、在详情栏核对像素与提示词，随时唤出画布 Agent 直接改流连线。
+5. **本地去噪与 4K 超分**：右键挂接零依赖 Skill，秒级离线清除 GPT 迷宫纹、修正 Banana 偏粉，或本地超分至 2K / 4K。
+6. **并发推进与带走**：多画板后台并发不串台，拷走普通文件夹即带走全部素材、画布与成片。
 
 ---
 
 ## 核心工作流
+
+<table>
+  <tr>
+    <td width="58%" valign="middle">
+      <img src="./docs/assets/07-project-hub-folders.png" alt="3D 液态玻璃文件夹视觉灵感库与多画板并发树状目录" width="100%" />
+    </td>
+    <td width="42%" valign="middle">
+      <h3>本地文件夹灵感库，多画板并发</h3>
+      <p>即便不打开画布，它本身也是完整的本地视觉灵感库：3D 玻璃文件夹工作台支持零拷贝挂载、树状拖拽整理与双向置顶，图片丢进目录即自动同步。切板时后台持续并发出图与分析，侧边栏以 5 态反馈进度并内置增量热更新。</p>
+      <p><sub>底层机制：明文目录隔离多画板运行时与单 SSE 防串台 · Windows 免提权三层自愈移动 · 双阶段启动回退</sub></p>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
+    <td width="42%" valign="middle">
+      <h3>画布 / 图库双视图与协同 Agent</h3>
+      <p>灵感库与画布一键互切：图库以瀑布流汇总全板作品，支持单版本星标置顶、全文检索与 <code>312px</code> 右侧检视器核对像素与提示词，一键定位回画布；右下角原生 Agent 可引用节点直接改流、连线并回写成片。</p>
+      <p><sub>底层机制：HEAD 零开销元数据 · 单删续号（删 v2 留 v1/v3 续 v4）与撤销防复原 · 桥接 CLI 操控</sub></p>
+    </td>
+    <td width="58%" valign="middle">
+      <img src="./docs/assets/04-gallery-inspector.png" alt="画布与图库双视图、右侧检视器与多版本管理" width="100%" />
+    </td>
+  </tr>
+</table>
 
 <table>
   <tr>
@@ -88,72 +118,37 @@
   </tr>
 </table>
 
-<table>
-  <tr>
-    <td width="58%" valign="middle">
-      <img src="./docs/assets/04-gallery-inspector.png" alt="画布与图库双视图、右侧检视器与多版本管理" width="100%" />
-    </td>
-    <td width="42%" valign="middle">
-      <h3>画布 / 图库双视图与协同 Agent</h3>
-      <p>多分支跑出数十张版本后，顶栏一键切至瀑布流图库横评，支持星标置顶、全文检索与 <code>312px</code> 右侧检视器核对像素与提示词，一键定位回画布；右下角原生 Agent 可引用节点直接改流、连线并回写成片。</p>
-      <p><sub>底层机制：HEAD 零开销元数据 · 单删续号（删 v2 留 v1/v3 续 v4）与撤销防复原 · 桥接 CLI 操控</sub></p>
-    </td>
-  </tr>
-</table>
+---
 
-<table>
-  <tr>
-    <td width="42%" valign="middle">
-      <h3>文件夹即项目，多画板后台并发</h3>
-      <p>每个画板都是本地普通文件夹，支持零拷贝挂载、拖拽整理与置顶，拷走即备份。切走画板时后台继续并发出图与分析，侧边栏树状目录以 5 态实时反馈进度与未读成片，内置跨平台一键增量热更新。</p>
-      <p><sub>底层机制：按路径隔离多画板运行时与单 SSE 防串台 · Windows 免提权三层自愈移动 · 双阶段启动校验自动回退</sub></p>
-    </td>
-    <td width="58%" valign="middle">
-      <img src="./docs/assets/07-project-hub-folders.png" alt="明文文件夹即项目工作台与多画板并发树状目录" width="100%" />
-    </td>
-  </tr>
-</table>
+## Skill 扩展生态
+
+右键画布即可唤出 Skill 节点并连线至任意图片。**它不止于首批内置的 8 项开箱能力，而是一套可持续生长的可插拔能力底座**——面向未来不断接入新的像素算法、超分引擎与专项工作流，全程零 Python、零手工配环境。
+
+<p align="center">
+  <img src="./docs/assets/05-skill-store-and-nodes.png" alt="Anvel Skill 扩展商店与画布节点实景" width="100%" />
+</p>
+
+- **不止内置 8 项，持续扩展的三轨能力底座**：首批能力涵盖 `local-script`（离线 2K/4K Real-ESRGAN 超分、GPT 频域去迷宫纹、Banana CIE LAB 偏粉校色）、`analyze-then-generate`（识图重构肌理并频率分离锁回原图滤镜）与 `prompt`（可挂人物插槽的四轴表情调节、角色三视图、三色纯底移除背景、跨模型洗图，完整清单见 [`skills-registry/manifest.json`](./skills-registry/manifest.json)），后续无需改架构即可持续扩充更多边界工具。
+- **免客户端发版的云端热拉与安全白名单**：基线能力 100% 离线可用；客户端同时支持从 GitHub Raw / jsDelivr 双源热拉最新清单，免升级客户端即可优化指令或上新声明式 Skill。系统硬编码 `AUDITED_LOCAL_SCRIPT_IDS` 安全白名单，严禁远程注入未审计本地脚本，且不扫描用户磁盘任意目录。
+- **重型依赖按需自动加载与自愈**：首次调用本地 2K/4K 超分等重型能力时，客户端自主下载、校验并缓存对应 MIT 运行时（完成后永久离线零额度），并内置 `<2ms` 黑图检测与 4 级自愈（自动降级 FP32 安全模式或多核 CPU 兜底）。
 
 ---
 
-## 官方内置 Skill 商店
+## 纯本地 5 大 Agent CLI 一键接入
 
-右键画布即可唤出官方零依赖 Skill 节点并连线至任意图片执行——**无需安装 Python、Conda 或任何外部运行环境**。8 项能力分三轨运行：`local-script`（零 CLI 纯本地确定性算力）、`analyze-then-generate`（识图 → 跨模型重绘 → 频率分离锁色）、`prompt`（结构化参数模板）。
-
-<p align="center">
-  <img src="./docs/assets/05-skill-store-and-nodes.png" alt="Anvel 8 项官方内置零依赖 Skill 商店与节点实景" width="100%" />
-</p>
-
-| Skill 名称 | 执行模式 | 解决的真实痛点 | 核心底层机制 |
-| --- | --- | --- | --- |
-| **GPT 迷宫纹去噪** `v1.2.0` | `local-script` | 消除 ChatGPT/GPT 多轮生图特有的 4–10px 迷宫纹、2×2 网格、闪光斑与暗部色带 | 纯 JS 编解码 + 2×2 拉普拉斯 + `32×32` 重叠 2D Radix-2 FFT（`peakRatio > 3.6` 保护发丝与文字尖峰）+ 暗部自引导滤波 + IGN 抖动，秒级 0 变色 |
-| **材质重生去噪** `v1.3.0` | `analyze-then-generate` | 重构涂抹脏感肌理，同时避免 AI 把电影滤镜洗成平淡白光 | 先识图拆解 5 模块 → 跨模型重绘洁净肌理 → 频率分离将原图低频光场与 `Cb/Cr` 滤镜色温锁回 |
-| **表情调节** `v1.0.0` | `prompt` · 可连人物槽 | 精细调整人物情绪，支持多人合影单独改一人且旁人不动 | 喜/怒/哀/乐四轴 `0–100` 权重编译；挂接「识别人物」插槽时自动激活定位蒙版与像素回贴保护 |
-| **高清修复** `v2.0.0` | `local-script` | 突破生图 CLI 1K 原生上限，离线真实超分至 2K / 4K | 本地 MIT Real-ESRGAN（通用写实 / 插画动漫 / 极速轻量 3 模型，MoltenVK & Vulkan GPU + 两遍 Lanczos-3）+ `<2ms` 黑图检测与 4 级自愈（含 FP32 安全模式与多核 CPU 兜底） |
-| **角色三视图** `v1.1.0` | `prompt` | 单张参考角色一键生成一致性全身设定稿 | 纯白 / 浅灰 / 深灰底 × 自然站立 / A-Pose，横向并排输出正面、侧面、背面全身设定图 |
-| **移除背景** `v1.0.0` | `prompt` | 剥离杂乱背景用于商品展陈或二次参考混搭 | 抠取人物或商品主体并保留发丝边缘，替换为纯白 / 浅灰 / 深灰纯色底，可选完全去背或柔和接地影 |
-| **GPT 去噪洗图** `v1.1.0` | `prompt` | 按细节保真档位跨模型重绘洗图，杜绝同款 GPT 噪点复发 | 极简干净 / 均衡去噪 / 保留质感 3 档细节策略 + 默认跨模型路由 + `72` 强度颜色锁定 |
-| **Banana 偏粉校色** `v1.1.0` | `local-script` | 修复 Nano Banana 多轮改图累积的偏粉色漂，不伤有意改色 | 以原底图为锚点，在 CIE LAB 空间滤除重绘区后按暗/中/亮三区拟合未改区 `(ΔL*, Δa*, Δb*)` 偏移并平滑反向中和 |
-
-> **云端热刷新与硬安全白名单**：8 项 Skill 随包内置 100% 离线可用，并支持从 GitHub Raw / jsDelivr 双源热刷新 `skills-registry/manifest.json`，无需升级客户端即可优化提示词或上新声明式 Skill。系统硬编码 `AUDITED_LOCAL_SCRIPT_IDS = {gpt-demaze-local, banana-color-fix, hd-upscale}` 白名单，严禁远程注入未审计本地脚本或篡改内置本地引擎，且不扫描用户磁盘任意第三方目录。
-
----
-
-## 纯本地 5 大 Agent CLI 免 Key 路由
-
-Anvel 自动补齐桌面端缺失的 `PATH`（Homebrew / nvm / fnm / Volta / mise / scoop / 受管 npm）并探测本机 CLI，设置页支持一键接入与扫码/浏览器授权。**生图、画面分析、画布 Agent 三角色完全解耦**（例如「豆包 Seedream 生图 + Claude 识图编排」），分析通道支持跨 CLI 失败自动回退。
+无需复制 API Key，也无需背诵复杂终端命令——**非开发小白同样可以零门槛上手**。打开设置页，Anvel 自动修复桌面端缺失的 `PATH`（Homebrew / nvm / fnm / Volta / mise / scoop / 受管 npm）并探测本机状态；点一次**「一键接入」**即可自动完成安装与授权（**豆包 CLI 借内置运行时免装 Node/npm 直装，并在设置页内嵌高清二维码手机扫码即连**，其余引擎自动安装并拉起浏览器或终端完成 OAuth）。**生图、识图、画布 Agent 三角色独立路由并自动择优**，分析通道支持跨 CLI 失败自动回退。
 
 <p align="center">
-  <img src="./docs/assets/06-settings-cli-routing.png" alt="Anvel 设置页 5 大本地 Agent CLI 免 Key 探测与三角色路由" width="100%" />
+  <img src="./docs/assets/06-settings-cli-routing.png" alt="Anvel 设置页 5 大本地 Agent CLI 一键接入与三角色路由" width="100%" />
 </p>
 
-| CLI 引擎 | 命令 | 生图 | 识图 | 画布 Agent | 原生分辨率上限与裁剪 | 一键自动安装 | 登录授权方式 |
-| --- | --- | :---: | :---: | :---: | --- | --- | --- |
-| **Antigravity CLI** | `agy` | ✓ | ✓ | ✓ | `1K`（~1024–1344px） | 官方脚本（免 Node） | 浏览器 Google OAuth |
-| **Codex CLI** | `codex` | ✓ | ✓ | ✓ | `1K`（订阅通道原生 1K–1.5K） | 受管 npm `@openai/codex`（需 Node） | 浏览器 ChatGPT OAuth |
-| **豆包 CLI (Seedream 5.5)** | `doubao` | ✓ | — | — | `1K`（原生 ~1.5K 无水印：1:1 `1536²`、16:9 `2048×1152`） | 借内置运行时直拉官方包（用户免装 Node/npm） | 设置页内嵌 PNG 二维码，手机豆包扫码即连 |
-| **Claude Code** | `claude` | — | ✓ | ✓ | — | 官方脚本（失败自动降级受管 npm） | 浏览器 Anthropic OAuth |
-| **Gemini CLI** | `gemini` | — | ✓ | ✓ | — | 受管 npm `@google/gemini-cli`（需 Node） | 一键拉起终端 OAuth 授权 |
+| CLI 引擎 | 命令 | 生图 | 识图 | 画布 Agent | 原生分辨率上限 | 小白一键接入与登录 |
+| --- | --- | :---: | :---: | :---: | --- | --- |
+| **豆包 CLI (Seedream 5.5)** | `doubao` | ✓ | — | — | `1K`（原生 ~1.5K 无水印：1:1 `1536²`、16:9 `2048×1152`） | 借内置运行时直装（用户免装 Node/npm）→ **设置页内嵌二维码扫码即连** |
+| **Antigravity CLI** | `agy` | ✓ | ✓ | ✓ | `1K`（~1024–1344px） | 官方脚本自动安装（免 Node）→ 拉起浏览器 Google OAuth |
+| **Codex CLI** | `codex` | ✓ | ✓ | ✓ | `1K`（订阅通道原生 1K–1.5K） | 受管 npm 自动安装（需 Node）→ 拉起浏览器 ChatGPT OAuth |
+| **Claude Code** | `claude` | — | ✓ | ✓ | — | 官方脚本自动安装（失败降级 npm）→ 拉起浏览器 Anthropic OAuth |
+| **Gemini CLI** | `gemini` | — | ✓ | ✓ | — | 受管 npm 自动安装（需 Node）→ 一键拉起终端 OAuth 授权 |
 
 **关键工程优化**：
 - **消除编程向 CLI 废话延迟（极速透传 + Early-Capture）**：AGY 禁止多余读文件与总结，每 `250ms` 监控产物稳定即截断中止；Codex 降档 `model_reasoning_effort="low"` 并屏蔽无关 MCP，参考图走 `-i` 直传加并发防抢图；豆包以 `seed-lite-7b` 透传生图，仅从聚合完整流提取下载链接、过滤参考图并后台自动清会话。
@@ -178,10 +173,11 @@ flowchart TB
     BRIDGE["画布桥接 CLI"]
   end
 
-  subgraph L3["四态工作台"]
-    CANVAS["无限画布 · 创作态"]
-    LIGHTBOX["全屏标注 · 精修态"]
-    GALLERY["图库检视 · 选片态"]
+  subgraph L3["双核心工作台 · 本地灵感库 × 无限画布"]
+    VAULT["3D 文件夹灵感库"]
+    GALLERY["图库选片与检视器"]
+    CANVAS["节点式无限画布"]
+    LIGHTBOX["全屏标注与对比"]
     AGENT["原生协同 Agent"]
   end
 
@@ -196,12 +192,14 @@ flowchart TB
   DAG --> POOL
   CLI --> BRIDGE
   BRIDGE --> POOL
+  POOL --> VAULT
+  POOL --> GALLERY
   POOL --> CANVAS
   POOL --> LIGHTBOX
-  POOL --> GALLERY
   AGENT --> BRIDGE
+  VAULT <--> GALLERY
+  GALLERY <--> CANVAS
   CANVAS <--> LIGHTBOX
-  CANVAS <--> GALLERY
   POOL <--> FS
   OTA -.-> POOL
 ```
