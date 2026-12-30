@@ -1,34 +1,35 @@
 /* ==========================================================================
-   ANVEL V3 — Warm Humanistic Darkroom Daylight Aesthetic (Zero AI Neon)
-   Pure Warm Ivory Hairlines · Champagne Sunlight Glows · 8-Act Choreography
+   ANVEL V4 — Dual-Wing Stage Light & Shadow Aesthetic (Zero AI Neon)
+   Left Shadow Crimson-Moon Wing × Right Champagne Golden Wing · Direct Live Canvas
    ========================================================================== */
 
 :root {
-  /* Warm Film Charcoal-Umber Darkroom */
+  /* Warm Charcoal-Umber Theater Darkroom */
   --bg-0: #121110;
   --bg-1: #191614;
   --bg-2: #141312;
 
-  /* Warm Ivory Typography */
+  /* Warm Ivory Ink Hierarchy */
   --ink: #FDFBF7;
-  --ink-2: rgba(253, 251, 247, 0.68);
-  --ink-3: rgba(253, 251, 247, 0.42);
-  --ink-4: rgba(253, 251, 247, 0.22);
+  --ink-2: rgba(253, 251, 247, 0.72);
+  --ink-3: rgba(253, 251, 247, 0.45);
+  --ink-4: rgba(253, 251, 247, 0.24);
 
-  /* Translucent Optical Frosted Glass (Pure Warm White Hairlines) */
+  /* Pure Warm-White Hairline Optical Glass */
   --glass-fill: rgba(255, 250, 244, 0.06);
   --glass-fill-hover: rgba(255, 250, 244, 0.11);
-  --glass-deep: rgba(22, 20, 18, 0.72);
+  --glass-deep: rgba(20, 18, 16, 0.74);
   --glass-border: rgba(255, 250, 244, 0.22);
   --glass-border-soft: rgba(255, 250, 244, 0.12);
-  --glass-specular: rgba(255, 250, 244, 0.38);
+  --glass-specular: rgba(255, 250, 244, 0.40);
 
-  /* Natural Sunlight & Functional Accents (ZERO blue/purple neon!) */
+  /* Stage Light & Shadow Palette (ZERO blue/purple AI neon!) */
   --sun-gold: #F4B876;
   --sun-peach: #FFD6A8;
   --sun-gold-glow: rgba(244, 184, 118, 0.13);
   --sun-peach-glow: rgba(255, 214, 168, 0.08);
-  --daylight-mist: rgba(206, 220, 234, 0.05);
+  --moon-mist: rgba(196, 208, 222, 0.055);
+  --rose-shadow: rgba(138, 36, 44, 0.14);
   --ok-sage: #7DD3A8;
   --signal-red: #FF453A;
 
@@ -36,13 +37,12 @@
   --font-sans: 'SF Pro Display', 'Inter', 'Helvetica Neue', 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans SC', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'SF Mono', 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Curves */
+  /* Easing */
   --ease-out-expo: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* Radii */
   --radius-ctl: 16px;
-  --radius-frame: 26px;
-  --radius-hero: 32px;
+  --radius-frame: 24px;
 }
 
 /* ==========================================================================
@@ -75,10 +75,9 @@ body {
   min-height: 100svh;
   overflow-x: clip;
   background:
-    radial-gradient(1100px 680px at 50% 6%, var(--sun-gold-glow), transparent 68%),
-    radial-gradient(960px 640px at 78% 36%, var(--sun-peach-glow), transparent 70%),
-    radial-gradient(920px 620px at 22% 58%, var(--daylight-mist), transparent 72%),
-    radial-gradient(1080px 720px at 50% 94%, var(--sun-gold-glow), transparent 66%),
+    radial-gradient(980px 640px at 82% 38%, var(--sun-peach-glow), transparent 70%),
+    radial-gradient(900px 620px at 18% 58%, var(--moon-mist), transparent 72%),
+    radial-gradient(1060px 720px at 50% 94%, var(--sun-gold-glow), transparent 66%),
     linear-gradient(180deg, var(--bg-0) 0%, var(--bg-1) 48%, var(--bg-2) 100%);
   color: var(--ink);
   line-break: strict;
@@ -155,7 +154,6 @@ code {
    Z-INDEX LAYER STACK (0 / 1 / 4 / 10 / 40 / 50 / 70 / 80 / 95 / 100)
    ========================================================================== */
 
-/* Pure neutral warm-white blurred echo (ZERO color cast!) */
 .ghost-echo {
   position: absolute;
   z-index: 1;
@@ -165,7 +163,6 @@ code {
   user-select: none;
 }
 
-/* Single crystal orbs canvas — strictly behind all text */
 #orbs-canvas {
   position: fixed;
   inset: 0;
@@ -192,7 +189,7 @@ code {
 }
 
 /* ==========================================================================
-   OPTICAL ATOMS: TAGS, BLUR-REVEAL, CHAMPAGNE SHEEN BUTTONS
+   OPTICAL ATOMS: CHINESE CAPSULE TAGS, BLUR-REVEAL, CHAMPAGNE SHEEN BUTTONS
    ========================================================================== */
 
 .tag {
@@ -204,49 +201,45 @@ code {
   border: 1px solid var(--glass-border);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 450;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  letter-spacing: 0.06em;
   color: var(--ink-2);
 }
 
 .mono-micro {
   font-family: var(--font-mono);
   font-size: 12px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
+  letter-spacing: 0.12em;
   color: var(--ink-2);
 }
 
 .section-title-md {
   margin: 18px 0 0;
-  font-size: clamp(28px, 3.4vw, 48px);
+  font-size: clamp(28px, 3.3vw, 46px);
   font-weight: 400;
-  line-height: 1.12;
+  line-height: 1.14;
   letter-spacing: -0.024em;
   text-wrap: balance;
 }
 
 .section-title-lg {
   margin: 16px 0 0;
-  font-size: clamp(32px, 4.8vw, 68px);
+  font-size: clamp(32px, 4.6vw, 66px);
   font-weight: 400;
-  line-height: 1.04;
+  line-height: 1.06;
   letter-spacing: -0.028em;
   text-wrap: balance;
 }
 
-/* Gentle Blur-to-Focus Reveal */
 [data-blur-reveal] {
   opacity: 0;
-  filter: blur(10px);
-  transform: translateY(14px);
+  filter: blur(14px);
+  transform: translateY(15px);
   transition:
-    opacity 0.56s var(--ease-out-expo),
-    filter 0.56s var(--ease-out-expo),
-    transform 0.56s var(--ease-out-expo);
+    opacity 0.76s var(--ease-out-expo),
+    filter 0.76s var(--ease-out-expo),
+    transform 0.76s var(--ease-out-expo);
   will-change: opacity, filter, transform;
 }
 
@@ -257,17 +250,18 @@ code {
 }
 
 [data-reveal-delay="40"]  { transition-delay: 40ms; }
-[data-reveal-delay="60"]  { transition-delay: 60ms; }
+[data-reveal-delay="50"]  { transition-delay: 50ms; }
 [data-reveal-delay="70"]  { transition-delay: 70ms; }
 [data-reveal-delay="80"]  { transition-delay: 80ms; }
+[data-reveal-delay="100"] { transition-delay: 100ms; }
 [data-reveal-delay="120"] { transition-delay: 120ms; }
 [data-reveal-delay="140"] { transition-delay: 140ms; }
-[data-reveal-delay="170"] { transition-delay: 170ms; }
+[data-reveal-delay="150"] { transition-delay: 150ms; }
 [data-reveal-delay="180"] { transition-delay: 180ms; }
+[data-reveal-delay="190"] { transition-delay: 190ms; }
 [data-reveal-delay="200"] { transition-delay: 200ms; }
-[data-reveal-delay="220"] { transition-delay: 220ms; }
 
-/* Warm Champagne-Ivory Specular Sheen Primary Button (.btn-sheen) */
+/* Warm Champagne Specular Sheen Primary Button (.btn-sheen) */
 .btn-sheen {
   position: relative;
   overflow: hidden;
@@ -275,7 +269,7 @@ code {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  height: 48px;
+  height: 46px;
   padding: 0 20px;
   border-radius: var(--radius-ctl);
   background: rgba(255, 250, 244, 0.14);
@@ -284,17 +278,17 @@ code {
   border: 1px solid rgba(255, 250, 244, 0.30);
   box-shadow:
     inset 0 1px 0 rgba(255, 253, 248, 0.36),
-    0 10px 28px rgba(10, 8, 6, 0.34);
+    0 10px 28px rgba(10, 8, 6, 0.38);
   font-size: 14px;
   font-weight: 500;
   letter-spacing: -0.01em;
   color: var(--ink);
   white-space: nowrap;
   transition:
-    background-color 0.32s ease,
-    border-color 0.32s ease,
-    transform 0.32s var(--ease-out-expo),
-    box-shadow 0.32s ease;
+    background-color 0.3s ease,
+    border-color 0.3s ease,
+    transform 0.3s var(--ease-out-expo),
+    box-shadow 0.3s ease;
 }
 
 .btn-sheen::before {
@@ -315,13 +309,13 @@ code {
 
 .btn-sheen:hover,
 .btn-sheen:focus-visible {
-  background: rgba(255, 250, 244, 0.20);
+  background: rgba(255, 250, 244, 0.21);
   border-color: rgba(255, 238, 214, 0.56);
   transform: translateY(-1px);
   box-shadow:
-    inset 0 1px 0 rgba(255, 253, 248, 0.5),
+    inset 0 1px 0 rgba(255, 253, 248, 0.50),
     0 14px 36px rgba(244, 184, 118, 0.16),
-    0 8px 24px rgba(10, 8, 6, 0.36);
+    0 8px 24px rgba(10, 8, 6, 0.40);
 }
 
 .btn-sheen:hover::before,
@@ -334,9 +328,9 @@ code {
   height: 6px;
   border-radius: 999px;
   background: #FFFDF8;
-  box-shadow: 0 0 10px rgba(255, 244, 224, 0.92);
+  box-shadow: 0 0 10px rgba(255, 244, 224, 0.9);
   flex-shrink: 0;
-  transition: transform 0.3s var(--ease-out-expo);
+  transition: transform 0.28s var(--ease-out-expo);
 }
 
 .btn-sheen:hover .cta-dot {
@@ -348,10 +342,10 @@ code {
   align-items: center;
   justify-content: center;
   gap: 8px;
-  height: 48px;
+  height: 46px;
   padding: 0 20px;
   border-radius: var(--radius-ctl);
-  background: rgba(20, 18, 16, 0.38);
+  background: rgba(20, 18, 16, 0.46);
   backdrop-filter: blur(18px) saturate(135%);
   -webkit-backdrop-filter: blur(18px) saturate(135%);
   border: 1px solid rgba(255, 250, 244, 0.22);
@@ -368,10 +362,16 @@ code {
 
 .btn-glass-ghost:hover,
 .btn-glass-ghost:focus-visible {
-  background: rgba(255, 250, 244, 0.12);
-  border-color: rgba(255, 250, 244, 0.42);
+  background: rgba(255, 250, 244, 0.13);
+  border-color: rgba(255, 250, 244, 0.44);
   color: var(--ink);
   transform: translateY(-1px);
+}
+
+.btn-hero-md {
+  height: 44px;
+  padding: 0 20px;
+  font-size: 14px;
 }
 
 .btn-hero-lg {
@@ -391,7 +391,7 @@ code {
 }
 
 /* ==========================================================================
-   ACT 00 · WARM DARKROOM PRELOADER (z-index: 100)
+   ACT 00 · PRELOADER (z-index: 100)
    ========================================================================== */
 
 #preloader {
@@ -403,10 +403,7 @@ code {
   background:
     radial-gradient(640px 440px at 50% 48%, rgba(244, 184, 118, 0.08), transparent 70%),
     linear-gradient(180deg, var(--bg-0) 0%, var(--bg-1) 100%);
-  transition:
-    opacity 0.42s var(--ease-out-expo),
-    filter 0.42s var(--ease-out-expo),
-    visibility 0.42s ease;
+  transition: opacity 0.4s var(--ease-out-expo), filter 0.4s var(--ease-out-expo), visibility 0.4s ease;
 }
 
 #preloader.is-leaving {
@@ -445,9 +442,7 @@ code {
   backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(18px);
   border: 1px solid var(--glass-border);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 253, 248, 0.24),
-    0 20px 52px rgba(0, 0, 0, 0.5);
+  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.24), 0 20px 52px rgba(0, 0, 0, 0.5);
 }
 
 #preloader-emblem {
@@ -466,9 +461,8 @@ code {
   position: absolute;
   bottom: 28px;
   z-index: 2;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  letter-spacing: 0.14em;
+  font-size: 12px;
+  letter-spacing: 0.08em;
   color: var(--ink-3);
   padding: 8px 16px;
   border-radius: 999px;
@@ -491,7 +485,7 @@ code {
   top: 0;
   inset-inline: 0;
   z-index: 80;
-  padding: 16px;
+  padding: 14px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -505,12 +499,12 @@ code {
 }
 
 #brand-home-link {
-  width: 48px;
-  height: 48px;
+  width: 46px;
+  height: 46px;
   border-radius: var(--radius-ctl);
   display: grid;
   place-items: center;
-  background: rgba(24, 22, 20, 0.52);
+  background: rgba(24, 22, 20, 0.56);
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   border: 1px solid var(--glass-border);
@@ -525,7 +519,7 @@ code {
 }
 
 #brand-home-link:hover {
-  background: rgba(34, 31, 28, 0.72);
+  background: rgba(34, 31, 28, 0.76);
   border-color: var(--glass-specular);
   transform: translateY(-1px);
 }
@@ -537,17 +531,17 @@ code {
 }
 
 #btn-menu-toggle {
-  height: 48px;
-  padding: 0 16px 0 18px;
+  height: 46px;
+  padding: 0 16px 0 17px;
   border-radius: var(--radius-ctl);
   display: inline-flex;
   align-items: center;
-  gap: 11px;
-  background: rgba(24, 22, 20, 0.52);
+  gap: 10px;
+  background: rgba(24, 22, 20, 0.56);
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
   border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.2);
+  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.20);
   font-size: 13.5px;
   font-weight: 450;
   color: var(--ink);
@@ -556,7 +550,7 @@ code {
 
 #btn-menu-toggle:hover,
 #btn-menu-toggle.is-open {
-  background: rgba(34, 31, 28, 0.74);
+  background: rgba(34, 31, 28, 0.78);
   border-color: var(--glass-specular);
 }
 
@@ -588,21 +582,21 @@ code {
 #site-header.is-scrolled #brand-home-link,
 #site-header.is-scrolled #btn-menu-toggle,
 #site-header.is-scrolled #btn-header-download {
-  background: rgba(20, 18, 16, 0.76);
+  background: rgba(20, 18, 16, 0.80);
 }
 
 #nav-menu-dropdown {
   position: fixed;
-  top: 72px;
+  top: 68px;
   right: 16px;
-  width: min(336px, calc(100vw - 32px));
+  width: min(332px, calc(100vw - 32px));
   z-index: 80;
   border-radius: 22px;
-  background: rgba(22, 20, 18, 0.90);
+  background: rgba(22, 20, 18, 0.92);
   backdrop-filter: blur(24px) saturate(140%);
   -webkit-backdrop-filter: blur(24px) saturate(140%);
   border: 1px solid var(--glass-border);
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.56);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.58);
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -739,7 +733,6 @@ code {
   transform: translateY(-2.5px) scale(1.25);
 }
 
-/* Act 04 Pure-White Quiet SVG Progress Ring HUD */
 #step-progress-hud {
   position: fixed;
   right: 22px;
@@ -828,233 +821,134 @@ code {
 }
 
 /* ==========================================================================
-   ACT 01 · WARM OPTICAL GLASS HERO (ELVA FINAL_STEP_88 TRIBUTE, 0 ORBS)
+   ACT 01 · DUAL-WING STAGE HERO (1440×900 COMPLETE SINGLE-FOLD, ZERO ORBS)
    ========================================================================== */
 
 #act-01 {
   position: relative;
   min-height: 100svh;
-  padding: clamp(78px, 9.5vh, 98px) clamp(16px, 4vw, 48px) clamp(44px, 6vh, 72px);
+  padding: clamp(64px, 7.2vh, 78px) clamp(16px, 4vw, 48px) clamp(18px, 2.4vh, 28px);
   display: flex;
-  align-items: center;
+  flex-direction: column;
   justify-content: center;
 }
 
-.hero-sun-bloom {
+/* Full-bleed Split Blurred Stage Wings (Left Shadow Wing / Right Golden White Wing) */
+.hero-stage-bg {
   position: absolute;
   inset: 0;
+  overflow: hidden;
   pointer-events: none;
   z-index: 0;
-  background:
-    radial-gradient(64% 58% at 50% 42%, rgba(244, 184, 118, 0.20) 0%, rgba(255, 214, 168, 0.08) 42%, transparent 74%);
 }
 
-.hero-ghost-echo {
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -52%);
-  font-size: clamp(110px, 21vw, 330px);
-  font-weight: 450;
-  line-height: 0.88;
-  letter-spacing: -0.04em;
-  white-space: nowrap;
+.hero-stage-wing {
+  position: absolute;
+  top: -28px;
+  bottom: -28px;
+  width: calc(50% + 28px);
+  background-image: url('./assets/stage-hero-duality.jpg');
+  background-repeat: no-repeat;
+  background-size: auto 108%;
+  filter: blur(5.5px) saturate(1.08);
+  will-change: transform;
+}
+
+.hero-stage-left {
+  left: -28px;
+  /* Anchor left dark-winged crimson-rose half-figure visibly along left viewport flank */
+  background-position: -248px 34%;
+  opacity: 0.94;
+  -webkit-mask-image: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.98) 0%,
+    rgba(0, 0, 0, 0.88) 42%,
+    rgba(0, 0, 0, 0.24) 76%,
+    transparent 98%
+  );
+  mask-image: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.98) 0%,
+    rgba(0, 0, 0, 0.88) 42%,
+    rgba(0, 0, 0, 0.24) 76%,
+    transparent 98%
+  );
+}
+
+.hero-stage-right {
+  right: -28px;
+  /* Anchor right warm-gold white-lace half-figure visibly along right viewport flank */
+  background-position: calc(100% + 248px) 34%;
+  opacity: 0.94;
+  -webkit-mask-image: linear-gradient(
+    270deg,
+    rgba(0, 0, 0, 0.98) 0%,
+    rgba(0, 0, 0, 0.88) 42%,
+    rgba(0, 0, 0, 0.24) 76%,
+    transparent 98%
+  );
+  mask-image: linear-gradient(
+    270deg,
+    rgba(0, 0, 0, 0.98) 0%,
+    rgba(0, 0, 0, 0.88) 42%,
+    rgba(0, 0, 0, 0.24) 76%,
+    transparent 98%
+  );
+}
+
+/* Subtle left cool-crimson shadow + right warm champagne sunlight + center darkroom mist */
+.hero-stage-mist {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(46% 68% at 6% 48%, var(--rose-shadow) 0%, var(--moon-mist) 42%, transparent 74%),
+    radial-gradient(46% 68% at 94% 44%, rgba(244, 184, 118, 0.22) 0%, rgba(255, 224, 184, 0.08) 44%, transparent 76%),
+    radial-gradient(58% 66% at 50% 42%, rgba(18, 17, 16, 0.62) 0%, rgba(18, 17, 16, 0.36) 58%, transparent 100%),
+    linear-gradient(180deg, rgba(18, 17, 16, 0.32) 0%, rgba(18, 17, 16, 0.12) 48%, var(--bg-0) 100%);
 }
 
 .hero-shell {
   width: 100%;
-  max-width: 1080px;
+  max-width: 1120px;
   margin: 0 auto;
-}
-
-.hero-glass-perspective {
-  width: 100%;
-  perspective: 1500px;
-}
-
-.hero-glass-frame {
-  position: relative;
-  width: 100%;
-  height: clamp(540px, 78svh, 690px);
-  border-radius: var(--radius-hero);
-  overflow: hidden;
-  background: #171513;
-  border: 1px solid rgba(255, 250, 244, 0.26);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 253, 248, 0.34),
-    0 36px 110px rgba(8, 6, 4, 0.68),
-    0 0 96px rgba(244, 184, 118, 0.14);
-  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
-  transform-style: preserve-3d;
-  will-change: transform;
-}
-
-.hero-glass-glare {
-  position: absolute;
-  inset: 0;
-  z-index: 6;
-  pointer-events: none;
-  background: radial-gradient(
-    560px circle at var(--glare-x, 50%) var(--glare-y, 26%),
-    rgba(255, 248, 236, 0.14),
-    rgba(244, 184, 118, 0.05) 36%,
-    transparent 68%
-  );
-  mix-blend-mode: screen;
-}
-
-.hero-media-layer {
-  position: absolute;
-  inset: 0;
-  transition: opacity 0.65s var(--ease-out-expo), transform 0.85s var(--ease-out-expo);
-}
-
-.hero-layer-warm {
-  z-index: 1;
-  opacity: 1;
-}
-
-.hero-warm-photo {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: center 43%;
-  transform: scale(1.02);
-  animation: warmPortraitBreath 20s ease-in-out infinite alternate;
-}
-
-@keyframes warmPortraitBreath {
-  from { transform: scale(1.01); }
-  to   { transform: scale(1.06); }
-}
-
-.hero-warm-veil {
-  position: absolute;
-  inset: 0;
-  background:
-    radial-gradient(64% 52% at 50% 24%, rgba(255, 224, 180, 0.14) 0%, transparent 66%),
-    linear-gradient(180deg, rgba(16, 14, 12, 0.04) 0%, rgba(16, 14, 12, 0.14) 42%, rgba(14, 12, 10, 0.62) 72%, rgba(12, 10, 8, 0.84) 100%);
-}
-
-/* Layer B: Real Warm Anvel Canvas Preview */
-.hero-layer-canvas {
-  z-index: 2;
-  opacity: 0;
-  pointer-events: none;
-  background: #131211;
-}
-
-.hero-canvas-photo {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  cursor: zoom-in;
-}
-
-.hero-warm-wire {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.warm-wire-trace {
-  fill: none;
-  stroke: rgba(255, 248, 236, 0.64);
-  stroke-width: 2.2;
-  stroke-linecap: round;
-  stroke-dasharray: 18 82;
-  stroke-dashoffset: 100;
-  animation: warmWireGlide 3.4s var(--ease-out-expo) infinite;
-}
-
-.warm-wire-delay {
-  animation-delay: -1.7s;
-}
-
-@keyframes warmWireGlide {
-  0%   { stroke-dashoffset: 100; opacity: 0; }
-  18%  { opacity: 0.9; }
-  82%  { opacity: 0.85; }
-  100% { stroke-dashoffset: -18; opacity: 0; }
-}
-
-.hero-canvas-expand {
-  position: absolute;
-  top: 16px;
-  right: 16px;
-  z-index: 4;
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 14px;
-  border-radius: 999px;
-  background: rgba(18, 17, 16, 0.74);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
-  border: 1px solid var(--glass-border);
-  font-size: 12px;
-  color: var(--ink);
-  transition: border-color 0.25s ease, background-color 0.25s ease;
-}
-
-.hero-canvas-expand:hover {
-  background: rgba(28, 26, 24, 0.88);
-  border-color: var(--glass-specular);
-}
-
-/* Floating Centered Typography Inside Glass Frame */
-.hero-overlay-copy {
-  position: relative;
-  z-index: 5;
-  height: 100%;
-  padding: clamp(24px, 4vh, 44px) clamp(20px, 5vw, 64px) 84px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: flex-end;
+}
+
+.hero-copy {
+  max-width: 820px;
+  margin: 0 auto clamp(14px, 2vh, 20px);
   text-align: center;
-  transition: opacity 0.45s var(--ease-out-expo), transform 0.55s var(--ease-out-expo);
 }
 
 .hero-eyebrow {
-  margin: 0 0 10px;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.18em;
-  color: rgba(255, 246, 232, 0.86);
-  text-shadow: 0 1px 12px rgba(0, 0, 0, 0.35);
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 450;
+  letter-spacing: 0.12em;
+  color: rgba(255, 244, 228, 0.74);
+  text-shadow: 0 2px 14px rgba(0, 0, 0, 0.55);
 }
 
 .hero-title {
-  margin: 0 0 12px;
-  font-size: clamp(32px, 4.4vw, 64px);
-  font-weight: 400;
-  line-height: 1.04;
-  letter-spacing: -0.028em;
+  margin: 0 0 10px;
+  font-size: clamp(30px, 3.65vw, 54px);
+  font-weight: 420;
+  line-height: 1.08;
+  letter-spacing: -0.026em;
   color: var(--ink);
-  text-shadow: 0 4px 28px rgba(10, 8, 6, 0.46);
+  text-shadow: 0 4px 28px rgba(8, 6, 4, 0.58);
   text-wrap: balance;
 }
 
-.hero-line {
-  display: block;
-}
-
-.hero-line-sub {
-  font-size: 0.72em;
-  font-weight: 380;
-  margin-top: 6px;
-  color: rgba(255, 250, 242, 0.94);
-}
-
 .hero-lead {
-  max-width: 610px;
-  margin: 0 0 24px;
-  font-size: clamp(14px, 1.15vw, 16.5px);
-  line-height: 1.65;
-  color: rgba(255, 249, 240, 0.84);
-  text-shadow: 0 2px 16px rgba(10, 8, 6, 0.45);
+  margin: 0 auto 16px;
+  max-width: 680px;
+  font-size: clamp(13.5px, 1.08vw, 15.5px);
+  line-height: 1.58;
+  color: rgba(253, 251, 247, 0.78);
+  text-shadow: 0 2px 16px rgba(8, 6, 4, 0.6);
   text-wrap: balance;
 }
 
@@ -1064,7 +958,7 @@ code {
   justify-content: center;
   flex-wrap: wrap;
   gap: 10px;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
 }
 
 .platform-truth {
@@ -1075,79 +969,121 @@ code {
   align-items: center;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 6px 10px;
+  gap: 5px 10px;
   font-family: var(--font-mono);
   font-size: 11.5px;
-  letter-spacing: 0.04em;
-  color: rgba(255, 248, 238, 0.74);
-  text-shadow: 0 1px 10px rgba(0, 0, 0, 0.4);
+  letter-spacing: 0.03em;
+  color: rgba(253, 251, 247, 0.58);
 }
 
 .truth-sep {
-  opacity: 0.48;
+  opacity: 0.45;
 }
 
-/* Clean Below-Frame Dual-State Glass View Switcher */
-.hero-toggle-dock {
-  display: flex;
-  justify-content: center;
-  margin-top: 16px;
+/* Direct Live Anvel Workspace Frame (max-width: 920px so left & right wings shine!) */
+.hero-glass-perspective {
+  width: 100%;
+  max-width: 900px;
+  margin: 0 auto;
+  perspective: 1500px;
+}
+
+.hero-glass-frame {
   position: relative;
-  z-index: 8;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  max-height: calc(100svh - 318px);
+  border-radius: var(--radius-frame);
+  overflow: hidden;
+  cursor: zoom-in;
+  background: #141312;
+  border: 1px solid rgba(255, 250, 244, 0.28);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 253, 248, 0.34),
+    0 34px 96px rgba(6, 5, 4, 0.78),
+    0 0 64px rgba(244, 184, 118, 0.10);
+  transform: rotateX(var(--tilt-x, 0deg)) rotateY(var(--tilt-y, 0deg));
+  transform-style: preserve-3d;
+  transition: border-color 0.3s ease, box-shadow 0.3s ease;
+  will-change: transform;
 }
 
-.hero-view-toggle {
+.hero-glass-frame:hover {
+  border-color: rgba(255, 250, 244, 0.42);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 253, 248, 0.42),
+    0 38px 104px rgba(6, 5, 4, 0.84),
+    0 0 76px rgba(244, 184, 118, 0.15);
+}
+
+.hero-glass-glare {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+  background: radial-gradient(
+    520px circle at var(--glare-x, 50%) var(--glare-y, 26%),
+    rgba(255, 248, 236, 0.13),
+    rgba(244, 184, 118, 0.045) 36%,
+    transparent 68%
+  );
+  mix-blend-mode: screen;
+}
+
+.hero-canvas-photo {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.hero-warm-wire {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.warm-wire-trace {
+  fill: none;
+  stroke: rgba(255, 248, 236, 0.56);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: 22 78;
+  stroke-dashoffset: 100;
+  animation: warmWireGlide 3.6s var(--ease-out-expo) infinite;
+}
+
+@keyframes warmWireGlide {
+  0%   { stroke-dashoffset: 100; opacity: 0; }
+  18%  { opacity: 0.88; }
+  80%  { opacity: 0.82; }
+  100% { stroke-dashoffset: -22; opacity: 0; }
+}
+
+.hero-canvas-expand {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+  z-index: 5;
   display: inline-flex;
-  padding: 4px;
-  gap: 4px;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
   border-radius: 999px;
-  background: rgba(18, 16, 14, 0.56);
-  backdrop-filter: blur(20px) saturate(145%);
-  -webkit-backdrop-filter: blur(20px) saturate(145%);
+  background: rgba(18, 17, 16, 0.72);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border: 1px solid var(--glass-border);
-  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.2);
-}
-
-.hero-toggle-btn {
-  padding: 7px 16px;
-  border-radius: 999px;
-  font-size: 12.5px;
-  font-weight: 450;
-  color: rgba(253, 251, 247, 0.68);
-  transition: background-color 0.28s ease, color 0.28s ease;
-}
-
-.hero-toggle-btn:hover {
+  font-size: 11.5px;
   color: var(--ink);
+  transition: border-color 0.25s ease, background-color 0.25s ease;
 }
 
-.hero-toggle-btn.is-active {
-  background: rgba(255, 250, 244, 0.18);
-  color: var(--ink);
-  box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.3);
-}
-
-/* Seamless Warm <-> Canvas Crossfade (supports both attribute & :has) */
-#act-01[data-hero-view="canvas"] .hero-layer-warm,
-#hero-glass-frame[data-hero-view="canvas"] .hero-layer-warm,
-#hero-glass-frame:has([data-hero-view="canvas"].is-active) .hero-layer-warm {
-  opacity: 0;
-  pointer-events: none;
-}
-
-#act-01[data-hero-view="canvas"] .hero-layer-canvas,
-#hero-glass-frame[data-hero-view="canvas"] .hero-layer-canvas,
-#hero-glass-frame:has([data-hero-view="canvas"].is-active) .hero-layer-canvas {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-#act-01[data-hero-view="canvas"] .hero-overlay-copy,
-#hero-glass-frame[data-hero-view="canvas"] .hero-overlay-copy,
-#hero-glass-frame:has([data-hero-view="canvas"].is-active) .hero-overlay-copy {
-  opacity: 0;
-  transform: translateY(14px);
-  pointer-events: none;
+.hero-canvas-expand:hover {
+  background: rgba(28, 26, 24, 0.90);
+  border-color: var(--glass-specular);
 }
 
 /* ==========================================================================
@@ -1180,7 +1116,7 @@ code {
 
 .whatis-entries {
   width: 100%;
-  margin-top: 34px;
+  margin-top: 32px;
   display: flex;
   flex-direction: column;
   gap: 24px;
@@ -1263,7 +1199,6 @@ code {
   box-shadow: inset 0 1px 0 rgba(255, 253, 248, 0.26);
 }
 
-/* Open Frameless Darkroom Space for 7 Crystal Orbs */
 .whatis-orb-zone {
   position: relative;
   width: 100%;
@@ -1277,11 +1212,10 @@ code {
 .orb-zone-caption {
   padding: 7px 14px;
   border-radius: 999px;
-  background: rgba(20, 18, 16, 0.45);
+  background: rgba(20, 18, 16, 0.48);
   border: 1px solid var(--glass-border-soft);
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.12em;
+  font-size: 11.5px;
+  letter-spacing: 0.08em;
   color: var(--ink-3);
 }
 
@@ -1295,12 +1229,12 @@ code {
 }
 
 /* ==========================================================================
-   ACT 03 · WARM HUMANISTIC 3-LINE MANIFESTO (ZERO ORBS)
+   ACT 03 · 3-LINE HUMANISTIC MANIFESTO (ZERO ORBS)
    ========================================================================== */
 
 #act-03 {
   position: relative;
-  min-height: 92svh;
+  min-height: 90svh;
   padding: clamp(96px, 15vh, 172px) clamp(20px, 5vw, 68px);
   display: flex;
   align-items: center;
@@ -1326,7 +1260,7 @@ code {
   margin: 0;
   font-size: clamp(28px, 4.8vw, 68px);
   font-weight: 400;
-  line-height: 1.14;
+  line-height: 1.15;
   letter-spacing: -0.026em;
   color: var(--ink);
   text-wrap: balance;
@@ -1346,7 +1280,7 @@ code {
 }
 
 /* ==========================================================================
-   ACT 04 · 4-ACT SUNLIT STICKY WORKFLOW STAGE (RIGHT 112px CLEARANCE)
+   ACT 04 · 4-STEP STICKY WORKFLOW STAGE (RIGHT 112px CLEARANCE)
    ========================================================================== */
 
 #act-04 {
@@ -1361,7 +1295,7 @@ code {
   z-index: 0;
   background:
     radial-gradient(56% 32% at 68% 24%, var(--sun-gold-glow), transparent 70%),
-    radial-gradient(48% 28% at 32% 62%, var(--daylight-mist), transparent 72%),
+    radial-gradient(48% 28% at 32% 62%, var(--moon-mist), transparent 72%),
     radial-gradient(52% 28% at 64% 84%, var(--sun-peach-glow), transparent 70%);
 }
 
@@ -1437,13 +1371,11 @@ code {
   position: absolute;
   inset: 0;
   opacity: 0;
-  filter: blur(4px);
-  transform: translateY(10px);
+  transform: translateY(8px);
   pointer-events: none;
   transition:
-    opacity 0.34s var(--ease-out-expo),
-    filter 0.34s var(--ease-out-expo),
-    transform 0.34s var(--ease-out-expo);
+    opacity 0.28s var(--ease-out-expo),
+    transform 0.28s var(--ease-out-expo);
 }
 
 #act-04[data-active-step="1"] .workflow-copy-card[data-step-copy="1"],
@@ -1451,16 +1383,14 @@ code {
 #act-04[data-active-step="3"] .workflow-copy-card[data-step-copy="3"],
 #act-04[data-active-step="4"] .workflow-copy-card[data-step-copy="4"] {
   opacity: 1;
-  filter: blur(0px);
   transform: translateY(0);
   pointer-events: auto;
 }
 
 .copy-kicker {
   display: inline-block;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.14em;
+  font-size: 12px;
+  letter-spacing: 0.08em;
   color: var(--sun-gold);
   margin-bottom: 10px;
 }
@@ -1469,7 +1399,7 @@ code {
   margin: 0 0 14px;
   font-size: clamp(26px, 2.7vw, 40px);
   font-weight: 400;
-  line-height: 1.12;
+  line-height: 1.14;
   letter-spacing: -0.024em;
   text-wrap: balance;
 }
@@ -1477,7 +1407,7 @@ code {
 .copy-desc {
   margin: 0 0 18px;
   font-size: 14.5px;
-  line-height: 1.72;
+  line-height: 1.74;
   color: var(--ink-2);
 }
 
@@ -1488,8 +1418,7 @@ code {
 }
 
 .copy-meta-row span {
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
   color: var(--ink-2);
   padding: 5px 11px;
   border-radius: 999px;
@@ -1497,7 +1426,6 @@ code {
   border: 1px solid var(--glass-border-soft);
 }
 
-/* Right 60%: Pure Unobstructed Optical Glass Stage Deck */
 .workflow-stage-deck {
   position: relative;
   width: 100%;
@@ -1555,7 +1483,6 @@ code {
   cursor: zoom-in;
 }
 
-/* Ultra-gentle diagonal sunlit glass sheen on Step 1 */
 .sunlight-sweep {
   position: absolute;
   inset: 0;
@@ -1577,7 +1504,6 @@ code {
   100% { transform: translateX(120%); }
 }
 
-/* Step 3 Clean Subtoggle */
 .step3-toolbar {
   display: flex;
   justify-content: flex-end;
@@ -1627,7 +1553,7 @@ code {
 .workflow-panel[data-step="3"]:has([data-step3-mode="lock"].is-active) .step3-view-lock { opacity: 1; pointer-events: auto; }
 .workflow-panel[data-step="3"]:has([data-step3-mode="lock"].is-active) .step3-view-mix { opacity: 0; pointer-events: none; }
 
-/* Step 4 Warm Golden Hour 3:4 Comparator */
+/* Step 4 3:4 Stage Violin Comparator */
 .step4-studio-grid {
   display: grid;
   grid-template-columns: minmax(0, 0.88fr) minmax(0, 1.12fr);
@@ -1660,7 +1586,6 @@ code {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center 26%;
   pointer-events: none;
 }
 
@@ -1715,7 +1640,7 @@ code {
   z-index: 4;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(18, 16, 14, 0.62);
+  background: rgba(18, 16, 14, 0.64);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--glass-border-soft);
@@ -1806,7 +1731,7 @@ code {
   bottom: 10px;
   padding: 5px 11px;
   border-radius: 999px;
-  background: rgba(18, 16, 14, 0.74);
+  background: rgba(18, 16, 14, 0.76);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--glass-border-soft);
@@ -1856,12 +1781,12 @@ code {
 .compare-tech-note {
   margin: 2px 0 0;
   font-size: 12px;
-  line-height: 1.6;
+  line-height: 1.62;
   color: var(--ink-3);
 }
 
 /* ==========================================================================
-   ACT 05 · WARM LIFE & CREATION 3-COLUMN GALLERY (ZERO ORBS)
+   ACT 05 · LIGHT & SHADOW 3-COLUMN GALLERY (STAGE + UI, ZERO ORBS)
    ========================================================================== */
 
 #act-05 {
@@ -1916,13 +1841,14 @@ code {
   overflow: hidden;
   background: #171513;
   border: 1px solid var(--glass-border-soft);
-  box-shadow: 0 20px 52px rgba(8, 6, 4, 0.45);
+  box-shadow: 0 20px 52px rgba(8, 6, 4, 0.48);
   cursor: zoom-in;
   transition: border-color 0.3s ease, transform 0.38s var(--ease-out-expo);
 }
 
-.ribbon-card.ratio-2x3   { aspect-ratio: 2 / 3; }
-.ribbon-card.ratio-3x2   { aspect-ratio: 3 / 2; }
+.ribbon-card.ratio-3x4   { aspect-ratio: 3 / 4; }
+.ribbon-card.ratio-4x3   { aspect-ratio: 4 / 3; }
+.ribbon-card.ratio-16x9  { aspect-ratio: 16 / 9; }
 .ribbon-card.ratio-16x10 { aspect-ratio: 16 / 10; }
 
 .ribbon-card img {
@@ -1947,7 +1873,7 @@ code {
   bottom: 12px;
   padding: 5px 11px;
   border-radius: 999px;
-  background: rgba(18, 16, 14, 0.66);
+  background: rgba(18, 16, 14, 0.68);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--glass-border-soft);
@@ -1957,7 +1883,7 @@ code {
 }
 
 /* ==========================================================================
-   ACT 06 · 5-CORE CAPABILITIES GIANT LIST + 2D SPRING PREVIEW (PURE WHITE)
+   ACT 06 · 5 COMMON CAPABILITIES GIANT LIST + 2D SPRING PREVIEW
    ========================================================================== */
 
 #act-06 {
@@ -1996,8 +1922,7 @@ code {
 
 .features-hint {
   margin: 0;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--ink-3);
 }
 
@@ -2024,7 +1949,7 @@ code {
 .feature-title-group {
   display: flex;
   align-items: baseline;
-  gap: clamp(12px, 1.8vw, 24px);
+  gap: clamp(12px, 1.8vw, 22px);
   flex-wrap: wrap;
 }
 
@@ -2043,12 +1968,14 @@ code {
   transition: color 0.28s ease, transform 0.36s var(--ease-out-expo);
 }
 
-.feature-en {
-  font-family: var(--font-mono);
-  font-size: clamp(11px, 0.95vw, 13px);
-  letter-spacing: 0.08em;
+.feature-pill-note {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--glass-fill);
+  border: 1px solid var(--glass-border-soft);
   color: var(--ink-3);
-  text-transform: uppercase;
+  transition: color 0.25s ease, border-color 0.25s ease;
 }
 
 .feature-right-group {
@@ -2092,6 +2019,12 @@ code {
   transform: translateX(6px);
 }
 
+.feature-row:hover .feature-pill-note,
+.feature-row.is-active .feature-pill-note {
+  color: var(--sun-peach);
+  border-color: rgba(244, 184, 118, 0.34);
+}
+
 .feature-row:hover .feature-brief,
 .feature-row.is-active .feature-brief {
   color: var(--ink-2);
@@ -2113,7 +2046,6 @@ code {
   transform: rotate(90deg);
 }
 
-/* Mobile Accordion Drawer */
 .feature-inline-drawer {
   display: grid;
   grid-template-rows: 0fr;
@@ -2147,9 +2079,7 @@ code {
 
 .drawer-badge {
   display: inline-block;
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.1em;
+  font-size: 11.5px;
   color: var(--sun-gold);
   margin-bottom: 8px;
 }
@@ -2161,7 +2091,6 @@ code {
   color: var(--ink-2);
 }
 
-/* Desktop 2D Spring Floating Optical Glass Preview (z-index: 40) */
 #feature-float-preview {
   position: fixed;
   top: 0;
@@ -2171,7 +2100,7 @@ code {
   border-radius: 22px;
   overflow: hidden;
   pointer-events: none;
-  background: rgba(22, 20, 18, 0.84);
+  background: rgba(22, 20, 18, 0.86);
   backdrop-filter: blur(22px) saturate(140%);
   -webkit-backdrop-filter: blur(22px) saturate(140%);
   border: 1px solid var(--glass-border);
@@ -2209,13 +2138,11 @@ code {
   top: 10px;
   padding: 4px 10px;
   border-radius: 999px;
-  background: rgba(18, 16, 14, 0.78);
+  background: rgba(18, 16, 14, 0.80);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--glass-border-soft);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  font-size: 11px;
   color: var(--sun-peach);
 }
 
@@ -2223,12 +2150,12 @@ code {
   margin: 0;
   padding: 12px 14px;
   font-size: 12.5px;
-  line-height: 1.5;
+  line-height: 1.52;
   color: var(--ink-2);
 }
 
 /* ==========================================================================
-   ACT 07 · MINIMAL WARM FROSTED FOUNDATION (SINGLE GLASS LAYER, 3 TABS)
+   ACT 07 · INSTALL & RUN FOUNDATION (SINGLE GLASS LAYER, 3 TABS)
    ========================================================================== */
 
 #act-07 {
@@ -2246,7 +2173,6 @@ code {
   margin-bottom: 36px;
 }
 
-/* Single translucent frosted container — zero nested card clutter */
 .spec-glass-deck {
   border-radius: 28px;
   background: var(--glass-fill);
@@ -2308,9 +2234,9 @@ code {
 
 .panel-badge {
   display: inline-block;
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.14em;
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
   color: var(--sun-gold);
   margin-bottom: 6px;
 }
@@ -2320,7 +2246,7 @@ code {
   font-size: clamp(18px, 2vw, 24px);
   font-weight: 480;
   letter-spacing: -0.018em;
-  line-height: 1.3;
+  line-height: 1.32;
 }
 
 .onboarding-top {
@@ -2420,9 +2346,8 @@ code {
 }
 
 .demo-step-num {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
-  letter-spacing: 0.1em;
+  font-size: 11px;
+  letter-spacing: 0.06em;
   color: var(--ink-3);
 }
 
@@ -2435,11 +2360,10 @@ code {
 .demo-step-item p {
   margin: 0;
   font-size: 13px;
-  line-height: 1.62;
+  line-height: 1.64;
   color: var(--ink-2);
 }
 
-/* Full-width Clean 5-CLI Table */
 .cli-table-wrap {
   width: 100%;
   overflow-x: auto;
@@ -2460,10 +2384,9 @@ code {
 }
 
 .cli-truth-table th {
-  font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 500;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.04em;
   color: var(--ink-3);
   white-space: nowrap;
 }
@@ -2541,11 +2464,10 @@ code {
 .spec-ui-notes p {
   margin: 0;
   font-size: 13.2px;
-  line-height: 1.64;
+  line-height: 1.66;
   color: var(--ink-2);
 }
 
-/* Tab 2 · Living Skills Two Open Columns */
 .skills-pillars-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -2566,7 +2488,7 @@ code {
 .arch-copy {
   margin: 0;
   font-size: 13.5px;
-  line-height: 1.68;
+  line-height: 1.7;
   color: var(--ink-2);
 }
 
@@ -2585,9 +2507,8 @@ code {
   border-radius: 12px;
   background: rgba(18, 16, 14, 0.44);
   border: 1px solid rgba(255, 250, 244, 0.10);
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
+  font-size: 12px;
+  line-height: 1.55;
   color: var(--ink-2);
   transition: border-color 0.26s ease, color 0.26s ease;
 }
@@ -2618,7 +2539,6 @@ code {
   transition: width 0.32s var(--ease-out-expo);
 }
 
-/* Tab 3 · Honest Boundaries & 63/63 Baseline */
 .trust-split-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
@@ -2637,7 +2557,7 @@ code {
   flex-direction: column;
   gap: 11px;
   font-size: 13.2px;
-  line-height: 1.64;
+  line-height: 1.66;
   color: var(--ink-2);
 }
 
@@ -2739,8 +2659,7 @@ code {
 }
 
 .trust-engineering-chips span {
-  font-family: var(--font-mono);
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--ink-2);
   padding: 5px 10px;
   border-radius: 999px;
@@ -2828,17 +2747,16 @@ code {
 }
 
 .duality-kicker {
-  font-family: var(--font-mono);
-  font-size: 11px;
-  letter-spacing: 0.16em;
+  font-size: 11.5px;
+  letter-spacing: 0.12em;
   color: var(--ink-3);
 }
 
 .duality-en {
   margin: 0;
-  font-size: clamp(16px, 1.55vw, 22px);
-  font-weight: 420;
-  letter-spacing: -0.02em;
+  font-size: clamp(17px, 1.6vw, 23px);
+  font-weight: 450;
+  letter-spacing: -0.015em;
   color: var(--ink);
 }
 
@@ -2857,7 +2775,7 @@ code {
   margin: 0 auto;
   padding: 22px 24px 20px;
   border-radius: 26px;
-  background: rgba(20, 18, 16, 0.70);
+  background: rgba(20, 18, 16, 0.72);
   backdrop-filter: blur(22px) saturate(140%);
   -webkit-backdrop-filter: blur(22px) saturate(140%);
   border: 1px solid var(--glass-border);
@@ -2931,7 +2849,6 @@ code {
   color: var(--ink);
 }
 
-/* Pure Neutral Warm-White Blurred Bottom Reflection (Zero Purple!) */
 .footer-giant-ghost {
   position: relative;
   z-index: 1;
@@ -3170,7 +3087,6 @@ code {
 }
 
 @media (max-width: 900px) {
-  /* Act 02 stack */
   .whatis-grid {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -3178,7 +3094,6 @@ code {
     min-height: 280px;
   }
 
-  /* Act 04 clean 4-card vertical storyboard on mobile */
   #act-04 {
     height: auto;
     padding: 64px 16px;
@@ -3238,7 +3153,6 @@ code {
     max-width: 100%;
   }
 
-  /* Act 05 clean 2-col ribbon on mobile */
   .ribbon-stage {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -3251,7 +3165,6 @@ code {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  /* Act 06 accordion mode */
   #feature-float-preview {
     display: none;
   }
@@ -3262,7 +3175,6 @@ code {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  /* Act 07 single-column stack */
   .cli-demo-steps,
   .skills-pillars-grid,
   .trust-split-grid,
@@ -3307,34 +3219,46 @@ code {
   }
 
   #act-01 {
-    padding: 72px 14px 36px;
+    min-height: auto;
+    padding: 76px 14px 44px;
   }
-  .hero-glass-frame {
-    height: clamp(560px, 82svh, 680px);
-    border-radius: 26px;
+  .hero-stage-wing {
+    background-size: auto 92%;
+    filter: blur(7px) saturate(1.05);
+    opacity: 0.46;
   }
-  .hero-warm-photo {
-    object-position: center 22%;
+  .hero-stage-left {
+    background-position: -195px 26%;
   }
-  .hero-overlay-copy {
-    padding: 24px 16px 80px;
+  .hero-stage-right {
+    background-position: calc(100% + 195px) 26%;
   }
   .hero-title {
-    font-size: clamp(30px, 8.6vw, 40px);
+    font-size: clamp(28px, 8.6vw, 38px);
   }
   .hero-lead {
     font-size: 13.5px;
-    margin-bottom: 18px;
+    margin-bottom: 16px;
   }
   .hero-actions {
     width: 100%;
     flex-direction: column;
   }
-  .hero-actions .btn-hero-lg {
+  .hero-actions .btn-hero-md {
     width: 100%;
+    height: 46px;
+  }
+  .hero-glass-frame {
+    max-height: none;
+    border-radius: 18px;
+  }
+  .hero-canvas-expand {
+    top: 8px;
+    right: 8px;
+    padding: 4px 9px;
+    font-size: 10px;
   }
 
-  /* Hide middots on narrow screens so zero orphaned dots appear on line wrap */
   .truth-sep {
     display: none;
   }
@@ -3344,7 +3268,7 @@ code {
   .platform-truth li:not(.truth-sep) {
     padding: 3px 9px;
     border-radius: 999px;
-    background: rgba(18, 16, 14, 0.45);
+    background: rgba(18, 16, 14, 0.54);
     border: 1px solid rgba(255, 250, 244, 0.14);
     font-size: 10.5px;
   }
@@ -3368,7 +3292,10 @@ code {
   }
 
   .feature-giant-name {
-    font-size: clamp(24px, 7.6vw, 36px);
+    font-size: clamp(24px, 7.4vw, 34px);
+  }
+  .feature-pill-note {
+    display: none;
   }
   .feature-trigger {
     width: 40px;

@@ -1,17 +1,17 @@
 /**
- * Anvel Independent Official Website (V3) — Warm Humanist Optical & Kinetic Engine
+ * Anvel Independent Official Website (V4) — Light & Dark Stage Optical Engine
  * Pure native ES Module · Zero external dependencies · HTTP & file:// safe (0 CORS)
  *
  * Aesthetic & Architecture:
- *  - Warm darkroom daylight optics (zero neon cyan/purple)
+ *  - Angel x Devil stage atmosphere (zero neon cyan/purple)
  *  - Single low-overhead background canvas (#orbs-canvas, z-index: 4, always behind text)
- *  - Restrained blown-crystal memory orbs appearing ONLY twice across the 8 acts:
+ *  - Restrained blown-crystal orbs appearing ONLY twice across the 8 acts:
  *      1) Act 02 (#whatis-orb-zone): 7 calm crystal orbs (orderly vault <-> warm-white silk links)
- *      2) Act 08 (#footer-orb-anchor): 12 serene crystal memory orbs + golden sunset aura
+ *      2) Act 08 (#footer-orb-anchor): 12 serene crystal orbs + warm golden halo
  *    Everywhere else (Act 01 Hero, Act 03–07) cleanly fades to alpha = 0 & idles canvas work.
- *  - Full 8-act orchestration: Preloader, Warm Glass Hero Toggle, Dual-Core Morph,
- *    Manifesto Blur-Resolve, Sticky 4-Step Workflow Stage + Compare Slider, 3-Column Gallery,
- *    2D Spring Feature Preview / Mobile Accordion, 3-Tab Foundation Demos, Modals & Hooks.
+ *  - Full 8-act orchestration: Preloader, Dual-Wing Stage Hero Parallax + Glass Canvas Glare,
+ *    Dual-Core Morph, Manifesto Blur-Resolve, Sticky 4-Step Workflow Stage + Compare Slider,
+ *    3-Column Gallery, 2D Spring Feature Preview / Mobile Accordion, 3-Tab Demos, Modals & Hooks.
  */
 
 const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
@@ -33,12 +33,11 @@ const $$ = (sel, root = document) =>
    ========================================================================== */
 
 const ORB_ASSET_PATHS = [
-  './assets/life-smile.jpg',   // 0: Golden-hour backlit warm smile
-  './assets/life-desk.jpg',    // 1: Morning sunlit desk, book, croissant & flowers
-  './assets/life-laugh.jpg',   // 2: Forest sunlight straw-hat laughter
-  './assets/life-friends.jpg', // 3: Two friends laughing in warm sun
-  './assets/life-sea.jpg',     // 4: Greek golden sunset sea shimmer
-  './assets/life-flowers.jpg', // 5: Honey-gold sunset bokeh & warm orange dahlias
+  './assets/stage-angel-violin.jpg',  // 0: White lace & crystal violin in warm gold backlight
+  './assets/stage-devil-rose.jpg',    // 1: Black velvet & crimson rose with amber rim light
+  './assets/stage-chess-duet.jpg',    // 2: Dark vs light across vintage chess table
+  './assets/stage-heaven-stair.jpg',  // 3: Warm glowing stairway & black/white feathers
+  './assets/stage-piano-feather.jpg', // 4: Crimson rose & white feather on grand piano keys
 ];
 
 const ORB_POOL_COUNT = 12; // 7 used in Act 02, all 12 in Act 08 Footer
@@ -109,7 +108,6 @@ const state = {
   scrollY: window.scrollY || window.pageYOffset || 0,
   smoothY: window.scrollY || window.pageYOffset || 0,
   activeAct: '01',
-  heroView: 'warm',  // 'warm' | 'canvas'
   coreMode: 'vault', // 'vault' | 'canvas'
   coreMorph: 0,      // 0 = vault, 1 = canvas
   activeStep: 1,     // 1..4 (Act 04)
@@ -135,6 +133,10 @@ const state = {
   heroGlareY: 50,
   heroTargetGlareX: 50,
   heroTargetGlareY: 50,
+  stageWingX: 0,
+  stageWingY: 0,
+  stageTargetWingX: 0,
+  stageTargetWingY: 0,
   act02Presence: 0,
   act08Presence: 0,
   lastOrbZone: 'none', // 'none' | '02' | '08'
@@ -175,12 +177,10 @@ function collectDOM() {
     '08': $('#act-08'),
   };
 
-  // Act 01 Hero Glass Frame & Warm/Canvas Toggle
+  // Act 01 Hero Glass Frame & Split Dual-Wing Blurred Backdrop
   dom.heroGlassFrame = $('#hero-glass-frame') || $('#hero-stage-3d');
-  dom.heroViewToggle = $('#hero-view-toggle');
-  dom.heroViewBtns = dom.heroViewToggle
-    ? $$('[data-hero-view]', dom.heroViewToggle)
-    : $$('button[data-hero-view]');
+  dom.heroStageLeft = $('#hero-stage-left');
+  dom.heroStageRight = $('#hero-stage-right');
 
   // Act 02 Dual-Core Definition
   dom.whatisCoreTabs = $('#whatis-core-tabs');
@@ -349,8 +349,8 @@ function renderCrystalOrbSprite(img, spriteIndex) {
     const coverScale = (R * 2 * 1.14) / Math.min(iw, ih);
     const dw = iw * coverScale;
     const dh = ih * coverScale;
-    const isPortrait = spriteIndex === 0 || spriteIndex === 2 || spriteIndex === 3;
-    const yBias = isPortrait ? -R * 0.06 : 0;
+    const isPortrait = spriteIndex === 0 || spriteIndex === 1 || spriteIndex === 2;
+    const yBias = isPortrait ? -R * 0.08 : 0;
     ctx.drawImage(img, C - dw * 0.5, C - dh * 0.5 + yBias, dw, dh);
   } else {
     // Soft warm champagne-to-terracotta fallback before photo loads
@@ -990,84 +990,45 @@ function initPreloader() {
 }
 
 /* ==========================================================================
-   MODULE 3: Act 01 Warm Glass Hero (View Toggle & Subtle Optical Glare)
+   MODULE 3: Act 01 Dual-Wing Stage Parallax & Optical Glass Canvas Glare
    ========================================================================== */
 
-function setHeroView(view) {
-  const normalized = view === 'canvas' ? 'canvas' : 'warm';
-  state.heroView = normalized;
-
-  if (dom.acts['01']) {
-    dom.acts['01'].setAttribute('data-hero-view', normalized);
-    dom.acts['01'].setAttribute('data-active-hero-view', normalized);
-  }
-  if (dom.heroGlassFrame) {
-    dom.heroGlassFrame.setAttribute('data-hero-view', normalized);
-    dom.heroGlassFrame.setAttribute('data-active-hero-view', normalized);
-    dom.heroGlassFrame.classList.toggle('is-canvas-view', normalized === 'canvas');
-    dom.heroGlassFrame.classList.toggle('is-warm-view', normalized === 'warm');
-  }
-
-  for (const btn of dom.heroViewBtns) {
-    const match = btn.dataset.heroView === normalized;
-    btn.classList.toggle('is-active', match);
-    if (btn.getAttribute('role') === 'tab') {
-      btn.setAttribute('aria-selected', String(match));
-    } else {
-      btn.setAttribute('aria-pressed', String(match));
-    }
-  }
-
-  // Toggle any paired media layers inside Act 01 cleanly without breaking CSS cross-fades
-  if (dom.acts['01']) {
-    for (const layer of $$(
-      '[data-hero-layer], [data-hero-panel], [data-hero-media], .hero-media-layer[data-view], .hero-view[data-view], .hero-layer[data-view]',
-      dom.acts['01']
-    )) {
-      const key =
-        layer.dataset.heroLayer ||
-        layer.dataset.heroPanel ||
-        layer.dataset.heroMedia ||
-        layer.dataset.view;
-      const match = key === normalized;
-      layer.classList.toggle('is-active', match);
-      layer.setAttribute('aria-hidden', String(!match));
-    }
-  }
-}
-
 function initAct01Hero() {
-  for (const btn of dom.heroViewBtns) {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      setHeroView(btn.dataset.heroView);
-    });
-  }
-
-  const initial =
-    dom.heroGlassFrame?.getAttribute('data-hero-view') ||
-    dom.acts['01']?.getAttribute('data-hero-view') ||
-    'warm';
-  setHeroView(initial);
-
-  // Subtle heavyweight optical glass glare & micro-tilt on pointer hover
   const hero = dom.acts['01'];
   const frame = dom.heroGlassFrame;
-  if (!hero || !frame) return;
+  if (!hero) return;
 
   hero.addEventListener(
     'pointermove',
     (e) => {
       if (state.reducedMotion || !state.desktopHover) return;
-      const rect = frame.getBoundingClientRect();
-      const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
-      const nx = clamp((e.clientX - cx) / Math.max(rect.width * 0.65, 260), -1, 1);
-      const ny = clamp((e.clientY - cy) / Math.max(rect.height * 0.65, 220), -1, 1);
-      state.heroTargetTiltX = -ny * 3.2;
-      state.heroTargetTiltY = nx * 4.0;
-      state.heroTargetGlareX = 50 + nx * 34;
-      state.heroTargetGlareY = 50 + ny * 34;
+      const heroRect = hero.getBoundingClientRect();
+      const hnx = clamp(
+        ((e.clientX - heroRect.left) / Math.max(heroRect.width, 1)) * 2 - 1,
+        -1,
+        1
+      );
+      const hny = clamp(
+        ((e.clientY - heroRect.top) / Math.max(heroRect.height, 1)) * 2 - 1,
+        -1,
+        1
+      );
+
+      // Ultra-subtle counter-direction depth parallax for left/right blurred stage wings (max ±8px)
+      state.stageTargetWingX = -hnx * 8;
+      state.stageTargetWingY = -hny * 5;
+
+      if (frame) {
+        const rect = frame.getBoundingClientRect();
+        const cx = rect.left + rect.width * 0.5;
+        const cy = rect.top + rect.height * 0.5;
+        const nx = clamp((e.clientX - cx) / Math.max(rect.width * 0.65, 260), -1, 1);
+        const ny = clamp((e.clientY - cy) / Math.max(rect.height * 0.65, 220), -1, 1);
+        state.heroTargetTiltX = -ny * 3.0;
+        state.heroTargetTiltY = nx * 3.8;
+        state.heroTargetGlareX = 50 + nx * 34;
+        state.heroTargetGlareY = 50 + ny * 34;
+      }
     },
     { passive: true }
   );
@@ -1079,6 +1040,8 @@ function initAct01Hero() {
       state.heroTargetTiltY = 0;
       state.heroTargetGlareX = 50;
       state.heroTargetGlareY = 50;
+      state.stageTargetWingX = 0;
+      state.stageTargetWingY = 0;
     },
     { passive: true }
   );
@@ -1086,24 +1049,44 @@ function initAct01Hero() {
 
 function updateHeroGlassOptics(dt) {
   const frame = dom.heroGlassFrame;
-  if (!frame) return;
-  if (state.reducedMotion) {
-    frame.style.setProperty('--tilt-x', '0deg');
-    frame.style.setProperty('--tilt-y', '0deg');
-    frame.style.setProperty('--glare-x', '50%');
-    frame.style.setProperty('--glare-y', '50%');
+  const leftWing = dom.heroStageLeft;
+  const rightWing = dom.heroStageRight;
+
+  if (state.reducedMotion || !state.desktopHover) {
+    if (frame) {
+      frame.style.setProperty('--tilt-x', '0deg');
+      frame.style.setProperty('--tilt-y', '0deg');
+      frame.style.setProperty('--glare-x', '50%');
+      frame.style.setProperty('--glare-y', '50%');
+    }
+    if (leftWing) leftWing.style.translate = '0px 0px';
+    if (rightWing) rightWing.style.translate = '0px 0px';
     return;
   }
-  const f = 1 - Math.exp(-7.5 * dt);
-  state.heroTiltX = lerp(state.heroTiltX, state.heroTargetTiltX, f);
-  state.heroTiltY = lerp(state.heroTiltY, state.heroTargetTiltY, f);
-  state.heroGlareX = lerp(state.heroGlareX, state.heroTargetGlareX, f);
-  state.heroGlareY = lerp(state.heroGlareY, state.heroTargetGlareY, f);
 
-  frame.style.setProperty('--tilt-x', `${state.heroTiltX.toFixed(2)}deg`);
-  frame.style.setProperty('--tilt-y', `${state.heroTiltY.toFixed(2)}deg`);
-  frame.style.setProperty('--glare-x', `${state.heroGlareX.toFixed(1)}%`);
-  frame.style.setProperty('--glare-y', `${state.heroGlareY.toFixed(1)}%`);
+  const f = 1 - Math.exp(-7.5 * dt);
+  if (frame) {
+    state.heroTiltX = lerp(state.heroTiltX, state.heroTargetTiltX, f);
+    state.heroTiltY = lerp(state.heroTiltY, state.heroTargetTiltY, f);
+    state.heroGlareX = lerp(state.heroGlareX, state.heroTargetGlareX, f);
+    state.heroGlareY = lerp(state.heroGlareY, state.heroTargetGlareY, f);
+
+    frame.style.setProperty('--tilt-x', `${state.heroTiltX.toFixed(2)}deg`);
+    frame.style.setProperty('--tilt-y', `${state.heroTiltY.toFixed(2)}deg`);
+    frame.style.setProperty('--glare-x', `${state.heroGlareX.toFixed(1)}%`);
+    frame.style.setProperty('--glare-y', `${state.heroGlareY.toFixed(1)}%`);
+  }
+
+  if (leftWing || rightWing) {
+    const wf = 1 - Math.exp(-6.5 * dt);
+    state.stageWingX = lerp(state.stageWingX, state.stageTargetWingX, wf);
+    state.stageWingY = lerp(state.stageWingY, state.stageTargetWingY, wf);
+    const tx = `${state.stageWingX.toFixed(2)}px`;
+    const ty = `${state.stageWingY.toFixed(2)}px`;
+    // Uses independent CSS translate so any CSS transform: scale(...) on blurred wings stays untouched
+    if (leftWing) leftWing.style.translate = `${tx} ${ty}`;
+    if (rightWing) rightWing.style.translate = `${tx} ${ty}`;
+  }
 }
 
 /* ==========================================================================
@@ -1540,17 +1523,17 @@ function initAct04Controls() {
       dom.btnCompareRing.classList.toggle('is-active', state.compareRingVisible);
       setElementLabelSafely(
         dom.btnCompareRing,
-        state.compareRingVisible ? '珊瑚红圈指引：显示' : '珊瑚红圈指引：隐藏'
+        state.compareRingVisible ? '红圈提示：显示' : '红圈提示：隐藏'
       );
     });
   }
 
-  // Local 2K / 4K GPU Offline Upscale Pill Toggle
+  // Local 2K / 4K Offline Upscale Pill Toggle
   if (dom.compareUpscalePill) {
     dom.compareUpscalePill.addEventListener('click', () => {
       state.upscaleMode = state.upscaleMode === '2k' ? '4k' : '2k';
       const is4k = state.upscaleMode === '4k';
-      const label = is4k ? '4K (4096px) · 4 级自愈超分' : '2K (2048px) · 离线 GPU 超分';
+      const label = is4k ? '4K (4096px) · 本机离线超分' : '2K (2048px) · 本机离线超分';
       setElementLabelSafely(dom.compareUpscalePill, label);
       dom.compareUpscalePill.setAttribute('data-upscale-mode', state.upscaleMode);
       dom.compareUpscalePill.classList.toggle('is-4k', is4k);
@@ -1864,7 +1847,7 @@ function initAct07SpecPanel() {
       btn.classList.add('is-running');
       dom.cliDemoSteps.classList.remove('is-done');
       dom.cliDemoSteps.classList.add('is-running');
-      setElementLabelSafely(btn, '正在执行一键接入演练…');
+      setElementLabelSafely(btn, '正在演练接入过程…');
 
       for (const item of items) {
         item.classList.remove('is-active', 'is-running', 'is-done');
@@ -1908,13 +1891,13 @@ function initAct07SpecPanel() {
           btn.classList.add('is-done');
           dom.cliDemoSteps.classList.remove('is-running');
           dom.cliDemoSteps.classList.add('is-done');
-          setElementLabelSafely(btn, '✓ 已完成一键接入 · 点击重播');
+          setElementLabelSafely(btn, '✓ 已走完接入过程 · 点我再看一遍');
         }, schedule[3])
       );
     });
   }
 
-  // Demo B: Cloud Hot-Sync + AUDITED_LOCAL_SCRIPT_IDS Whitelist Verification
+  // Demo B: Cloud Pull New Skills + Local Allowlist Verification
   if (dom.btnSkillHotSync && dom.skillHotSyncStatus) {
     dom.btnSkillHotSync.addEventListener('click', () => {
       clearTimerList(demoTimers.hotsync);
@@ -1925,14 +1908,14 @@ function initAct07SpecPanel() {
       btn.classList.add('is-running');
       status.classList.remove('is-done');
       status.classList.add('is-running');
-      status.textContent = '正在拉取云端声明式 Skill 清单（免升级客户端）…';
+      status.textContent = '正在从云端拉取最新技能清单（不用更新软件）…';
 
       const t1 = state.reducedMotion ? 80 : 520;
       const t2 = state.reducedMotion ? 160 : 1180;
 
       demoTimers.hotsync.push(
         window.setTimeout(() => {
-          status.textContent = '正在校验 AUDITED_LOCAL_SCRIPT_IDS 白名单与哈希指纹…';
+          status.textContent = '正在核对本地安全白名单与文件指纹…';
         }, t1)
       );
 
@@ -1942,13 +1925,13 @@ function initAct07SpecPanel() {
           btn.classList.add('is-done');
           status.classList.remove('is-running');
           status.classList.add('is-done');
-          status.textContent = '✓ 白名单校验通过 · 已热同步最新云端 Skill 清单（零客户端更新）';
+          status.textContent = '✓ 核对通过，最新技能清单已同步到本地（免更新软件）';
         }, t2)
       );
     });
   }
 
-  // Demo C: On-Demand Heavy Dependency Auto-Bootstrap + SHA-256 + GPU Cache
+  // Demo C: Auto-Download Heavy Dependencies + SHA-256 + Local Cache
   if (dom.btnSkillBootstrap && dom.skillBootstrapBar && dom.skillBootstrapStage) {
     dom.btnSkillBootstrap.addEventListener('click', () => {
       if (demoTimers.bootstrapRaf) {
@@ -1980,13 +1963,13 @@ function initAct07SpecPanel() {
         }
 
         if (pct < 44) {
-          stage.textContent = `按需拉取本地 4K 超分离线运行时 (~46MB)… ${pct}%`;
+          stage.textContent = `正在自动下载本机 4K 超分组件 (~46MB)… ${pct}%`;
         } else if (pct < 82) {
-          stage.textContent = `执行 SHA-256 完整性校验与模型权重解包… ${pct}%`;
+          stage.textContent = `正在校验文件完整性并自动解压… ${pct}%`;
         } else if (pct < 100) {
-          stage.textContent = `初始化 Metal / Vulkan GPU 加速缓存… ${pct}%`;
+          stage.textContent = `正在准备本机显卡加速缓存… ${pct}%`;
         } else {
-          stage.textContent = '✓ GPU 离线缓存就绪（4 级自愈已武装 · 后续永久离线）';
+          stage.textContent = '✓ 依赖已装好并缓存到本地，以后永远离线可用';
         }
 
         if (t < 1) {
@@ -2254,9 +2237,13 @@ function tick(now) {
   state.lastTime = now;
   state.elapsed += dt;
 
-  // Native scroll spring damping (zero wheel hijack)
+  // Native scroll spring damping (zero wheel hijack; snap on large anchor jumps)
   state.scrollY = window.scrollY || window.pageYOffset || 0;
-  if (state.reducedMotion || Math.abs(state.scrollY - state.smoothY) < 0.25) {
+  if (
+    state.reducedMotion ||
+    Math.abs(state.scrollY - state.smoothY) < 0.25 ||
+    Math.abs(state.scrollY - state.smoothY) > state.vh * 1.1
+  ) {
     state.smoothY = state.scrollY;
   } else {
     state.smoothY = lerp(state.smoothY, state.scrollY, 1 - Math.exp(-12 * dt));
@@ -2402,7 +2389,7 @@ function initGlobalListeners() {
    ========================================================================== */
 
 function exposeEngineAPI() {
-  window.ANVEL_ENGINE = {
+  const api = {
     getState() {
       return {
         ready: state.ready,
@@ -2410,7 +2397,6 @@ function exposeEngineAPI() {
         activeAct: state.activeAct,
         scrollY: Math.round(state.scrollY),
         smoothY: Math.round(state.smoothY),
-        heroView: state.heroView,
         coreMode: state.coreMode,
         activeStep: state.activeStep,
         step3Mode: state.step3Mode,
@@ -2429,7 +2415,6 @@ function exposeEngineAPI() {
       };
     },
     skipPreloader,
-    setHeroView,
     setCoreMode,
     jumpToStep,
     setStep3Mode,
@@ -2439,6 +2424,8 @@ function exposeEngineAPI() {
     closeModals,
     setCompareSplit,
   };
+  window.ANVEL_ENGINE = api;
+  window.__ANVEL_ENGINE__ = api;
 }
 
 /* ==========================================================================
