@@ -18,7 +18,7 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/heyMeons/meon-canvas/releases/latest">下载最新版本 (macOS / Windows)</a></strong>
+  <strong><a href="https://github.com/heyMeons/Anvel/releases/latest">下载最新版本 (macOS / Windows)</a></strong>
   &nbsp;·&nbsp;
   <a href="#核心工作流">核心工作流</a>
   &nbsp;·&nbsp;
@@ -39,8 +39,8 @@
 
 | 平台 | 安装产物 | 直达下载 |
 | --- | --- | --- |
-| **macOS** | `.dmg` 安装镜像（Apple Silicon / M 系列芯片） | **[下载 macOS .dmg](https://github.com/heyMeons/meon-canvas/releases/latest)** |
-| **Windows (x64)** | NSIS 安装包 `.exe` · 绿色便携版 `.exe` · 免安装 `.zip` | **[下载 Windows .exe / .zip](https://github.com/heyMeons/meon-canvas/releases/latest)** |
+| **macOS** | `.dmg` 安装镜像（Apple Silicon / M 系列芯片） | **[下载 macOS .dmg](https://github.com/heyMeons/Anvel/releases/latest)** |
+| **Windows (x64)** | NSIS 安装包 `.exe` · 绿色便携版 `.exe` · 免安装 `.zip` | **[下载 Windows .exe / .zip](https://github.com/heyMeons/Anvel/releases/latest)** |
 | **后续升级** | 跨平台轻量热更新包（`latest.json` + `.tar.gz`） | 客户端内自动检测、校验并一键重启升级（异常自动回退） |
 
 ---
@@ -275,7 +275,7 @@ npm run dev:desktop
 
 ### 推送新版本（GitHub Releases 自动热更新）
 
-1. 当前安装包内置默认更新源 `heyMeons/meon-canvas`（见 `package.json` 的 `meonUpdate.githubRepo`）。
+1. 当前安装包内置默认更新源 `heyMeons/Anvel`（见 `package.json` 的 `meonUpdate.githubRepo`）。
 2. 迭代发版时同步更新 `package.json` 的 `version`，并在根目录 `release-notes.json` 顶部追加面向用户的版本简介（含 `version / date / title / summary / highlights`），随后推送 `v*` 标签：
    ```bash
    git tag v1.20.0

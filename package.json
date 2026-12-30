@@ -4,17 +4,17 @@
   "description": "Anvel — 纯本地桌面端节点式 AI 图像创作无限画布（复用已有 Agent 会员账号，多项目管理与跨平台自动更新）",
   "author": "Meon",
   "license": "MIT",
-  "homepage": "https://github.com/heyMeons/meon-canvas",
+  "homepage": "https://github.com/heyMeons/Anvel",
   "repository": {
     "type": "git",
-    "url": "https://github.com/heyMeons/meon-canvas.git"
+    "url": "https://github.com/heyMeons/Anvel.git"
   },
   "private": true,
   "type": "module",
   "main": "desktop/boot.mjs",
   "meonUpdate": {
     "shellVersion": "1.0.0",
-    "githubRepo": "heyMeons/meon-canvas",
+    "githubRepo": "heyMeons/Anvel",
     "manifestUrl": ""
   },
   "scripts": {

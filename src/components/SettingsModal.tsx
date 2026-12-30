@@ -50,7 +50,7 @@ const LOCAL_RELEASE_NOTES: ReleaseNoteEntry[] = Array.isArray(releaseNotesData?.
   ? (releaseNotesData.releases as ReleaseNoteEntry[])
   : [];
 
-const GITHUB_REPO_URL = 'https://github.com/heyMeons/meon-canvas';
+const GITHUB_REPO_URL = 'https://github.com/heyMeons/Anvel';
 const BILIBILI_INSPIRATION_URL = 'https://www.bilibili.com/video/BV1h1kcBfEuJ/';
 
 function AngelHaloIcon({ size = 15 }: { size?: number }) {
@@ -350,7 +350,7 @@ export function SettingsModal() {
     updateStatus === 'shell-upgrade-required';
   const checkedAtText = formatCheckedTime(updateState?.lastCheckedAt);
   const releaseHref =
-    updateState?.releasePageUrl || 'https://github.com/heyMeons/meon-canvas/releases';
+    updateState?.releasePageUrl || 'https://github.com/heyMeons/Anvel/releases';
   const openExternal = (url: string) => {
     void desktopClient.openExternalUrl(url);
   };
@@ -1761,7 +1761,7 @@ export function SettingsModal() {
                           fontSize: 11.5,
                           fontFamily: 'ui-monospace, SFMono-Regular, monospace',
                         }}
-                        placeholder="heyMeons/meon-canvas 或 https://.../latest.json"
+                        placeholder="heyMeons/Anvel 或 https://.../latest.json"
                         value={updateSourceDraft}
                         onChange={(e) => setUpdateSourceDraft(e.target.value)}
                         onKeyDown={(e) => {

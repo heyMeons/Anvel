@@ -1,5 +1,14 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-30 15:00 — GitHub 仓库正式更名为 `heyMeons/Anvel` 并同步更新本地远端与全仓 7 处引用
+- **改动步骤**：
+  1. 通过 GitHub Web 仓库设置页将远端仓库正式由 `heyMeons/meon-canvas` 更名为 **`heyMeons/Anvel`**（`https://github.com/heyMeons/Anvel`），并通过截图与 `git ls-remote git@github.com:heyMeons/Anvel.git HEAD` 双重核验生效。
+  2. 将本地 `origin` 远端切换为 `git@github.com:heyMeons/Anvel.git`，并一次性同步更新全仓 7 个文件中的 21 处仓库地址（含客户端更新源、Skill jsDelivr 云端清单、本地超分运行时源、官网全部下载与源码入口、README 与单测）。
+  - **自主假设**：严格保留 `~/Documents/MeonCanvas`、`com.meon.canvas`、`meon-canvas-bundle-*.tar.gz` 与本地文件夹名不变以确保存量客户端升级与数据路径 100% 向后兼容；仅创建本地检查点提交，未自动 `git push` 触发远端变动。
+- **涉及范围**：`.git/config`、`package.json`、`README.md`、`site/index.html`、`src/components/SettingsModal.tsx`、`server/local-upscaler.mjs`、`server/skills.mjs`、`tests/updater.test.mjs`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `7deffb4`（本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：全仓 `rg "heyMeons/meon-canvas"`（除历史变更日志外）**0 残留**；TypeScript 类型检查与 `npm test` **63/63** 全通过。
+
 ## 2026-12-30 14:54 — V4.1 扩充 12 张零重复舞台素材、舒展首屏跨屏承接与全新编辑部尾屏重设计
 - **改动步骤**：
   1. **补齐 7 张全新不重复舞台二创图（总计 12/12 零重复）**：基于《来自天堂的魔鬼》舞台风格补充生成 7 张不重复画面——`stage-duet-silhouette.jpg`、`stage-crimson-mirror.jpg`、`stage-angel-wing-back.jpg`、`stage-devil-shadow-hand.jpg`、`stage-crystal-bow.jpg`、`stage-ivory-curtain.jpg`、`stage-candle-score.jpg`（豆包触发 7 天免费上限后自动无缝切换内置生图与本机 Codex CLI 完成），凑齐 12 张唯一舞台素材；升级 `site/engine.js` 为 `1:1` 映射（Act 02 七球 7/7 零重复，Footer 十二球 12/12 零重复）并重构 Act 05 为 15 张零重复电影长廊。

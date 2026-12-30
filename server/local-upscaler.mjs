@@ -11,7 +11,7 @@ export const REALESRGAN_RUNTIME_ID = 'realesrgan';
 export const REALESRGAN_VERSION = '2.0.0';
 export const REALESRGAN_LEGACY_VERSION = '0.2.5.0';
 
-const DEFAULT_RUNTIME_REPO = 'heyMeons/meon-canvas';
+const DEFAULT_RUNTIME_REPO = 'heyMeons/Anvel';
 const DEFAULT_RUNTIME_RELEASE_TAG = 'upscaler-runtime-v2';
 
 export const UPSCALE_MODELS = {

@@ -63,7 +63,7 @@ function resolveGithubRepoFromPackage() {
   } catch {
     // ignore
   }
-  return 'heyMeons/meon-canvas';
+  return 'heyMeons/Anvel';
 }
 
 export function getSkillCacheFilePath(overridePath = null) {

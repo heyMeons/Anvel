@@ -394,7 +394,7 @@ test('buildUpdateBundle embeds release-notes.json highlights & releaseHistory an
   const updatesDir = makeTempDir('meon-upd-hist-');
   try {
     const built = buildUpdateBundle({
-      repo: 'heyMeons/meon-canvas',
+      repo: 'heyMeons/Anvel',
       outDir,
     });
     assert.ok(Array.isArray(built.latestManifest.notes) && built.latestManifest.notes.length >= 3);
@@ -411,7 +411,7 @@ test('buildUpdateBundle embeds release-notes.json highlights & releaseHistory an
       currentVersion: '1.18.0',
       bundledVersion: '1.18.0',
       shellVersion: '1.0.0',
-      getSourceInput: () => 'heyMeons/meon-canvas',
+      getSourceInput: () => 'heyMeons/Anvel',
       getManifestUrl: () => 'https://example.test/latest.json',
       fetchImpl: async () =>
         new Response(JSON.stringify(built.latestManifest), {
