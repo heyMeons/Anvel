@@ -1,5 +1,11 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-31 02:15 — 发布 Anvel `v1.19.3`（更新版本日志并推送 `main` 与发版标签）
+- **改动步骤**：① 同步递增 `package.json` 与 `package-lock.json` 版本号至 `1.19.3`；② 在 `release-notes.json` 顶部追加 `1.19.3` 更新说明（聚焦新增「反推提示词」Skill、`image-to-prompt` 模式与长文本节点体验优化）；③ 构建测试通过后提交并推送 `origin/main` 与标签 `v1.19.3`，触发 GitHub Actions 构建跨平台热更新包与安装包。
+- **涉及范围**：`package.json`、`package-lock.json`、`release-notes.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `b1df737`；发布标签 `v1.19.3`（发版提交见最新 `git log -n 1`）。
+- **验证结果**：见下方本次构建、`npm test` 66/66 与 `git ls-remote` 远端核验记录。
+
 ## 2026-12-31 02:13 — 新增第 9 项官方内置 Skill「反推提示词」（`image-to-prompt` 模式）
 - **改动步骤**：
   1. 在 `skills-registry/manifest.json`（升至 `2026.12.31.1`）与 `server/skills.mjs` 注册第 9 项内置 Skill `reverse-prompt`（`mode: 'image-to-prompt'`，支持中/英语言与「穷尽全细节 / 分段精炼」两档），编写涵盖 7 大穷尽检查项（精确人数/主体与细节、前中后景、构图占比留白、镜头焦段机位景深、主/辅/点缀完整配色与色温明暗、光影氛围、画风媒介与材质）的反推指令与 JSON/纯文本双解析器（过滤 CLI 错误）。
