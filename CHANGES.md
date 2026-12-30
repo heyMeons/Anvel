@@ -1,5 +1,15 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-30 14:54 — V4.1 扩充 12 张零重复舞台素材、舒展首屏跨屏承接与全新编辑部尾屏重设计
+- **改动步骤**：
+  1. **补齐 7 张全新不重复舞台二创图（总计 12/12 零重复）**：基于《来自天堂的魔鬼》舞台风格补充生成 7 张不重复画面——`stage-duet-silhouette.jpg`、`stage-crimson-mirror.jpg`、`stage-angel-wing-back.jpg`、`stage-devil-shadow-hand.jpg`、`stage-crystal-bow.jpg`、`stage-ivory-curtain.jpg`、`stage-candle-score.jpg`（豆包触发 7 天免费上限后自动无缝切换内置生图与本机 Codex CLI 完成），凑齐 12 张唯一舞台素材；升级 `site/engine.js` 为 `1:1` 映射（Act 02 七球 7/7 零重复，Footer 十二球 12/12 零重复）并重构 Act 05 为 15 张零重复电影长廊。
+  2. **重构首屏 Hero 节奏与跨屏 APP 承接**：移除页面最顶部的「来自天堂的魔鬼」眉标与旧 Slogan「一面安静收藏，一面放手混搭。」；将双核心说明提炼放大为舒展两行主标题（「拿掉画布，它是完整的本地灵感库。 / 展开画布，它是自由混搭的 AI 工作台。」）并全面放宽标题、按钮与平台真话间距；解除实机 APP 画布硬限高，在 `1440×900` 首屏露出约 **`74.1%`（约 3/4）** 并平滑向下延伸承接第二屏。
+  3. **彻底推倒重设计 Act 08 最后一屏（Footer）并置底原视频**：废弃旧 Elva 居中挤叠布局与圆角按钮盒，改为非对称双栏编辑部收官——左栏开放排布标题、下载主次按钮与 Angel/Devil 极简注记，右栏 `#footer-orb-anchor` 舒展承载 12 颗零重复水晶球（球间最小净距 `>= 14px`，零文字遮挡）；下段细线分隔后将 B 站原舞台视频卡（`inspiration-video-cover.jpg` + `BV1h1kcBfEuJ`）直接展示于页面最底部作为灵感来源，并修正右下角尾栏换行孤点。
+  - **自主假设**：继续保留 `heyMeons/meon-canvas` 有效链接待 GitHub 远端改名 `Anvel` 后统一切换，保留 `anvel.meon.uno` 元信息预设；仅创建本地检查点提交，未 `git push`。
+- **涉及范围**：`site/index.html`、`site/styles.css`、`site/engine.js`、`site/assets/stage-{duet-silhouette,crimson-mirror,angel-wing-back,devil-shadow-hand,crystal-bow,ivory-curtain,candle-score}.jpg`（新增 7 张）、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `3cbd792`（本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`node --check site/engine.js` 0 语法错误；`npm test` **63/63** 全通过；无头 Chrome 双端（`1440×900` & `390×844`）复检 **37/37 `<img>` + 12/12 水晶球精灵全部就绪、0 破图、0 报错、0 404、0 横向溢出**，首屏 APP 实测露幅 `74.1%`，12 球星环与置底视频卡均目视确认无重叠。
+
 ## 2026-12-30 14:32 — V4《来自天堂的魔鬼》光暗双翼舞台美学重构、首屏直出实机画布与全站去 AI 味人话文案改写
 - **改动步骤**：
   1. **实勘原灵感舞台并二创 6 张光暗主题舞台图 + 对比图**：实看 B 站原灵感视频 `BV1h1kcBfEuJ`（《来自天堂的魔鬼》），提炼黑西装红玫瑰暗翼 vs 白蕾丝水晶提琴暖金白翼、象棋桌对峙、发光天梯与琴键玫瑰白羽 6 组核心意象，借本机 `doubao` CLI（Seedream 5.5 无水印）生成 6 张高一致性舞台二创图（`site/assets/stage-*.jpg`）及冷灰排练原片→暖金精修对比组（`stage-compare-{before,after}.jpg`，同步至 `docs/assets/03-compare-{before,after}.jpg`），清理全部旧版 `life-*.jpg`。

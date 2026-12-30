@@ -33,11 +33,18 @@ const $$ = (sel, root = document) =>
    ========================================================================== */
 
 const ORB_ASSET_PATHS = [
-  './assets/stage-angel-violin.jpg',  // 0: White lace & crystal violin in warm gold backlight
-  './assets/stage-devil-rose.jpg',    // 1: Black velvet & crimson rose with amber rim light
-  './assets/stage-chess-duet.jpg',    // 2: Dark vs light across vintage chess table
-  './assets/stage-heaven-stair.jpg',  // 3: Warm glowing stairway & black/white feathers
-  './assets/stage-piano-feather.jpg', // 4: Crimson rose & white feather on grand piano keys
+  './assets/stage-angel-violin.jpg',      // 0: White lace & crystal violin (portrait)
+  './assets/stage-devil-rose.jpg',        // 1: Black velvet & crimson rose (portrait)
+  './assets/stage-chess-duet.jpg',        // 2: Chess table duality (portrait duet)
+  './assets/stage-heaven-stair.jpg',      // 3: Warm glowing stairway & feathers (scene)
+  './assets/stage-piano-feather.jpg',     // 4: Crimson rose & white feather on piano (still life)
+  './assets/stage-duet-silhouette.jpg',   // 5: Back-to-back misty silhouette duet (portrait duet)
+  './assets/stage-crimson-mirror.jpg',    // 6: Backstage warm-lit mirror suit & feather (scene)
+  './assets/stage-angel-wing-back.jpg',   // 7: White-winged boy glancing back in backlight (portrait)
+  './assets/stage-devil-shadow-hand.jpg', // 8: Black sleeve silver ring holding white chess knight (still life)
+  './assets/stage-crystal-bow.jpg',       // 9: Transparent crystal violin & white lace refraction (still life)
+  './assets/stage-ivory-curtain.jpg',     // 10: Warm golden beam & flowing white theater curtain (scene)
+  './assets/stage-candle-score.jpg',      // 11: Carved stand, handwritten score, rose petals & feather (still life)
 ];
 
 const ORB_POOL_COUNT = 12; // 7 used in Act 02, all 12 in Act 08 Footer
@@ -69,22 +76,23 @@ const ACT02_CANVAS_ANCHORS = [
   { x: 0.72, y: 0.82, z: 0.14, r: 38 },
 ];
 
-// Balanced 12-orb golden-angle 3D layout for Act 08 Footer cluster (serene, non-crowded)
+// Airy 12-orb golden-balanced constellation for right-column #footer-orb-anchor (1 + 4 + 7, 14px+ gap)
 const FOOTER_CLUSTER_SLOTS = [
-  // Inner warm heart (4 orbs)
-  { x: -0.26, y: -0.20, z: 0.34, r: 50 },
-  { x: 0.28,  y: -0.14, z: 0.20, r: 46 },
-  { x: -0.18, y: 0.26,  z: 0.16, r: 48 },
-  { x: 0.24,  y: 0.28,  z: -0.12, r: 44 },
-  // Outer serene halo (8 orbs)
-  { x: -0.78, y: -0.34, z: -0.26, r: 38 },
-  { x: 0.02,  y: -0.66, z: -0.34, r: 40 },
-  { x: 0.76,  y: -0.36, z: 0.10,  r: 36 },
-  { x: 0.90,  y: 0.14,  z: -0.22, r: 42 },
-  { x: 0.66,  y: 0.60,  z: 0.24,  r: 38 },
-  { x: -0.02, y: 0.70,  z: -0.30, r: 40 },
-  { x: -0.68, y: 0.56,  z: 0.14,  r: 36 },
-  { x: -0.90, y: 0.10,  z: -0.20, r: 42 },
+  // Center focal orb (1)
+  { x: 0.000,  y: 0.000,  z: 0.22,  r: 44 },
+  // Inner staggered ring (4)
+  { x: 0.450,  y: 0.219,  z: 0.12,  r: 39 },
+  { x: -0.219, y: 0.450,  z: -0.10, r: 38 },
+  { x: -0.450, y: -0.219, z: 0.14,  r: 40 },
+  { x: 0.219,  y: -0.450, z: -0.08, r: 37 },
+  // Outer airy halo (7)
+  { x: 0.965,  y: -0.195, z: 0.08,  r: 36 },
+  { x: 0.720,  y: 0.680,  z: -0.16, r: 38 },
+  { x: 0.040,  y: 0.985,  z: 0.06,  r: 35 },
+  { x: -0.715, y: 0.685,  z: -0.18, r: 37 },
+  { x: -0.975, y: -0.060, z: 0.10,  r: 35 },
+  { x: -0.660, y: -0.735, z: -0.14, r: 39 },
+  { x: 0.340,  y: -0.925, z: 0.06,  r: 36 },
 ];
 
 /* ==========================================================================
@@ -349,8 +357,13 @@ function renderCrystalOrbSprite(img, spriteIndex) {
     const coverScale = (R * 2 * 1.14) / Math.min(iw, ih);
     const dw = iw * coverScale;
     const dh = ih * coverScale;
-    const isPortrait = spriteIndex === 0 || spriteIndex === 1 || spriteIndex === 2;
-    const yBias = isPortrait ? -R * 0.08 : 0;
+    const isPortrait =
+      spriteIndex === 0 ||
+      spriteIndex === 1 ||
+      spriteIndex === 2 ||
+      spriteIndex === 5 ||
+      spriteIndex === 7;
+    const yBias = isPortrait ? -R * 0.05 : 0;
     ctx.drawImage(img, C - dw * 0.5, C - dh * 0.5 + yBias, dw, dh);
   } else {
     // Soft warm champagne-to-terracotta fallback before photo loads
@@ -493,7 +506,7 @@ function initOrbs() {
       tradius: 40,
       alpha: 0,
       talpha: 0,
-      spriteIdx: i % ORB_ASSET_PATHS.length,
+      spriteIdx: i, // Strict 1:1 unique mapping (Act 02: 0..6, Act 08: 0..11)
       phase: i * 1.13 + 0.5,
       speed: 0.26 + (i % 4) * 0.06,
     });
@@ -548,8 +561,8 @@ function computeOrbEnvelopes() {
   const zone02 = dom.whatisOrbZone || dom.acts['02'];
   if (zone02) {
     const r = zone02.getBoundingClientRect();
-    // Stay strictly 0 while Hero fills the screen (r.top >= vh * 0.80)
-    const enter = smoothstep(vh * 0.80, vh * 0.34, r.top);
+    // Keep Hero & cross-fold APP window 100% orb-free until Act 02 genuinely enters
+    const enter = smoothstep(vh * 0.74, vh * 0.30, r.top);
     // Fade out cleanly before Act 03 manifesto enters reading focus
     const exit = smoothstep(vh * 0.16, vh * 0.66, r.bottom);
     p02 = enter * exit;
@@ -557,13 +570,15 @@ function computeOrbEnvelopes() {
   }
 
   let p08 = 0;
-  const act08 = dom.acts['08'];
-  if (act08) {
-    const r = act08.getBoundingClientRect();
-    const enter08 = smoothstep(vh * 0.88, vh * 0.40, r.top);
+  const anchor08 = dom.footerOrbAnchor || dom.acts['08'];
+  if (anchor08) {
+    const r = anchor08.getBoundingClientRect();
+    const enter08 = smoothstep(vh * 0.90, vh * 0.42, r.top);
     const maxScroll = Math.max(0, document.documentElement.scrollHeight - vh);
-    const nearBottom = maxScroll > 200 ? smoothstep(maxScroll - 180, maxScroll - 24, state.scrollY) : 0;
-    p08 = Math.max(enter08, r.top < vh * 0.85 ? nearBottom : 0);
+    const nearBottom =
+      maxScroll > 200 ? smoothstep(maxScroll - 220, maxScroll - 28, state.scrollY) : 0;
+    const visibleAtBottom = r.bottom > 24 && r.top < vh * 0.92;
+    p08 = visibleAtBottom ? Math.max(enter08, nearBottom) : enter08;
   }
 
   state.act02Presence = p02;
@@ -668,44 +683,63 @@ function updateOrbChoreography(dt, time) {
       }
     }
   } else {
-    // Act 08 Footer: 12 serene blown-crystal memory orbs centered on #footer-orb-anchor
-    let fx = vw * 0.5;
-    let fy = vh * 0.5;
+    // Act 08 Editorial Footer: 12 unique crystal orbs anchored squarely in right-column #footer-orb-anchor
+    let anchorLeft = isMobile ? vw * 0.05 : vw * 0.5;
+    let anchorW = isMobile ? vw * 0.9 : Math.min(vw * 0.44, 560);
+    let anchorH = isMobile ? 340 : 440;
+    let fx = anchorLeft + anchorW * 0.5;
+    let fy = vh * 0.48;
+
     if (dom.footerOrbAnchor) {
       const r = dom.footerOrbAnchor.getBoundingClientRect();
-      fx = r.left + r.width * 0.5;
-      fy = clamp(r.top + r.height * 0.5, vh * 0.24, vh * 0.78);
+      if (r.width > 60 && r.height > 60) {
+        anchorLeft = r.left;
+        anchorW = r.width;
+        anchorH = r.height;
+        fx = r.left + r.width * 0.5;
+        // Lock directly to #footer-orb-anchor's real center so scrolling to bottom video bar never jumps
+        fy = r.top + r.height * 0.5;
+      }
     } else if (dom.acts['08']) {
       const r = dom.acts['08'].getBoundingClientRect();
-      fx = vw * 0.5;
-      fy = clamp(r.top + r.height * 0.46, vh * 0.26, vh * 0.74);
+      fx = isMobile ? vw * 0.5 : vw * 0.72;
+      fy = r.top + Math.min(r.height * 0.38, 280);
     }
 
-    const clusterR = isMobile
-      ? Math.min(vw * 0.36, 148)
-      : Math.min(vw * 0.21, vh * 0.30, 224);
+    const clusterR = Math.min(anchorW * 0.42, anchorH * 0.44, 215);
+    const rxSpan = Math.min(anchorW * 0.42, clusterR * 1.18);
+    const rySpan = Math.min(anchorH * 0.41, clusterR * 0.96);
+    const rScale = clamp(Math.min(anchorW / 550, anchorH / 435), 0.54, 0.98);
+    const anchorRight = anchorLeft + anchorW;
 
-    // Ultra-calm meditative harmonic drift (zero wild bouncing)
-    const slowTurn = state.reducedMotion ? 0 : Math.sin(time * 0.16) * 0.12;
+    // Ultra-calm meditative harmonic breath (zero wild bouncing, zero left-column spillover)
+    const slowTurn = state.reducedMotion ? 0 : Math.sin(time * 0.14) * 0.07;
     const cosT = Math.cos(slowTurn);
     const sinT = Math.sin(slowTurn);
 
     for (let i = 0; i < ORB_POOL_COUNT; i++) {
       const orb = orbs[i];
       const slot = FOOTER_CLUSTER_SLOTS[i];
-      const rx = slot.x * cosT - slot.z * sinT * 0.35;
-      const rz = slot.x * sinT * 0.35 + slot.z * cosT;
+      const rx = slot.x * cosT - slot.z * sinT * 0.28;
+      const rz = slot.x * sinT * 0.28 + slot.z * cosT;
       const ry = slot.y;
 
-      const breathX = state.reducedMotion ? 0 : Math.cos(time * 0.32 + orb.phase) * 5 * vpScale;
-      const breathY = state.reducedMotion ? 0 : Math.sin(time * 0.28 + orb.phase) * 6 * vpScale;
-      const parX = pnx * (8 + rz * 12);
-      const parY = pny * (6 + rz * 10);
+      const breathX = state.reducedMotion ? 0 : Math.cos(time * 0.28 + orb.phase) * 3.6 * rScale;
+      const breathY = state.reducedMotion ? 0 : Math.sin(time * 0.24 + orb.phase) * 4.2 * rScale;
+      const parX = pnx * (5 + rz * 6);
+      const parY = pny * (4 + rz * 5);
 
-      orb.tx = fx + rx * clusterR + breathX + parX;
-      orb.ty = fy + ry * clusterR * 0.86 + breathY + parY;
+      const targetRadius = slot.r * rScale;
+      const rawX = fx + rx * rxSpan + breathX + parX;
+      // Strict horizontal guard: never spill left into editorial copy or clip right viewport edge
+      const safePad = targetRadius * 1.06 + 4;
+      orb.tx =
+        anchorW > safePad * 2
+          ? clamp(rawX, anchorLeft + safePad, anchorRight - safePad)
+          : fx;
+      orb.ty = fy + ry * rySpan + breathY + parY;
       orb.tz = rz;
-      orb.tradius = slot.r * (isMobile ? 0.62 : vpScale * 0.94);
+      orb.tradius = targetRadius;
       orb.talpha = p08 * 0.95;
     }
   }
@@ -817,19 +851,23 @@ function drawFooterGoldenAura(ctx, time) {
   const p08 = state.act08Presence;
   if (p08 < 0.02 || state.lastOrbZone !== '08') return;
 
-  let fx = state.vw * 0.5;
-  let fy = state.vh * 0.5;
+  let fx = state.vw * 0.72;
+  let fy = state.vh * 0.48;
+  let auraBase = Math.min(state.vw * 0.28, 300);
   if (dom.footerOrbAnchor) {
     const r = dom.footerOrbAnchor.getBoundingClientRect();
-    fx = r.left + r.width * 0.5;
-    fy = clamp(r.top + r.height * 0.5, state.vh * 0.24, state.vh * 0.78);
+    if (r.width > 60 && r.height > 60) {
+      fx = r.left + r.width * 0.5;
+      fy = r.top + r.height * 0.5;
+      auraBase = Math.min(r.width * 0.58, r.height * 0.66, 300);
+    }
   }
 
-  const breath = state.reducedMotion ? 1 : 1 + Math.sin(time * 0.45) * 0.06;
-  const radius = Math.min(state.vw * 0.36, 360) * breath;
+  const breath = state.reducedMotion ? 1 : 1 + Math.sin(time * 0.42) * 0.05;
+  const radius = auraBase * breath;
   const aura = ctx.createRadialGradient(fx, fy, 12, fx, fy, radius);
-  aura.addColorStop(0, `rgba(244, 184, 118, ${(0.18 * p08).toFixed(3)})`);
-  aura.addColorStop(0.45, `rgba(255, 214, 168, ${(0.08 * p08).toFixed(3)})`);
+  aura.addColorStop(0, `rgba(244, 184, 118, ${(0.17 * p08).toFixed(3)})`);
+  aura.addColorStop(0.48, `rgba(255, 214, 168, ${(0.07 * p08).toFixed(3)})`);
   aura.addColorStop(1, 'rgba(244, 184, 118, 0)');
 
   ctx.save();
