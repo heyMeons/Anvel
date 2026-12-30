@@ -523,6 +523,20 @@ export async function startDesktopServer({
             });
           }
           emitBoardsActivity();
+        } else if (data.source === 'reverse-prompt') {
+          if (data.reversePromptStatus === 'done') {
+            recordOutcome(normPath, rt.name, {
+              lastCompletedAt: new Date().toISOString(),
+              lastSummary: '提示词反推已完成',
+              lastError: null,
+            });
+          } else if (data.reversePromptStatus === 'error') {
+            recordOutcome(normPath, rt.name, {
+              lastFailedAt: new Date().toISOString(),
+              lastError: data.reversePromptError || '提示词反推失败',
+            });
+          }
+          emitBoardsActivity();
         }
         return;
       }
@@ -1557,6 +1571,35 @@ export async function startDesktopServer({
               nodeId: body.nodeId,
               provider: body.provider,
               model: body.model,
+            })
+          );
+          return;
+        }
+        if (pathname === '/api/skill/reverse-prompt') {
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+          sendJson(
+            req,
+            res,
+            200,
+            rt.analysisRunner.startReversePrompt({
+              skillNodeId: body.skillNodeId,
+              sourceNodeId: body.sourceNodeId || null,
+              outputNodeId: body.outputNodeId || null,
+              params: body.params || null,
+              provider: body.provider,
+              model: body.model,
+            })
+          );
+          return;
+        }
+        if (pathname === '/api/skill/reverse-prompt/cancel') {
+          const rt = resolveBoardRuntime(body.path || body.boardPath || null);
+          sendJson(
+            req,
+            res,
+            200,
+            rt.analysisRunner.cancelReversePrompt({
+              skillNodeId: body.skillNodeId,
             })
           );
           return;

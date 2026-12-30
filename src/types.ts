@@ -62,7 +62,7 @@ export interface SubjectDetectionState {
   updatedAt?: string;
 }
 
-export type SkillMode = 'local-script' | 'prompt' | 'analyze-then-generate';
+export type SkillMode = 'local-script' | 'prompt' | 'analyze-then-generate' | 'image-to-prompt';
 export type SkillCategory = 'repair' | 'enhance';
 
 export interface SkillParamSchema {
@@ -135,6 +135,8 @@ export interface PromptNodeData extends Record<string, unknown> {
   title: string;
   role: PromptRole;
   text: string;
+  /** True while an upstream `image-to-prompt` Skill is writing text into this node. */
+  generating?: boolean;
 }
 
 export interface ImageNodeData extends Record<string, unknown> {
@@ -200,6 +202,18 @@ export interface ImageAnalysis {
   legacy?: boolean;
 }
 
+export interface SkillReversePromptState {
+  status: 'idle' | 'running' | 'done' | 'error';
+  error?: string | null;
+  sourceNodeId?: string | null;
+  sourceAssetId?: string | null;
+  outputNodeId?: string | null;
+  text?: string | null;
+  engine?: string | null;
+  model?: string | null;
+  updatedAt?: string | null;
+}
+
 export interface SkillNodeData extends Record<string, unknown> {
   title: string;
   skillId: string;
@@ -211,6 +225,7 @@ export interface SkillNodeData extends Record<string, unknown> {
   installed?: boolean;
   skillDir?: string | null;
   supportsPersonSlot?: boolean;
+  reversePrompt?: SkillReversePromptState | null;
 }
 
 export type CanvasNode =

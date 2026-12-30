@@ -19,6 +19,15 @@ export function isSlotHandle(handle) {
   return typeof handle === 'string' && handle.startsWith(SLOT_HANDLE_PREFIX);
 }
 
+/** Whether a skill node takes an image in and outputs text to a `prompt` node (e.g. `reverse-prompt`). */
+export function isImageToPromptSkillNode(node) {
+  return Boolean(
+    node &&
+      node.type === 'skill' &&
+      (node.data?.mode === 'image-to-prompt' || node.data?.skillId === 'reverse-prompt')
+  );
+}
+
 /**
  * Determine expected handle channel ('prompt' | 'image') from handle id or node type.
  */
@@ -128,7 +137,13 @@ export function validateEdge(nodes, edges, candidate) {
     return { valid: false, reason: '不能将节点连接到自身' };
   }
   if (tgt.type === 'skill') {
-    return { valid: false, reason: 'Skill 节点只能向外连接到生图节点，不能被其他节点连入' };
+    if (!isImageToPromptSkillNode(tgt)) {
+      return { valid: false, reason: 'Skill 节点只能向外连接到生图节点，不能被其他节点连入' };
+    }
+    const inCh = getHandleChannel(candidate.sourceHandle, 'source', src.type);
+    if (inCh !== 'image' || isAnalysisHandle(candidate.sourceHandle)) {
+      return { valid: false, reason: '「反推提示词」左侧仅接受图片节点连入' };
+    }
   }
   const isPersonSlot =
     typeof candidate.targetHandle === 'string' &&
@@ -138,27 +153,41 @@ export function validateEdge(nodes, edges, candidate) {
     (src.data?.skillId === 'expression-adjust' || Boolean(src.data?.supportsPersonSlot));
 
   if (src.type === 'skill') {
-    if (tgt.type !== 'generate') {
-      return { valid: false, reason: 'Skill 节点只能连接到图片 / 生图节点' };
-    }
-    if (isSlotHandle(candidate.targetHandle) && !(isPersonSlot && skillSupportsPersonSlot)) {
-      return {
-        valid: false,
-        reason: skillSupportsPersonSlot
-          ? '请将此 Skill 连接到图片节点左侧主输入口，或「识别人物」的人物插槽'
-          : '请将 Skill 连接到图片节点左侧主输入口',
-      };
+    if (isImageToPromptSkillNode(src)) {
+      if (tgt.type !== 'prompt') {
+        return {
+          valid: false,
+          reason: '「反推提示词」仅向文本节点输出，请将图片连入其左侧端口',
+        };
+      }
+    } else {
+      if (tgt.type !== 'generate') {
+        return { valid: false, reason: 'Skill 节点只能连接到图片 / 生图节点' };
+      }
+      if (isSlotHandle(candidate.targetHandle) && !(isPersonSlot && skillSupportsPersonSlot)) {
+        return {
+          valid: false,
+          reason: skillSupportsPersonSlot
+            ? '请将此 Skill 连接到图片节点左侧主输入口，或「识别人物」的人物插槽'
+            : '请将 Skill 连接到图片节点左侧主输入口',
+        };
+      }
     }
   }
 
   const srcChannel = getHandleChannel(candidate.sourceHandle, 'source', src.type);
-  const tgtChannel = getHandleChannel(candidate.targetHandle, 'target', tgt.type);
+  const tgtChannel =
+    tgt.type === 'skill' && isImageToPromptSkillNode(tgt)
+      ? 'image'
+      : getHandleChannel(candidate.targetHandle, 'target', tgt.type);
 
   if (!srcChannel || !tgtChannel) {
     return { valid: false, reason: '无法识别连接端口类型' };
   }
   const allowSkillOnPersonSlot = srcChannel === 'skill' && isPersonSlot && skillSupportsPersonSlot;
-  if (!allowSkillOnPersonSlot && tgtChannel !== 'any' && srcChannel !== tgtChannel) {
+  const allowImageToPromptOutput =
+    isImageToPromptSkillNode(src) && tgt.type === 'prompt' && tgtChannel === 'prompt';
+  if (!allowSkillOnPersonSlot && !allowImageToPromptOutput && tgtChannel !== 'any' && srcChannel !== tgtChannel) {
     return {
       valid: false,
       reason: `端口类型不匹配：${srcChannel === 'prompt' ? '提示词' : '图片'}输出不能连接到${tgtChannel === 'prompt' ? '提示词' : '图片'}输入`,
@@ -443,7 +472,11 @@ export function resolveGenerateInputs(nodes, edges, generateNodeId, assetResolve
 
   // Resolve connected Skill nodes (`skill` -> `generate`, including optional person-slot bindings)
   const allSkillEdges = edges
-    .filter((e) => e.target === generateNodeId && nodeMap.get(e.source)?.type === 'skill')
+    .filter((e) => {
+      if (e.target !== generateNodeId) return false;
+      const src = nodeMap.get(e.source);
+      return src?.type === 'skill' && !isImageToPromptSkillNode(src);
+    })
     .map((e) => ({ edge: e, sourceNode: nodeMap.get(e.source) }))
     .filter((item) => Boolean(item.sourceNode))
     .sort((a, b) => compareNodesByPosition(a.sourceNode, b.sourceNode));

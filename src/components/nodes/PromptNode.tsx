@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Check, Copy, MessageSquare, Type } from 'lucide-react';
+import { Check, Copy, Loader2, MessageSquare, Type } from 'lucide-react';
 import { useGridSnappedHeight } from '../../lib/grid';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { PromptNodeData, PromptRole } from '../../types';
@@ -26,6 +26,16 @@ export function PromptNode({ id, data, selected }: NodeProps & { data: PromptNod
   const [roleMenuOpen, setRoleMenuOpen] = useState(false);
 
   const activeRole = data.role || 'main';
+  const isGenerating = Boolean(data.generating);
+  const isLongText = (data.text || '').length > 260;
+
+  // Auto-grow textarea for long reverse-engineered prompts (capped at 440px with scroll)
+  useEffect(() => {
+    const el = bodyTextareaRef.current;
+    if (!selected || !el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(440, Math.max(48, el.scrollHeight))}px`;
+  }, [selected, data.text]);
 
   // Focus textarea cleanly after ReactFlow measures dimensions (visibility: hidden -> visible)
   useEffect(() => {
@@ -85,9 +95,25 @@ export function PromptNode({ id, data, selected }: NodeProps & { data: PromptNod
         }`}
         style={{ height: snappedHeight }}
       >
+        <Handle
+          type="target"
+          position={Position.Left}
+          id="prompt-in"
+          className="nc-plus-handle nc-plus-handle-prompt"
+        />
+
         <div ref={contentRef} className="nc-grid-content">
           <div className="nc-text-artboard">
-            {selected ? (
+            {isGenerating ? (
+              <div className="nc-prompt-loading">
+                <div className="nc-prompt-loading-head">
+                  <Loader2 size={12} className="nc-spin" /> 正在反推图片提示词…
+                </div>
+                <span className="nc-prompt-skeleton-bar" style={{ width: '92%' }} />
+                <span className="nc-prompt-skeleton-bar" style={{ width: '100%' }} />
+                <span className="nc-prompt-skeleton-bar" style={{ width: '74%' }} />
+              </div>
+            ) : selected ? (
               <ImeTextarea
                 ref={bodyTextareaRef}
                 className="nc-text-artboard-input nodrag nowheel nopan nokey"
@@ -97,7 +123,11 @@ export function PromptNode({ id, data, selected }: NodeProps & { data: PromptNod
                 onValueChange={(text) => updateNodeData(id, { text })}
               />
             ) : (
-              <div className={`nc-text-artboard-preview ${data.text ? '' : 'is-placeholder'}`}>
+              <div
+                className={`nc-text-artboard-preview ${data.text ? '' : 'is-placeholder'} ${
+                  isLongText ? 'is-long nowheel' : ''
+                }`}
+              >
                 {data.text || '点击输入提示词...'}
               </div>
             )}

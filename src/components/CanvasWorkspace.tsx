@@ -30,6 +30,7 @@ import {
   Wand2,
 } from 'lucide-react';
 import { computeSmartSnap, type AlignmentGuide, type NodeRect } from '../lib/alignment';
+import { isImageToPromptSkillNode } from '../lib/dag';
 import { isWorkspaceEntryDrag } from '../lib/entry-dnd';
 import { EMPTY_MEDIA_HEIGHT, GRID_SIZE, NODE_WIDTH, snapPosition } from '../lib/grid';
 import { formatShortcut } from '../lib/shortcuts';
@@ -209,11 +210,34 @@ function FlowInner() {
       }
 
       const isFromSkill = connectionState.fromNode.type === 'skill';
+      const isFromReverseSkill = isFromSkill && isImageToPromptSkillNode(connectionState.fromNode);
 
       if (dropNode) {
         if (connectionState.fromHandle.type === 'source') {
           if (dropNode.type === 'skill') {
+            if (isImageToPromptSkillNode(dropNode)) {
+              onConnect({
+                source: fromId,
+                sourceHandle: connectionState.fromHandle.id || 'image-out',
+                target: dropNode.id,
+                targetHandle: 'image-in',
+              });
+              return;
+            }
             pushToast('info', 'Skill 节点只能向外连接到图片节点，不能被连入');
+            return;
+          }
+          if (isFromReverseSkill) {
+            if (dropNode.type === 'prompt') {
+              onConnect({
+                source: fromId,
+                sourceHandle: 'skill-out',
+                target: dropNode.id,
+                targetHandle: 'prompt-in',
+              });
+              return;
+            }
+            pushToast('info', '「反推提示词」仅向文本节点输出，请将图片连入其左侧 +');
             return;
           }
           if (dropNode.type === 'generate') {
@@ -270,9 +294,14 @@ function FlowInner() {
 
       if (connectionState.fromHandle.type !== 'source') return;
 
-      // Skill nodes can ONLY connect onto existing/target image nodes — never spawn orphan empty nodes
+      // Skill nodes never spawn orphan empty image nodes when dropped onto blank canvas
       if (isFromSkill) {
-        pushToast('info', '请将 Skill 连线到画布上的图片 / 生图节点');
+        pushToast(
+          'info',
+          isFromReverseSkill
+            ? '请将图片连入「反推提示词」左侧 +，会自动新建文本节点'
+            : '请将 Skill 连线到画布上的图片 / 生图节点'
+        );
         return;
       }
 

@@ -184,7 +184,9 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
       )
       .map((e) => {
         const src = nodeMap.get(e.source);
-        if (!src || src.type !== 'skill') return null;
+        if (!src || src.type !== 'skill' || src.data.mode === 'image-to-prompt' || src.data.skillId === 'reverse-prompt') {
+          return null;
+        }
         return {
           edgeId: e.id,
           nodeId: src.id,

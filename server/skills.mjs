@@ -28,7 +28,12 @@ export const MATERIAL_REGEN_PRODUCT_CLAUSE =
 
 const AUDITED_LOCAL_SCRIPT_IDS = new Set(['gpt-demaze-local', 'banana-color-fix', 'hd-upscale']);
 const ALLOWED_CATEGORIES = new Set(['repair', 'enhance']);
-const ALLOWED_MODES = new Set(['local-script', 'prompt', 'analyze-then-generate']);
+const ALLOWED_MODES = new Set([
+  'local-script',
+  'prompt',
+  'analyze-then-generate',
+  'image-to-prompt',
+]);
 
 function compareSkillSemver(a, b) {
   const pa = String(a || '0.0.0')
@@ -473,6 +478,43 @@ function buildBuiltinCatalog() {
           label: '强力校色',
           type: 'toggle',
           default: false,
+        },
+      ],
+    },
+    {
+      id: 'reverse-prompt',
+      version: '1.0.0',
+      name: '反推提示词',
+      shortName: '反推提示词',
+      description:
+        '连入图片即可穷尽反推人数、主体、构图、镜头、完整配色与光影，自动新建文本节点输出全量提示词。',
+      category: 'enhance',
+      mode: 'image-to-prompt',
+      source: 'builtin',
+      installed: true,
+      installHint: null,
+      skillDir: null,
+      tags: ['全量反推', '直出文本'],
+      paramsSchema: [
+        {
+          key: 'language',
+          label: '输出语言',
+          type: 'select',
+          default: 'zh',
+          options: [
+            { value: 'zh', label: '中文' },
+            { value: 'en', label: 'English' },
+          ],
+        },
+        {
+          key: 'detailDepth',
+          label: '详细程度',
+          type: 'select',
+          default: 'exhaustive',
+          options: [
+            { value: 'exhaustive', label: '穷尽全细节' },
+            { value: 'structured', label: '分段精炼' },
+          ],
         },
       ],
     },
@@ -1490,4 +1532,119 @@ export async function runColorLockPostProcess({
     format: 'png',
   });
   return { filePath: outPath, metrics: res.metrics };
+}
+
+/**
+ * Build an exhaustive vision reverse-engineering prompt instruction for the `reverse-prompt` Skill.
+ * Supports `params.language` ('zh' | 'en') and `params.detailDepth` ('exhaustive' | 'structured').
+ */
+export function buildReversePromptInstruction(imagePath, params = {}) {
+  const language = params?.language === 'en' ? 'en' : 'zh';
+  const detailDepth = params?.detailDepth === 'structured' ? 'structured' : 'exhaustive';
+  const isEn = language === 'en';
+  const isExhaustive = detailDepth === 'exhaustive';
+
+  const lengthRule = isEn
+    ? isExhaustive
+      ? 'Write fluent, vivid English image-generation prompt prose (roughly 220–450 words, multiple natural paragraphs) capturing every single visible detail.'
+      : 'Write concise, structured English image-generation prompt prose (roughly 140–240 words) covering all 7 items cleanly without filler.'
+    : isExhaustive
+      ? '用自然流畅的中文多段提示词（约 350–700 字），尽可能穷尽地描写每一处可见的画面细节，绝不遗漏。'
+      : '用自然流畅、凝练清晰的中文提示词（约 200–350 字），完整覆盖全部 7 项维度，语言精炼不啰嗦。';
+
+  return [
+    imagePath
+      ? `Open and look carefully at the image file at: ${imagePath}`
+      : 'Look carefully at the attached image.',
+    'Do NOT generate, edit, copy or write any files. Do NOT call any image generation tool. Only reverse-engineer a maximally detailed image-generation prompt from this image.',
+    '',
+    '请尽可能穷尽地反推这张图片的完整 AI 生图提示词，必须涵盖以下全部 7 个检查项：',
+    '1. 主体与精确数量：明确写出画面中人物、动物、主要物体的精确数量（如「画面中共 2 人」「无人物，主体为 1 辆……」）。多人或多物时逐一说明相对位置、前后遮挡与互动关系；逐人详述性别、年龄感、发型发色、五官神态与眼神方向、完整姿态与四肢/手部动作、服饰款式/材质/配色/花纹/配饰/鞋履；逐物详述造型、材质、可见文字/贴纸/徽章/Logo 与磨损痕迹。',
+    '2. 场景与空间层次：完整描述前景、中景、背景的全部要素，包括地点环境、建筑结构、自然景物、地面与墙面材质、天气时段、散落小物件、倒影与背景文字看板等细节。',
+    '3. 构图与画面布局：画幅方向与比例感、构图法则（三分法/居中对称/对角线/框架式/引导线等）、主体位置与面积占比、留白区域、视觉重心与纵深层次。',
+    '4. 镜头与摄影参数：景别（大远景/全景/中全景/中景/近景/特写/微距）、机位高度与拍摄角度（平视/仰拍/俯拍/斜侧面约多少度）、焦段感与透视（广角张力/标准视角/中长焦压缩感）、景深与前后景虚化程度、清晰对焦点位置。',
+    '5. 色彩与完整配色方案：整体色调基调、色温（冷/暖/中性）、整体明度与饱和度；详尽列出主色、辅色、点缀色的具体色名（如朱砂橙红、藏青蓝、暖米白、炭黑、琥珀黄等，可补充冷暖/明暗倾向）、各色大致视觉占比、配色关系（互补撞色/邻近色/冷暖对比/单色系/莫兰迪等）、受光面与阴影/投影的色彩偏向。',
+    '6. 光影与氛围：主光源方向、高度与类型（晴朗日光/逆光/侧逆光/棚拍柔光箱/霓虹人工光等）、光质软硬、辅光/环境反光/轮廓光、明暗对比度、投影方向与边缘虚实、不同材质表面高光形态、空气感/雾气/体积光等氛围效果。',
+    '7. 画面风格、媒介与材质质感：艺术风格与媒介（写实摄影/胶片摄影/日系赛璐璐动画/厚涂插画/3D CG 渲染/水彩等）、年代感、线条粗细与笔触特征、各表面物理材质质感（皮肤/织物/金属烤漆/玻璃/橡胶/胶片颗粒等）与整体完成度。',
+    '',
+    '输出要求：',
+    `- 输出语言：${isEn ? 'English（所有描述内容均须使用地道英文）' : '中文（全部描述使用自然准确的中文，原图文字/标识可保留原文）'}。`,
+    `- 篇幅与详细度：${lengthRule}`,
+    '- 不要写任何寒暄开场白或总结语，不要使用 Markdown 标题、项目符号列表或 ** 加粗。',
+    '- 最终只输出一个 JSON 对象，不要 markdown 代码围栏，不要额外说明文字，格式严格为：',
+    isEn
+      ? '{"prompt":"Complete multi-paragraph reverse-engineered image-generation prompt in English"}'
+      : '{"prompt":"这里放完整的多段中文反推提示词"}',
+  ].join('\n');
+}
+
+function extractPromptFieldCandidates(text) {
+  const results = [];
+  const src = String(text || '');
+  for (let start = src.indexOf('{'); start >= 0; start = src.indexOf('{', start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    let escaped = false;
+    for (let i = start; i < src.length; i += 1) {
+      const ch = src[i];
+      if (inStr) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          const chunk = src.slice(start, i + 1);
+          if (chunk.includes('"prompt"')) {
+            try {
+              results.push(JSON.parse(chunk));
+            } catch {
+              // continue scanning
+            }
+          }
+          break;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+const REVERSE_PROMPT_ERROR_RE =
+  /^(?:AGY_ERROR:|Error:|TypeError:|ReferenceError:|SyntaxError:|at\s+\S+|exit=\d+|RESOURCE_EXHAUSTED|Individual quota reached)/im;
+
+function cleanReversePromptFallback(raw) {
+  let text = String(raw || '').trim();
+  if (!text) return '';
+  text = text
+    .replace(/^```(?:json|text|markdown)?\s*\n?/i, '')
+    .replace(/\n?```\s*$/i, '')
+    .trim();
+  if (!text) return '';
+  if (REVERSE_PROMPT_ERROR_RE.test(text)) return '';
+  if (text.startsWith('{') && (text.includes('"event"') || text.includes('"type"'))) return '';
+  text = text
+    .replace(/^(?:好的|当然|以下是|这是|Here is|Sure[,:])[^\n]{0,50}[:：]\s*\n+/i, '')
+    .replace(/\*\*/g, '')
+    .trim();
+  return text.length >= 15 ? text : '';
+}
+
+/**
+ * Parse reverse-prompt model output.
+ * Prefers the last balanced JSON object `{ "prompt": "..." }`, falling back to
+ * cleaned plain text while filtering CLI error logs and event streams.
+ */
+export function parseReversePromptOutput(text) {
+  const candidates = extractPromptFieldCandidates(text);
+  for (let i = candidates.length - 1; i >= 0; i -= 1) {
+    const prompt = typeof candidates[i]?.prompt === 'string' ? candidates[i].prompt.trim() : '';
+    if (prompt) return prompt;
+  }
+  const fallback = cleanReversePromptFallback(text);
+  return fallback || null;
 }

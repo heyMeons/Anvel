@@ -13,6 +13,17 @@ export function isSlotHandle(handle?: string | null): boolean {
   return typeof handle === 'string' && handle.startsWith(SLOT_HANDLE_PREFIX);
 }
 
+/** Whether a skill node takes an image in and outputs text into a `prompt` node (e.g. `reverse-prompt`). */
+export function isImageToPromptSkillNode(
+  node?: { type?: string; data?: Record<string, unknown> } | null
+): boolean {
+  return Boolean(
+    node &&
+      node.type === 'skill' &&
+      (node.data?.mode === 'image-to-prompt' || node.data?.skillId === 'reverse-prompt')
+  );
+}
+
 export function getHandleChannel(
   handleId?: string | null,
   direction?: 'source' | 'target',
@@ -112,7 +123,13 @@ export function validateEdgeClient(
   if (!src || !tgt) return { valid: false, reason: '节点不存在' };
   if (src.id === tgt.id) return { valid: false, reason: '不能连接节点自身' };
   if (tgt.type === 'skill') {
-    return { valid: false, reason: 'Skill 节点只能向外连接到图片节点，不能被连入' };
+    if (!isImageToPromptSkillNode(tgt)) {
+      return { valid: false, reason: 'Skill 节点只能向外连接到图片节点，不能被连入' };
+    }
+    const inCh = getHandleChannel(candidate.sourceHandle, 'source', src.type);
+    if (inCh !== 'image' || isAnalysisHandle(candidate.sourceHandle)) {
+      return { valid: false, reason: '「反推提示词」左侧仅接受图片节点连入' };
+    }
   }
   const isPersonSlot =
     typeof candidate.targetHandle === 'string' &&
@@ -122,24 +139,38 @@ export function validateEdgeClient(
     (src.data?.skillId === 'expression-adjust' || Boolean(src.data?.supportsPersonSlot));
 
   if (src.type === 'skill') {
-    if (tgt.type !== 'generate') {
-      return { valid: false, reason: 'Skill 节点只能连接到图片 / 生图节点' };
-    }
-    if (isSlotHandle(candidate.targetHandle) && !(isPersonSlot && skillSupportsPersonSlot)) {
-      return {
-        valid: false,
-        reason: skillSupportsPersonSlot
-          ? '请将此 Skill 连接到图片节点左侧主输入口，或「识别人物」的人物插槽'
-          : '请将 Skill 连接到图片节点左侧主输入口',
-      };
+    if (isImageToPromptSkillNode(src)) {
+      if (tgt.type !== 'prompt') {
+        return {
+          valid: false,
+          reason: '「反推提示词」仅向文本节点输出，请将图片连入其左侧端口',
+        };
+      }
+    } else {
+      if (tgt.type !== 'generate') {
+        return { valid: false, reason: 'Skill 节点只能连接到图片 / 生图节点' };
+      }
+      if (isSlotHandle(candidate.targetHandle) && !(isPersonSlot && skillSupportsPersonSlot)) {
+        return {
+          valid: false,
+          reason: skillSupportsPersonSlot
+            ? '请将此 Skill 连接到图片节点左侧主输入口，或「识别人物」的人物插槽'
+            : '请将 Skill 连接到图片节点左侧主输入口',
+        };
+      }
     }
   }
 
   const srcCh = getHandleChannel(candidate.sourceHandle, 'source', src.type);
-  const tgtCh = getHandleChannel(candidate.targetHandle, 'target', tgt.type);
+  const tgtCh =
+    tgt.type === 'skill' && isImageToPromptSkillNode(tgt)
+      ? 'image'
+      : getHandleChannel(candidate.targetHandle, 'target', tgt.type);
   if (!srcCh || !tgtCh) return { valid: false, reason: '端口类型未知' };
   const allowSkillOnPersonSlot = srcCh === 'skill' && isPersonSlot && skillSupportsPersonSlot;
-  if (!allowSkillOnPersonSlot && tgtCh !== 'any' && srcCh !== tgtCh) {
+  const allowImageToPromptOutput =
+    isImageToPromptSkillNode(src) && tgt.type === 'prompt' && tgtCh === 'prompt';
+  if (!allowSkillOnPersonSlot && !allowImageToPromptOutput && tgtCh !== 'any' && srcCh !== tgtCh) {
     return {
       valid: false,
       reason: `类型不匹配：${srcCh === 'prompt' ? '提示词' : '图片'}端口无法接入${tgtCh === 'prompt' ? '提示词' : '图片'}端口`,

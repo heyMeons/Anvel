@@ -721,6 +721,28 @@ export class BoardStorage {
           },
         };
       }
+      if (n?.type === 'skill' && n.data?.reversePrompt?.status === 'running') {
+        canvasChanged = true;
+        analysesFixed += 1;
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            reversePrompt: {
+              ...n.data.reversePrompt,
+              status: 'error',
+              error: '上次关闭软件时提示词反推被中断，请点击重试',
+            },
+          },
+        };
+      }
+      if (n?.type === 'prompt' && n.data?.generating === true) {
+        canvasChanged = true;
+        return {
+          ...n,
+          data: { ...n.data, generating: false },
+        };
+      }
       return n;
     });
     if (canvasChanged) {

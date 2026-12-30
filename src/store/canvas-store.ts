@@ -10,6 +10,7 @@ import {
 import { create } from 'zustand';
 import {
   autoLayoutNodesClient,
+  isImageToPromptSkillNode,
   isSlotHandle,
   resolveImageInputsPreview,
   validateEdgeClient,
@@ -515,6 +516,12 @@ interface CanvasStoreState {
   toggleAnalysisExpanded: (imageNodeId: string) => void;
   updateAnalysisDimension: (imageNodeId: string, key: string, prompt: string) => void;
   referenceAnalysisDimension: (imageNodeId: string, key: string) => void;
+
+  runReversePromptSkill: (
+    skillNodeId: string,
+    options?: { sourceNodeId?: string; createNewOutput?: boolean }
+  ) => Promise<void>;
+  cancelReversePromptSkill: (skillNodeId: string) => Promise<void>;
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -882,7 +889,9 @@ function countActiveWork(state: CanvasStoreState) {
     (j) => j.status === 'queued' || j.status === 'running' || j.status === 'awaiting_agent'
   ).length;
   const localAnalyses = state.nodes.filter(
-    (n) => n.type === 'generate' && n.data.analysis?.status === 'analyzing'
+    (n) =>
+      (n.type === 'generate' && n.data.analysis?.status === 'analyzing') ||
+      (n.type === 'skill' && n.data.reversePrompt?.status === 'running')
   ).length;
   const localChatStreaming = Boolean(
     state.chatSession?.messages?.some((m) => m.status === 'streaming')
@@ -2471,12 +2480,29 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
         ? { ...e, targetHandle: 'any-in' }
         : e
     );
+    const prevNodes = state.nodes;
     set({
       canvasName: canvas.name || state.canvasName,
       nodes: mergedNodes,
       edges: normalizedEdges,
       ...(Array.isArray(canvas.dismissedFiles) ? { dismissedFiles: canvas.dismissedFiles } : {}),
     });
+    if (source === 'reverse-prompt') {
+      for (const next of mergedNodes) {
+        if (next.type !== 'skill') continue;
+        const prev = prevNodes.find((n) => n.id === next.id);
+        if (prev?.type === 'skill' && prev.data.reversePrompt?.status === 'running') {
+          if (next.data.reversePrompt?.status === 'done') {
+            get().pushToast('success', '提示词反推完成，已输出到文本节点');
+          } else if (next.data.reversePrompt?.status === 'error') {
+            get().pushToast(
+              'error',
+              `反推提示词失败：${describeJobError(next.data.reversePrompt?.error).title}`
+            );
+          }
+        }
+      }
+    }
   },
 
   handleSseJobUpdated: (job, boardPath) => {
@@ -2644,12 +2670,15 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     if (!connection.source || !connection.target) return;
     const targetNode = state.nodes.find((n) => n.id === connection.target);
     const keepSlotHandle = isSlotHandle(connection.targetHandle);
+    const isTargetReverseSkill = isImageToPromptSkillNode(targetNode);
     const resolvedTargetHandle =
       targetNode?.type === 'generate'
         ? keepSlotHandle
           ? connection.targetHandle
           : 'any-in'
-        : connection.targetHandle;
+        : isTargetReverseSkill
+          ? 'image-in'
+          : connection.targetHandle;
     // Dedicated replacement slot holds 1 replacement image; swapping replaces the old slot wire
     const baseEdges = keepSlotHandle
       ? state.edges.filter(
@@ -2678,6 +2707,13 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     );
     const nextNodes = syncAutoCharacterPrompts(state.nodes, nextEdges);
     set({ nodes: nextNodes, edges: nextEdges });
+    if (isTargetReverseSkill) {
+      void get().runReversePromptSkill(targetNode!.id, {
+        sourceNodeId: connection.source,
+        createNewOutput: true,
+      });
+      return;
+    }
     scheduleSave(get, set);
   },
 
@@ -3421,6 +3457,29 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
             url: uploaded.url,
             filename: uploaded.filename,
           });
+        }
+        // Auto-trigger any idle downstream `image-to-prompt` Skill node wired to this image node
+        if (options.mode !== 'inlineRef') {
+          const latest = get();
+          const downstreamSkills = latest.edges
+            .filter(
+              (e) =>
+                e.source === options.nodeId &&
+                !String(e.sourceHandle || '').startsWith('prompt')
+            )
+            .map((e) => latest.nodes.find((n) => n.id === e.target))
+            .filter(
+              (n): n is Extract<CanvasNode, { type: 'skill' }> =>
+                n?.type === 'skill' &&
+                isImageToPromptSkillNode(n) &&
+                (!n.data.reversePrompt?.status || n.data.reversePrompt.status === 'idle')
+            );
+          for (const sk of downstreamSkills) {
+            void get().runReversePromptSkill(sk.id, {
+              sourceNodeId: options.nodeId,
+              createNewOutput: true,
+            });
+          }
         }
       } else {
         const pos = options.position || { x: 140, y: 180 };
@@ -4549,6 +4608,224 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
+  runReversePromptSkill: async (skillNodeId, options = {}) => {
+    const state = get();
+    if (!state.activeBoard) return;
+    const skillNode = state.nodes.find((n) => n.id === skillNodeId);
+    if (!skillNode || skillNode.type !== 'skill' || !isImageToPromptSkillNode(skillNode)) return;
+
+    if (!state.providers.some((p) => p.connected && p.installed && p.capabilities.analysis)) {
+      set({ settingsOpen: true });
+      state.pushToast('info', '请先接入至少一个本地 CLI 以启用提示词反推');
+      scheduleSave(get, set);
+      return;
+    }
+
+    let sourceNode: CanvasNode | undefined;
+    if (options.sourceNodeId) {
+      sourceNode = state.nodes.find((n) => n.id === options.sourceNodeId);
+    }
+    if (!sourceNode || (sourceNode.type !== 'generate' && sourceNode.type !== 'image')) {
+      const incoming = state.edges.filter((e) => {
+        if (e.target !== skillNodeId) return false;
+        const src = state.nodes.find((n) => n.id === e.source);
+        return (
+          src &&
+          (src.type === 'generate' || src.type === 'image') &&
+          !String(e.sourceHandle || '').startsWith('prompt')
+        );
+      });
+      const lastEdge = incoming[incoming.length - 1];
+      sourceNode = lastEdge ? state.nodes.find((n) => n.id === lastEdge.source) : undefined;
+    }
+    if (!sourceNode) {
+      state.pushToast('info', '请先将一张图片连入「反推提示词」左侧端口');
+      return;
+    }
+
+    let assetId: string | null = null;
+    if (sourceNode.type === 'image') {
+      assetId = sourceNode.data.assetId || null;
+    } else if (sourceNode.type === 'generate') {
+      const versions = sourceNode.data.versions || [];
+      const active =
+        versions.find((v) => v.id === sourceNode.data.activeVersionId) ||
+        versions[versions.length - 1];
+      assetId = active?.file || active?.assetId || null;
+    }
+    if (!assetId) {
+      state.pushToast('info', '源节点暂无图片，请先上传或生成图片后再运行反推');
+      scheduleSave(get, set);
+      return;
+    }
+
+    const latest = get();
+    const prevState = skillNode.data.reversePrompt || null;
+    const existingOutput =
+      !options.createNewOutput &&
+      prevState?.outputNodeId &&
+      prevState.sourceNodeId === sourceNode.id
+        ? latest.nodes.find((n) => n.id === prevState.outputNodeId && n.type === 'prompt')
+        : undefined;
+
+    let outputNodeId: string;
+    let nextNodes = latest.nodes;
+    let nextEdges = latest.edges;
+
+    if (existingOutput && existingOutput.type === 'prompt') {
+      outputNodeId = existingOutput.id;
+      nextNodes = latest.nodes.map((n) => {
+        if (n.id === outputNodeId && n.type === 'prompt') {
+          return { ...n, data: { ...n.data, generating: true } } as CanvasNode;
+        }
+        if (n.id === skillNodeId && n.type === 'skill') {
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              reversePrompt: {
+                ...(n.data.reversePrompt || {}),
+                status: 'running',
+                error: null,
+                sourceNodeId: sourceNode.id,
+                sourceAssetId: assetId,
+                outputNodeId,
+              },
+            },
+          } as CanvasNode;
+        }
+        return n;
+      });
+    } else {
+      outputNodeId = `prompt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const pos = findFreeSlot(
+        latest.nodes,
+        skillNode.position.x + ANALYSIS_COLUMN_GAP,
+        skillNode.position.y,
+        260
+      );
+      const outputNode = {
+        id: outputNodeId,
+        type: 'prompt',
+        position: pos,
+        selected: false,
+        data: {
+          title: `${sourceNode.data.title || '图片'} · 反推提示词`,
+          role: 'main',
+          text: '',
+          generating: true,
+        },
+      } as CanvasNode;
+      const outEdge: CanvasEdge = {
+        id: `edge-${skillNodeId}-${outputNodeId}`,
+        source: skillNodeId,
+        sourceHandle: 'skill-out',
+        target: outputNodeId,
+        targetHandle: 'prompt-in',
+        type: 'typed',
+      };
+      nextNodes = [
+        ...latest.nodes.map((n) =>
+          n.id === skillNodeId && n.type === 'skill'
+            ? ({
+                ...n,
+                data: {
+                  ...n.data,
+                  reversePrompt: {
+                    ...(n.data.reversePrompt || {}),
+                    status: 'running',
+                    error: null,
+                    sourceNodeId: sourceNode.id,
+                    sourceAssetId: assetId,
+                    outputNodeId,
+                  },
+                },
+              } as CanvasNode)
+            : n
+        ),
+        outputNode,
+      ];
+      nextEdges = [...latest.edges, outEdge];
+    }
+
+    latest.pushHistory();
+    set({ nodes: nextNodes, edges: nextEdges });
+
+    try {
+      await flushSaveNow(get());
+      await desktopClient.request('POST', '/api/skill/reverse-prompt', {
+        path: state.activeBoard.path,
+        skillNodeId,
+        sourceNodeId: sourceNode.id,
+        outputNodeId,
+        params: skillNode.data.params || {},
+      });
+      get().pushToast('info', '正在反推图片完整提示词，完成后将自动输出到文本节点…');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      set((s) => ({
+        nodes: s.nodes.map((n) => {
+          if (n.id === skillNodeId && n.type === 'skill') {
+            return {
+              ...n,
+              data: {
+                ...n.data,
+                reversePrompt: {
+                  ...(n.data.reversePrompt || {}),
+                  status: 'error',
+                  error: msg,
+                },
+              },
+            } as CanvasNode;
+          }
+          if (n.id === outputNodeId && n.type === 'prompt') {
+            return { ...n, data: { ...n.data, generating: false } } as CanvasNode;
+          }
+          return n;
+        }),
+      }));
+      scheduleSave(get, set);
+      get().pushToast('error', `反推提示词失败：${describeJobError(msg).title}`);
+    }
+  },
+
+  cancelReversePromptSkill: async (skillNodeId) => {
+    const state = get();
+    if (!state.activeBoard) return;
+    const skillNode = state.nodes.find((n) => n.id === skillNodeId);
+    const outId = skillNode?.type === 'skill' ? skillNode.data.reversePrompt?.outputNodeId : null;
+    set((s) => ({
+      nodes: s.nodes.map((n) => {
+        if (n.id === skillNodeId && n.type === 'skill') {
+          return {
+            ...n,
+            data: {
+              ...n.data,
+              reversePrompt: {
+                ...(n.data.reversePrompt || {}),
+                status: 'idle',
+                error: null,
+              },
+            },
+          } as CanvasNode;
+        }
+        if (outId && n.id === outId && n.type === 'prompt' && n.data.generating) {
+          return { ...n, data: { ...n.data, generating: false } } as CanvasNode;
+        }
+        return n;
+      }),
+    }));
+    try {
+      await desktopClient.request('POST', '/api/skill/reverse-prompt/cancel', {
+        path: state.activeBoard.path,
+        skillNodeId,
+      });
+      get().pushToast('info', '已取消反推任务');
+    } catch (err) {
+      get().pushToast('error', `取消失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  },
+
   addSkillNodeFromCatalog: (skill, pos = null) => {
     const spawnPos = pos || get().skillStoreSpawnPos || getCenterFlowPos();
     const defaultParams: Record<string, string | number | boolean> = {};
@@ -4588,9 +4865,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
 
     get().pushToast(
       'info',
-      skill.supportsPersonSlot || skill.id === 'expression-adjust'
-        ? `已添加「${skill.name}」，可连到图片节点或「识别人物」的指定人物插槽`
-        : `已添加「${skill.name}」，拖出右侧 + 连到目标图片节点即可运行`
+      skill.mode === 'image-to-prompt'
+        ? `已添加「${skill.name}」，将图片连入左侧 + 即可自动反推并新建文本节点`
+        : skill.supportsPersonSlot || skill.id === 'expression-adjust'
+          ? `已添加「${skill.name}」，可连到图片节点或「识别人物」的指定人物插槽`
+          : `已添加「${skill.name}」，拖出右侧 + 连到目标图片节点即可运行`
     );
     return created;
   },

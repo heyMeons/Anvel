@@ -1,5 +1,14 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-31 02:13 — 新增第 9 项官方内置 Skill「反推提示词」（`image-to-prompt` 模式）
+- **改动步骤**：
+  1. 在 `skills-registry/manifest.json`（升至 `2026.12.31.1`）与 `server/skills.mjs` 注册第 9 项内置 Skill `reverse-prompt`（`mode: 'image-to-prompt'`，支持中/英语言与「穷尽全细节 / 分段精炼」两档），编写涵盖 7 大穷尽检查项（精确人数/主体与细节、前中后景、构图占比留白、镜头焦段机位景深、主/辅/点缀完整配色与色温明暗、光影氛围、画风媒介与材质）的反推指令与 JSON/纯文本双解析器（过滤 CLI 错误）。
+  2. 在 `server/analysis.mjs` 的 `AnalysisRunner` 中复用 `runVisionInstructionOnImage` 新增 `startReversePrompt` / `cancelReversePrompt`（自动接入多画板活动态与关窗保护）；在 `server/desktop-server.mjs` 新增 `POST /api/skill/reverse-prompt` 与 `/cancel`；在 `server/storage.mjs` 的 `reconcileInterruptedState` 中补充中断态清理；在 `server/dag.mjs` 与 `src/lib/dag.ts` 新增 `isImageToPromptSkillNode`（放行 `image -> skill -> prompt` 并防重复拼接、防混入 `attachedSkills`）。
+  3. 前端更新 `src/types.ts`、`src/store/canvas-store.ts`（连入图片或给已连线空图上传时自动在右侧新建 `prompt` 节点并触发反推）、`SkillNode.tsx`（左 `image-in` + 右 `skill-out`、源图预览、进度/取消/中文报错重试/定位文本）、`SkillStoreModal.tsx`（`ScanText` 图标与「识图反推」）、`PromptNode.tsx`（补齐左 `prompt-in`、生成骨架条、保留 `<ImeInput>/<ImeTextarea>` 并做长文本自适应撑高/滚读）、`CanvasWorkspace.tsx`、`GenerateNode.tsx` 与纯黑白中性灰阶样式。
+- **涉及范围**：`skills-registry/manifest.json`、`server/{skills,analysis,dag,desktop-server,storage,graph-mutations}.mjs`、`src/{types.ts,lib/dag.ts,store/canvas-store.ts,styles/app.css}`、`src/components/{SkillStoreModal,CanvasWorkspace}.tsx`、`src/components/nodes/{SkillNode,PromptNode,GenerateNode}.tsx`、`tests/skills.test.mjs`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `baf1c4f`（本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 通过（0 TS 错误，`dist/app.html` 1,504.91 kB）；`npm test` **66/66** 全通过（含 3 条新增 `reverse-prompt` 单元/DAG/运行器/HTTP 路由集成测试）；临时目录真实调用 `AGY / gemini-helium-xhigh` 反推样图 `asset-f3f3a250-1ad.jpg`，1m55s 输出 **815 字**完整中文提示词（含精确人数/载具、文字贴纸、构图占比、机位焦段、完整主/辅/点缀配色与光影材质），未污染 `~/Documents/MeonCanvas`；未进行桌面端 UI 截图复检。
+
 ## 2026-12-30 15:00 — GitHub 仓库正式更名为 `heyMeons/Anvel` 并同步更新本地远端与全仓 7 处引用
 - **改动步骤**：
   1. 通过 GitHub Web 仓库设置页将远端仓库正式由 `heyMeons/meon-canvas` 更名为 **`heyMeons/Anvel`**（`https://github.com/heyMeons/Anvel`），并通过截图与 `git ls-remote git@github.com:heyMeons/Anvel.git HEAD` 双重核验生效。

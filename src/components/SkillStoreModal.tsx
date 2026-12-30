@@ -7,6 +7,7 @@ import {
   Plus,
   RefreshCw,
   ScanSearch,
+  ScanText,
   Scissors,
   Search,
   Smile,
@@ -26,6 +27,7 @@ const STORE_TABS: Array<{ id: StoreTab; label: string }> = [
 ];
 
 function renderSkillIcon(skill: SkillCatalogItem) {
+  if (skill.id === 'reverse-prompt') return <ScanText size={16} />;
   if (skill.id === 'gpt-demaze-local') return <Wand2 size={16} />;
   if (skill.id === 'material-regen-denoise') return <ScanSearch size={16} />;
   if (skill.id === 'expression-adjust') return <Smile size={16} />;
@@ -132,7 +134,7 @@ export function SkillStoreModal() {
             <input
               type="text"
               className="nc-input mc-skill-search-input"
-              placeholder="搜索去噪、表情调节、高清修复、三视图、偏粉校色…"
+              placeholder="搜索反推提示词、去噪、表情调节、高清修复、三视图、偏粉校色…"
               value={query}
               autoFocus
               onChange={(e) => setQuery(e.target.value)}
@@ -176,13 +178,15 @@ export function SkillStoreModal() {
             filtered.map((skill) => {
               const sourcePrefix = skill.source === 'remote' ? '云端' : '官方';
               const engineLabel =
-                skill.id === 'hd-upscale'
-                  ? '本地 GPU 超分'
-                  : skill.mode === 'local-script'
-                    ? '本地像素引擎'
-                    : skill.mode === 'analyze-then-generate'
-                      ? '识图重绘'
-                      : '指令生成';
+                skill.mode === 'image-to-prompt'
+                  ? '识图反推'
+                  : skill.id === 'hd-upscale'
+                    ? '本地 GPU 超分'
+                    : skill.mode === 'local-script'
+                      ? '本地像素引擎'
+                      : skill.mode === 'analyze-then-generate'
+                        ? '识图重绘'
+                        : '指令生成';
               const unifiedMetaLine = `${sourcePrefix} · ${engineLabel}`;
               const displayTags = skill.tags.slice(0, 2);
               return (

@@ -1463,10 +1463,17 @@ html[data-theme='light'] .nc-corner-pill.is-open {
   color: var(--nc-text-faint);
 }
 
+.nc-text-artboard-preview.is-long {
+  max-height: 440px;
+  overflow-y: auto;
+  padding-right: 4px;
+  cursor: text;
+}
+
 .nc-text-artboard-input {
   width: 100%;
   min-height: 48px;
-  max-height: 220px;
+  max-height: 440px;
   resize: vertical;
   border: none;
   background: transparent;
@@ -12230,4 +12237,129 @@ html[data-theme='light'] .mc-inspector-prompt-empty {
     width: min(312px, 90vw);
     box-shadow: -12px 0 36px rgba(0, 0, 0, 0.45);
   }
+}
+
+/* ============================================================
+   Reverse-Prompt Skill additions & PromptNode loading skeleton
+   (pure monochrome neutral tokens per DESIGN_SYSTEM.md)
+   ============================================================ */
+
+.nc-skill-source-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 9px;
+  border: 1px solid var(--nc-board-border);
+  background: var(--nc-board-bg-subtle);
+  min-width: 0;
+}
+
+.nc-skill-source-thumb {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  overflow: hidden;
+  border: 1px solid var(--nc-pill-border);
+  background: var(--nc-pill-bg);
+  color: var(--nc-text-faint);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.nc-skill-source-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.nc-skill-source-meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.nc-skill-source-title {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nc-text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-skill-source-sub {
+  font-size: 10.5px;
+  color: var(--nc-text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.nc-skill-error-box {
+  padding: 7px 9px;
+  border-radius: 9px;
+  border: 1px solid var(--nc-board-border-hover);
+  background: var(--nc-board-bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.nc-skill-error-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--nc-text);
+}
+
+.nc-skill-error-hint {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--nc-text-muted);
+  word-break: break-word;
+}
+
+.nc-skill-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.nc-prompt-loading {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 2px 0;
+}
+
+.nc-prompt-loading-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  color: var(--nc-text-muted);
+}
+
+.nc-prompt-skeleton-bar {
+  display: block;
+  height: 9px;
+  border-radius: 5px;
+  background: linear-gradient(
+    90deg,
+    var(--nc-pill-bg) 0%,
+    var(--nc-pill-bg-hover) 50%,
+    var(--nc-pill-bg) 100%
+  );
+  background-size: 200% 100%;
+  animation: nc-analysis-shimmer 1.4s ease-in-out infinite;
 }

@@ -1,7 +1,24 @@
 import { useMemo } from 'react';
-import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Download, Loader2, Play, RefreshCw, RotateCcw, Scissors, Smile, Sparkles, Wand2 } from 'lucide-react';
+import { Handle, Position, useReactFlow, type NodeProps } from '@xyflow/react';
+import {
+  AlertCircle,
+  Check,
+  Download,
+  Image as ImageIcon,
+  Loader2,
+  LocateFixed,
+  Play,
+  RefreshCw,
+  RotateCcw,
+  ScanText,
+  Scissors,
+  Smile,
+  Sparkles,
+  Square,
+  Wand2,
+} from 'lucide-react';
 import { formatExpressionParamsSummary } from '../../lib/image-presets';
+import { describeJobError } from '../../lib/job-error';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { SkillNodeData, SkillParamSchema } from '../../types';
 
@@ -118,9 +135,32 @@ const FALLBACK_PARAM_SCHEMAS: Record<string, SkillParamSchema[]> = {
     { key: 'colorStrength', label: '校色力度', type: 'range', default: 100, min: 30, max: 100, step: 10 },
     { key: 'forceColor', label: '强力校色', type: 'toggle', default: false },
   ],
+  'reverse-prompt': [
+    {
+      key: 'language',
+      label: '输出语言',
+      type: 'select',
+      default: 'zh',
+      options: [
+        { value: 'zh', label: '中文' },
+        { value: 'en', label: 'English' },
+      ],
+    },
+    {
+      key: 'detailDepth',
+      label: '详细程度',
+      type: 'select',
+      default: 'exhaustive',
+      options: [
+        { value: 'exhaustive', label: '穷尽全细节' },
+        { value: 'structured', label: '分段精炼' },
+      ],
+    },
+  ],
 };
 
 export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeData }) {
+  const { fitView } = useReactFlow();
   const edges = useCanvasStore((s) => s.edges);
   const nodes = useCanvasStore((s) => s.nodes);
   const jobs = useCanvasStore((s) => s.jobs);
@@ -128,7 +168,10 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
   const localRuntimes = useCanvasStore((s) => s.localRuntimes);
   const prepareLocalRuntime = useCanvasStore((s) => s.prepareLocalRuntime);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
+  const onNodesChange = useCanvasStore((s) => s.onNodesChange);
   const runNodes = useCanvasStore((s) => s.runNodes);
+  const runReversePromptSkill = useCanvasStore((s) => s.runReversePromptSkill);
+  const cancelReversePromptSkill = useCanvasStore((s) => s.cancelReversePromptSkill);
 
   const hdRuntime = useMemo(
     () =>
@@ -196,25 +239,105 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
     (['joy', 'anger', 'sorrow', 'delight'] as const).some((k) => Number(params[k] || 0) > 0);
 
   const effectiveMode = catalogItem?.mode || data.mode;
+  const isImageToPrompt =
+    effectiveMode === 'image-to-prompt' || data.skillId === 'reverse-prompt';
+  const rpState = data.reversePrompt || null;
+  const rpStatus = rpState?.status || 'idle';
+  const rpFailure = rpStatus === 'error' ? describeJobError(rpState?.error) : null;
+
+  const reverseSourceInfo = useMemo(() => {
+    if (!isImageToPrompt) return null;
+    const incoming = edges.filter((e) => {
+      if (e.target !== id) return false;
+      const src = nodes.find((n) => n.id === e.source);
+      return (
+        src &&
+        (src.type === 'generate' || src.type === 'image') &&
+        !String(e.sourceHandle || '').startsWith('prompt')
+      );
+    });
+    const lastEdge = incoming[incoming.length - 1];
+    const sourceNode =
+      (lastEdge ? nodes.find((n) => n.id === lastEdge.source) : undefined) ||
+      (rpState?.sourceNodeId ? nodes.find((n) => n.id === rpState.sourceNodeId) : undefined);
+    if (!sourceNode || (sourceNode.type !== 'generate' && sourceNode.type !== 'image')) {
+      return null;
+    }
+    let url: string | null = null;
+    let hasImage = false;
+    if (sourceNode.type === 'image') {
+      url = sourceNode.data.url || null;
+      hasImage = Boolean(sourceNode.data.assetId);
+    } else {
+      const versions = sourceNode.data.versions || [];
+      const active =
+        versions.find((v) => v.id === sourceNode.data.activeVersionId) ||
+        versions[versions.length - 1];
+      url = active?.url || null;
+      hasImage = Boolean(active?.file || active?.assetId);
+    }
+    return {
+      nodeId: sourceNode.id,
+      title: sourceNode.data.title || '图片',
+      url,
+      hasImage,
+      connected: Boolean(lastEdge && lastEdge.source === sourceNode.id),
+    };
+  }, [isImageToPrompt, edges, nodes, id, rpState?.sourceNodeId]);
+
+  const outputPromptExists = useMemo(
+    () =>
+      Boolean(
+        isImageToPrompt &&
+          rpState?.outputNodeId &&
+          nodes.some((n) => n.id === rpState.outputNodeId && n.type === 'prompt')
+      ),
+    [isImageToPrompt, rpState?.outputNodeId, nodes]
+  );
+
+  const focusOutputPrompt = () => {
+    const outId = rpState?.outputNodeId;
+    if (!outId) return;
+    onNodesChange(
+      nodes.map((n) => ({
+        id: n.id,
+        type: 'select' as const,
+        selected: n.id === outId,
+      }))
+    );
+    setTimeout(() => {
+      void fitView({
+        nodes: [{ id: outId }],
+        padding: 0.4,
+        duration: 240,
+        maxZoom: 1.1,
+      });
+    }, 20);
+  };
+
   const modeLabel =
-    data.skillId === 'hd-upscale'
-      ? '本地超分'
-      : effectiveMode === 'local-script'
-        ? '内置像素'
-        : effectiveMode === 'analyze-then-generate'
-          ? '识图重绘'
-          : isExpressionSkill
-            ? '四轴表情'
-            : data.skillId === 'character-turnaround'
-              ? '角色设定'
-              : data.skillId === 'remove-background'
-                ? '抠图去背'
-                : '指令洗图';
+    isImageToPrompt
+      ? '识图反推'
+      : data.skillId === 'hd-upscale'
+        ? '本地超分'
+        : effectiveMode === 'local-script'
+          ? '内置像素'
+          : effectiveMode === 'analyze-then-generate'
+            ? '识图重绘'
+            : isExpressionSkill
+              ? '四轴表情'
+              : data.skillId === 'character-turnaround'
+                ? '角色设定'
+                : data.skillId === 'remove-background'
+                  ? '抠图去背'
+                  : '指令洗图';
 
   return (
     <div className="nc-artboard-wrap nc-skill-wrap">
       <div className="nc-node-float-label">
-        {isExpressionSkill ? (
+        {isImageToPrompt ? (
+          <ScanText size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
+        ) : isExpressionSkill ? (
           <Smile size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
         ) : data.skillId === 'remove-background' ? (
           <Scissors size={12} style={{ color: 'var(--nc-text-muted)', flexShrink: 0 }} />
@@ -226,17 +349,46 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
       </div>
 
       <div className={`nc-board nc-board-skill ${selected ? 'is-selected' : ''}`}>
-        {/* One-way output handle: connects outward to image/generate nodes (and person slots for expression-adjust) */}
+        {/* `image-to-prompt` skills accept an image wired into the left `image-in` port */}
+        {isImageToPrompt && (
+          <Handle
+            type="target"
+            position={Position.Left}
+            id="image-in"
+            className="nc-plus-handle nc-plus-handle-image"
+            title="连入图片自动反推提示词"
+          />
+        )}
+
+        {/* Output handle: connects outward to image nodes (or to a prompt node for `image-to-prompt`) */}
         <Handle
           type="source"
           position={Position.Right}
           id="skill-out"
-          className="nc-plus-handle nc-plus-handle-skill"
+          className={`nc-plus-handle ${isImageToPrompt ? 'nc-plus-handle-prompt' : 'nc-plus-handle-skill'}`}
         />
 
         <div className="nc-skill-card-body">
           {(catalogItem?.description || data.description) && (
             <p className="nc-skill-desc">{catalogItem?.description || data.description}</p>
+          )}
+
+          {isImageToPrompt && reverseSourceInfo && (
+            <div className="nc-skill-source-row">
+              <div className="nc-skill-source-thumb">
+                {reverseSourceInfo.url ? (
+                  <img src={reverseSourceInfo.url} alt={reverseSourceInfo.title} draggable={false} />
+                ) : (
+                  <ImageIcon size={13} />
+                )}
+              </div>
+              <div className="nc-skill-source-meta">
+                <span className="nc-skill-source-title">{reverseSourceInfo.title}</span>
+                <span className="nc-skill-source-sub">
+                  {reverseSourceInfo.connected ? '已连入源图' : '连线已断开，可重连'}
+                </span>
+              </div>
+            </div>
           )}
 
           {isExpressionSkill && exprSummary && (
@@ -389,8 +541,125 @@ export function SkillNode({ id, data, selected }: NodeProps & { data: SkillNodeD
             </div>
           )}
 
+          {isImageToPrompt && rpStatus === 'error' && rpFailure && (
+            <div
+              className="nc-skill-error-box nodrag"
+              title={rpFailure.raw}
+              onMouseDown={(e) => e.stopPropagation()}
+            >
+              <div className="nc-skill-error-head">
+                <AlertCircle size={12} />
+                <span>{rpFailure.title}</span>
+              </div>
+              <p className="nc-skill-error-hint">{rpFailure.hint}</p>
+            </div>
+          )}
+
           <div className="nc-skill-footer">
-            {connectedTargetIds.length > 0 ? (
+            {isImageToPrompt ? (
+              rpStatus === 'running' ? (
+                <>
+                  <span className="nc-skill-conn-status">
+                    <Loader2 size={11} className="nc-spin" /> 正在反推…
+                  </span>
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-ghost nc-skill-run-btn nodrag"
+                    data-action="cancel-reverse-prompt"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void cancelReversePromptSkill(id);
+                    }}
+                  >
+                    <Square size={10} /> 取消
+                  </button>
+                </>
+              ) : rpStatus === 'error' ? (
+                <>
+                  <span className="nc-skill-conn-hint">反推失败</span>
+                  <button
+                    type="button"
+                    className="nc-btn nc-btn-cta nc-skill-run-btn nodrag"
+                    data-action="retry-reverse-prompt"
+                    disabled={!reverseSourceInfo?.hasImage}
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void runReversePromptSkill(id, {
+                        sourceNodeId: reverseSourceInfo?.nodeId,
+                        createNewOutput: !outputPromptExists,
+                      });
+                    }}
+                  >
+                    <RefreshCw size={10} /> 重试
+                  </button>
+                </>
+              ) : rpStatus === 'done' ? (
+                <>
+                  <span className="nc-skill-conn-status">
+                    <Check size={11} /> 已输出文本
+                  </span>
+                  <div className="nc-skill-footer-actions nodrag">
+                    {outputPromptExists && (
+                      <button
+                        type="button"
+                        className="nc-btn nc-btn-ghost nc-skill-run-btn"
+                        data-action="focus-reverse-prompt"
+                        onMouseDown={(e) => e.stopPropagation()}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          focusOutputPrompt();
+                        }}
+                      >
+                        <LocateFixed size={10} /> 定位
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="nc-btn nc-btn-cta nc-skill-run-btn"
+                      data-action="rerun-reverse-prompt"
+                      disabled={!reverseSourceInfo?.hasImage}
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void runReversePromptSkill(id, {
+                          sourceNodeId: reverseSourceInfo?.nodeId,
+                          createNewOutput: !outputPromptExists,
+                        });
+                      }}
+                    >
+                      <RefreshCw size={10} /> 重推
+                    </button>
+                  </div>
+                </>
+              ) : reverseSourceInfo ? (
+                reverseSourceInfo.hasImage ? (
+                  <>
+                    <span className="nc-skill-conn-status">源图已连入</span>
+                    <button
+                      type="button"
+                      className="nc-btn nc-btn-cta nc-skill-run-btn nodrag"
+                      data-action="run-reverse-prompt"
+                      onMouseDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void runReversePromptSkill(id, {
+                          sourceNodeId: reverseSourceInfo.nodeId,
+                          createNewOutput: true,
+                        });
+                      }}
+                    >
+                      <Play size={10} fill="currentColor" /> 反推
+                    </button>
+                  </>
+                ) : (
+                  <span className="nc-skill-conn-hint">源节点暂无图片</span>
+                )
+              ) : (
+                <span className="nc-skill-conn-hint">将图片连入左侧 +，自动新建文本节点</span>
+              )
+            ) : connectedTargetIds.length > 0 ? (
               <>
                 <span className="nc-skill-conn-status">
                   <Sparkles size={11} /> 已连 {connectedTargetIds.length} 个目标

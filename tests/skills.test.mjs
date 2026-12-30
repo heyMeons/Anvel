@@ -6,12 +6,13 @@ import path from 'node:path';
 import { test } from 'node:test';
 import zlib from 'node:zlib';
 import {
+  AnalysisRunner,
   buildPersonDetectionInstruction,
   createVisionProxyImage,
   downgradeToFastModel,
   parsePersonDetectionOutput,
 } from '../server/analysis.mjs';
-import { resolveGenerateInputs, validateEdge } from '../server/dag.mjs';
+import { resolveGenerateInputs, resolvePromptChain, validateEdge } from '../server/dag.mjs';
 import { startDesktopServer } from '../server/desktop-server.mjs';
 import { hydrateCanvasUrls } from '../server/graph-mutations.mjs';
 import { JobRunner } from '../server/job-runner.mjs';
@@ -48,10 +49,12 @@ import {
   MATERIAL_REGEN_STYLE_LOCK_CLAUSE,
   buildMaterialRegenAnalysisInstruction,
   buildPromptSkillDirectives,
+  buildReversePromptInstruction,
   compileMaterialRegenPrompt,
   discoverSkillCatalog,
   formatExpressionAxesDirective,
   parseMaterialRegenAnalysis,
+  parseReversePromptOutput,
   refreshSkillCatalogFromRemote,
   resetSkillRegistryCacheForTests,
 } from '../server/skills.mjs';
@@ -465,7 +468,7 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
     process.env.MEON_SKILLS_DIR = path.join(tmpDir, 'skills');
 
     const catalog = discoverSkillCatalog({ cachePath: path.join(tmpDir, 'empty-cache.json') });
-    assert.equal(catalog.skills.length, 8, 'must expose ONLY the 8 curated built-in skills');
+    assert.equal(catalog.skills.length, 9, 'must expose ONLY the 9 curated built-in skills');
     for (const s of catalog.skills) {
       assert.equal(s.source, 'builtin');
       assert.equal(s.installed, true);
@@ -485,7 +488,14 @@ test('discoverSkillCatalog returns ONLY curated built-in Skills and never auto-s
       catalog.skills.some((s) => s.id === 'hd-upscale' && s.category === 'repair' && s.mode === 'local-script')
     );
     assert.ok(catalog.skills.some((s) => s.id === 'character-turnaround' && s.category === 'enhance'));
-    assert.ok(catalog.skills.some((s) => s.id === 'remove-background' && s.category === 'enhance'));
+    assert.ok(
+      catalog.skills.some((s) => s.id === 'remove-background' && s.category === 'enhance')
+    );
+    assert.ok(
+      catalog.skills.some(
+        (s) => s.id === 'reverse-prompt' && s.mode === 'image-to-prompt' && s.category === 'enhance'
+      )
+    );
     assert.equal(
       catalog.skills.some((s) => s.id.startsWith('local:') || s.name === 'Demo Film Polish'),
       false,
@@ -1512,7 +1522,7 @@ test('online Skill Store hot-refresh updates declarative prompts, adds cloud Ski
       'stale remote prompt hd-upscale MUST NOT downgrade built-in local-script v2.0.0'
     );
     // Built-in baseline Skills remain intact alongside remote ones (8 built-in + 1 new cloud = 9)
-    assert.equal(res.skills.length, 9);
+    assert.equal(res.skills.length, 10);
 
     // Local-script hd-upscale stays protected at v2.0.0
     const hdProtected = res.skills.find((s) => s.id === 'hd-upscale');
@@ -1540,15 +1550,16 @@ test('online Skill Store hot-refresh updates declarative prompts, adds cloud Ski
     failServer = true;
     const offlineRes = await refreshSkillCatalogFromRemote({ registryUrl, cachePath });
     assert.equal(offlineRes.ok, false);
-    assert.equal(offlineRes.skills.length, 9);
+    assert.equal(offlineRes.skills.length, 10);
 
     // Also validate our real repo-root `skills-registry/manifest.json` JSON syntax & completeness
     const repoManifestPath = path.resolve(process.cwd(), 'skills-registry/manifest.json');
     const repoManifest = JSON.parse(fs.readFileSync(repoManifestPath, 'utf8'));
     assert.equal(repoManifest.schemaVersion, 1);
-    assert.equal(repoManifest.skills.length, 8);
+    assert.equal(repoManifest.skills.length, 9);
     assert.ok(repoManifest.skills.some((s) => s.id === 'expression-adjust' && s.supportsPersonSlot === true));
     assert.ok(repoManifest.skills.some((s) => s.id === 'remove-background' && s.category === 'enhance'));
+    assert.ok(repoManifest.skills.some((s) => s.id === 'reverse-prompt' && s.mode === 'image-to-prompt'));
 
     // HTTP endpoint regression check: GET /api/skills and POST /api/skills/refresh via desktop-server
     failServer = false;
@@ -2342,6 +2353,207 @@ exit 0
     else process.env.ANVEL_UPSCALE_RUNTIME_DIR = prevEnvDir;
     if (prevUrl === undefined) delete process.env.ANVEL_UPSCALE_DOWNLOAD_URL;
     else process.env.ANVEL_UPSCALE_DOWNLOAD_URL = prevUrl;
+    safeRmDir(tmpDir);
+  }
+});
+
+test('reverse-prompt skill instruction & parser cover exhaustive details in zh/en and filter errors', () => {
+  const zh = buildReversePromptInstruction('/tmp/sample.png', {
+    language: 'zh',
+    detailDepth: 'exhaustive',
+  });
+  for (const kw of ['精确数量', '构图', '镜头', '配色方案', '色温', '饱和度', '光影', '风格', 'Do NOT generate']) {
+    assert.ok(zh.includes(kw), `missing zh keyword: ${kw}`);
+  }
+  const en = buildReversePromptInstruction(null, { language: 'en', detailDepth: 'structured' });
+  assert.match(en, /English/);
+  assert.match(en, /140–240 words/);
+
+  assert.equal(
+    parseReversePromptOutput('{"prompt":"画面中共 2 人，35mm 广角平视，冷青与暖橙撞色"}'),
+    '画面中共 2 人，35mm 广角平视，冷青与暖橙撞色'
+  );
+  assert.equal(
+    parseReversePromptOutput('{"draft":1}\n```json\n{"prompt":"1 girl and 1 bike, 16:9 wide shot"}\n```'),
+    '1 girl and 1 bike, 16:9 wide shot'
+  );
+  assert.equal(
+    parseReversePromptOutput('好的，以下是反推结果：\n\n画面中共 1 只橘猫，居中三分法构图，85mm 浅景深暖阳逆光。'),
+    '画面中共 1 只橘猫，居中三分法构图，85mm 浅景深暖阳逆光。'
+  );
+  assert.equal(parseReversePromptOutput('AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED"}'), null);
+  assert.equal(parseReversePromptOutput('太短了'), null);
+});
+
+test('reverse-prompt skill DAG enforces image -> skill -> prompt without duplicating prompt text', () => {
+  const nodes = [
+    { id: 'img', type: 'generate', position: { x: 0, y: 0 }, data: { versions: [{ id: 'v1', assetId: 'a1' }], activeVersionId: 'v1' } },
+    { id: 'p0', type: 'prompt', position: { x: 0, y: 260 }, data: { role: 'main', text: '普通文本' } },
+    { id: 'sk-rp', type: 'skill', position: { x: 450, y: 0 }, data: { skillId: 'reverse-prompt', mode: 'image-to-prompt', params: {} } },
+    { id: 'sk-old', type: 'skill', position: { x: 450, y: 260 }, data: { skillId: 'gpt-demaze-local', mode: 'local-script', params: {} } },
+    { id: 'pOut', type: 'prompt', position: { x: 900, y: 0 }, data: { role: 'main', text: '编辑后的反推提示词' } },
+    { id: 'g1', type: 'generate', position: { x: 1350, y: 0 }, data: { versions: [] } },
+  ];
+
+  // Valid reverse-prompt wiring
+  assert.equal(validateEdge(nodes, [], { source: 'img', sourceHandle: 'image-out', target: 'sk-rp', targetHandle: 'image-in' }).valid, true);
+  assert.equal(validateEdge(nodes, [], { source: 'sk-rp', sourceHandle: 'skill-out', target: 'pOut', targetHandle: 'prompt-in' }).valid, true);
+
+  // Invalid reverse-prompt wiring
+  assert.equal(validateEdge(nodes, [], { source: 'p0', sourceHandle: 'prompt-out', target: 'sk-rp', targetHandle: 'image-in' }).valid, false);
+  assert.equal(validateEdge(nodes, [], { source: 'img', sourceHandle: 'prompt-out-style', target: 'sk-rp', targetHandle: 'image-in' }).valid, false);
+  assert.equal(validateEdge(nodes, [], { source: 'sk-rp', sourceHandle: 'skill-out', target: 'g1', targetHandle: 'any-in' }).valid, false);
+
+  // Existing image-modifying skills still reject incoming edges
+  assert.equal(validateEdge(nodes, [], { source: 'img', sourceHandle: 'image-out', target: 'sk-old', targetHandle: 'image-in' }).valid, false);
+
+  // End-to-end chain emits only prompt node text once and never attaches reverse-prompt as image skill
+  const edges = [
+    { id: 'e1', source: 'img', sourceHandle: 'image-out', target: 'sk-rp', targetHandle: 'image-in' },
+    { id: 'e2', source: 'sk-rp', sourceHandle: 'skill-out', target: 'pOut', targetHandle: 'prompt-in' },
+    { id: 'e3', source: 'pOut', sourceHandle: 'prompt-out', target: 'g1', targetHandle: 'any-in' },
+  ];
+  const chain = resolvePromptChain(nodes, edges, 'g1', 'prompt-in');
+  assert.deepEqual(chain.positiveParts, ['编辑后的反推提示词']);
+  const genInputs = resolveGenerateInputs(nodes, edges, 'g1', (id) => ({ filePath: `/tmp/${id}` }));
+  assert.equal(genInputs.attachedSkills.length, 0);
+});
+
+test('AnalysisRunner reverse-prompt auto-spawns prompt node, cancels cleanly, and reconciles on restart', async () => {
+  const tmpDir = makeTempDir('meon-rp-runner-');
+  try {
+    const board = new BoardStorage(tmpDir);
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+      'base64'
+    );
+    const imp = board.saveAssetFromBuffer(png, {
+      filename: 'street.png',
+      mimeType: 'image/png',
+      bucket: 'uploads',
+    });
+    board.saveCanvas({
+      ...board.loadCanvas(),
+      nodes: [
+        {
+          id: 'img-1',
+          type: 'generate',
+          position: { x: 80, y: 80 },
+          data: {
+            title: '街景',
+            versions: [{ id: 'v1', assetId: imp.assetId, file: imp.file || imp.assetId, url: 'http://127.0.0.1/a.png', createdAt: new Date().toISOString(), provider: 'upload', model: 'upload' }],
+            activeVersionId: 'v1',
+          },
+        },
+        {
+          id: 'sk-rp',
+          type: 'skill',
+          position: { x: 520, y: 80 },
+          data: { title: '反推提示词', skillId: 'reverse-prompt', skillName: '反推提示词', mode: 'image-to-prompt', category: 'enhance', params: { language: 'zh', detailDepth: 'exhaustive' } },
+        },
+      ],
+      edges: [{ id: 'e-in', source: 'img-1', sourceHandle: 'image-out', target: 'sk-rp', targetHandle: 'image-in', type: 'typed' }],
+    });
+
+    const events = [];
+    let mode = 'ok';
+    const runner = new AnalysisRunner({
+      storage: board,
+      broadcast: (event, data) => events.push({ event, data }),
+      formatAssetUrl: (f) => `http://127.0.0.1/asset/${f}`,
+      reversePrompt: async ({ imagePath, signal }) => {
+        assert.equal(imagePath, imp.filePath);
+        if (mode === 'err') throw new Error('模拟反推失败');
+        if (mode === 'hang') {
+          await new Promise((_resolve, reject) => {
+            signal.addEventListener('abort', () => reject(new Error('任务已取消')), { once: true });
+          });
+        }
+        return {
+          prompt: '画面中共 1 名行人走过雨夜街道，35mm 广角低角度，冷青主调配琥珀街灯点缀。',
+          engine: 'MockCLI',
+          model: 'mock-v1',
+        };
+      },
+    });
+
+    // 1. Success auto-spawns prompt node and connects skill-out -> prompt-in
+    const started = runner.startReversePrompt({ skillNodeId: 'sk-rp', sourceNodeId: 'img-1' });
+    assert.equal(started.status, 'running');
+    assert.ok(started.outputNodeId);
+    assert.equal(runner.getActiveCount(), 1);
+    await new Promise((r) => setTimeout(r, 40));
+
+    let doc = board.loadCanvas();
+    let sk = doc.nodes.find((n) => n.id === 'sk-rp');
+    let out = doc.nodes.find((n) => n.id === started.outputNodeId);
+    assert.equal(sk.data.reversePrompt.status, 'done');
+    assert.equal(out.type, 'prompt');
+    assert.equal(out.data.title, '街景 · 反推提示词');
+    assert.equal(out.data.generating, false);
+    assert.match(out.data.text, /画面中共 1 名行人/);
+    assert.ok(doc.edges.some((e) => e.source === 'sk-rp' && e.sourceHandle === 'skill-out' && e.target === out.id && e.targetHandle === 'prompt-in'));
+    assert.ok(events.some((e) => e.data.source === 'reverse-prompt' && e.data.reversePromptStatus === 'done'));
+
+    // 2. Failure sets error status and clears generating
+    mode = 'err';
+    runner.startReversePrompt({ skillNodeId: 'sk-rp', sourceNodeId: 'img-1', outputNodeId: out.id });
+    await new Promise((r) => setTimeout(r, 40));
+    doc = board.loadCanvas();
+    assert.equal(doc.nodes.find((n) => n.id === 'sk-rp').data.reversePrompt.status, 'error');
+    assert.equal(doc.nodes.find((n) => n.id === out.id).data.generating, false);
+
+    // 3. Cancel aborts running task and clears generating
+    mode = 'hang';
+    runner.startReversePrompt({ skillNodeId: 'sk-rp', sourceNodeId: 'img-1', outputNodeId: out.id });
+    assert.equal(board.loadCanvas().nodes.find((n) => n.id === out.id).data.generating, true);
+    const cancelled = runner.cancelReversePrompt({ skillNodeId: 'sk-rp' });
+    assert.equal(cancelled.status, 'idle');
+    await new Promise((r) => setTimeout(r, 20));
+    doc = board.loadCanvas();
+    assert.equal(doc.nodes.find((n) => n.id === 'sk-rp').data.reversePrompt.status, 'idle');
+    assert.equal(doc.nodes.find((n) => n.id === out.id).data.generating, false);
+
+    // 4. Reconcile cleans up orphaned running reverse-prompt & generating prompt on restart
+    board.saveCanvas({
+      ...doc,
+      nodes: doc.nodes.map((n) => {
+        if (n.id === 'sk-rp') return { ...n, data: { ...n.data, reversePrompt: { ...n.data.reversePrompt, status: 'running' } } };
+        if (n.id === out.id) return { ...n, data: { ...n.data, generating: true } };
+        return n;
+      }),
+    });
+    const fixed = board.reconcileInterruptedState();
+    assert.ok(fixed.analysesFixed >= 1);
+    doc = board.loadCanvas();
+    assert.equal(doc.nodes.find((n) => n.id === 'sk-rp').data.reversePrompt.status, 'error');
+    assert.equal(doc.nodes.find((n) => n.id === out.id).data.generating, false);
+
+    // 5. HTTP endpoints respond cleanly via desktop-server
+    const srv = await startDesktopServer({
+      workspaceDir: tmpDir,
+      port: 0,
+      token: 'rp-tok',
+      skillsCachePath: path.join(tmpDir, 'skills-cache.json'),
+    });
+    try {
+      const cancelRes = await fetch(`${srv.origin}/api/skill/reverse-prompt/cancel`, {
+        method: 'POST',
+        headers: { 'X-Canvas-Token': 'rp-tok', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: '', skillNodeId: 'sk-rp' }),
+      });
+      // No open board yet returns 400 (expected), route itself is registered (never 404)
+      assert.notEqual(cancelRes.status, 404);
+      const startRes = await fetch(`${srv.origin}/api/skill/reverse-prompt`, {
+        method: 'POST',
+        headers: { 'X-Canvas-Token': 'rp-tok', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: '', skillNodeId: 'sk-rp' }),
+      });
+      assert.notEqual(startRes.status, 404);
+    } finally {
+      await srv.close();
+    }
+  } finally {
     safeRmDir(tmpDir);
   }
 });

@@ -111,6 +111,16 @@ export function summarizeCanvasGraph(canvas, storage, formatAssetUrl, boardPath 
         skillName: node.data?.skillName || base.title,
         mode: node.data?.mode || 'prompt',
         params: node.data?.params || {},
+        ...(node.data?.reversePrompt
+          ? {
+              reversePrompt: {
+                status: node.data.reversePrompt.status || 'idle',
+                sourceNodeId: node.data.reversePrompt.sourceNodeId || null,
+                outputNodeId: node.data.reversePrompt.outputNodeId || null,
+                text: node.data.reversePrompt.text || '',
+              },
+            }
+          : {}),
       };
     }
     if (node.type === 'image') {
@@ -280,13 +290,23 @@ export function applyCanvasMutations(canvas, operations, storage, formatAssetUrl
           : srcNode?.type === 'prompt' || srcNode?.type === 'concat'
             ? 'prompt-out'
             : 'image-out');
+      const isTargetReverseSkill =
+        tgtNode?.type === 'skill' &&
+        (tgtNode.data?.mode === 'image-to-prompt' || tgtNode.data?.skillId === 'reverse-prompt');
+      const isSourceReverseSkill =
+        srcNode?.type === 'skill' &&
+        (srcNode.data?.mode === 'image-to-prompt' || srcNode.data?.skillId === 'reverse-prompt');
       const defaultTgtHandle =
         item.targetHandle ||
         (tgtNode?.type === 'generate'
           ? 'any-in'
-          : defaultSrcHandle.startsWith('prompt')
-            ? 'prompt-in'
-            : 'image-in');
+          : isTargetReverseSkill
+            ? 'image-in'
+            : isSourceReverseSkill && tgtNode?.type === 'prompt'
+              ? 'prompt-in'
+              : defaultSrcHandle.startsWith('prompt')
+                ? 'prompt-in'
+                : 'image-in');
       const candidate = {
         id: item.edgeId || `edge-${crypto.randomUUID().slice(0, 8)}`,
         source: item.source,

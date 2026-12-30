@@ -10,6 +10,7 @@ import { runClaudePrint } from './providers/claude-cli.mjs';
 import { runGeminiPrint } from './providers/gemini-cli.mjs';
 import { getProviderCatalog, pickRecommendedModel } from './providers/index.mjs';
 import { spawnCliProcess } from './providers/utils.mjs';
+import { buildReversePromptInstruction, parseReversePromptOutput } from './skills.mjs';
 
 /**
  * Downscale a large image to a lightweight JPEG proxy (e.g. max 512px, ~30KB) in pure JS (~80ms)
@@ -577,6 +578,74 @@ export async function analyzeImageFile({
 }
 
 /**
+ * Reverse-engineer a maximally detailed image-generation prompt from an image via connected CLIs.
+ */
+export async function reversePromptFromImage({
+  imagePath,
+  params = {},
+  provider,
+  model,
+  jobDir,
+  assetsDir,
+  signal,
+  catalog = null,
+}) {
+  const { result, engine, model: usedModel } = await runVisionInstructionOnImage({
+    imagePath,
+    buildInstruction: (p) => buildReversePromptInstruction(p, params),
+    parseResult: parseReversePromptOutput,
+    provider,
+    model,
+    jobDir,
+    assetsDir,
+    signal,
+    catalog,
+    fastMode: false,
+    maxImageSide: 0,
+  });
+  return { prompt: result, engine, model: usedModel };
+}
+
+function findIncomingImageForSkill(canvas, skillNodeId, preferredSourceId = null) {
+  const nodes = canvas.nodes || [];
+  const edges = canvas.edges || [];
+  if (preferredSourceId) {
+    const found = nodes.find((n) => n.id === preferredSourceId);
+    if (found && (found.type === 'generate' || found.type === 'image')) return found;
+  }
+  const incoming = edges.filter((e) => {
+    if (e.target !== skillNodeId) return false;
+    const src = nodes.find((n) => n.id === e.source);
+    return (
+      src &&
+      (src.type === 'generate' || src.type === 'image') &&
+      !String(e.sourceHandle || '').startsWith('prompt')
+    );
+  });
+  const lastEdge = incoming.at(-1);
+  return lastEdge ? nodes.find((n) => n.id === lastEdge.source) || null : null;
+}
+
+function findFreePromptPos(nodes, baseX, baseY) {
+  const spawnX = Math.round(baseX / 20) * 20;
+  let spawnY = Math.round(baseY / 20) * 20;
+  const col = nodes.filter((n) => Math.abs((n.position?.x ?? 0) - spawnX) < 260);
+  const overlaps = (top) =>
+    col.some(
+      (n) =>
+        (n.position?.y ?? 0) < top + 260 &&
+        (n.position?.y ?? 0) + (n.measured?.height ?? 240) > top - 40
+    );
+  if (overlaps(spawnY)) {
+    spawnY =
+      Math.round(
+        (Math.max(...col.map((n) => (n.position?.y ?? 0) + (n.measured?.height ?? 240))) + 40) / 20
+      ) * 20;
+  }
+  return { x: spawnX, y: spawnY };
+}
+
+/**
  * Vision instruction to detect every replaceable person/character in an image with
  * normalized [0..1] full-body and face bounding boxes.
  */
@@ -733,6 +802,7 @@ export class AnalysisRunner {
     configStore = null,
     getCatalog = null,
     analyze = analyzeImageFile,
+    reversePrompt = reversePromptFromImage,
   }) {
     this.storage = storage;
     this.broadcast = broadcast;
@@ -741,6 +811,7 @@ export class AnalysisRunner {
     this.configStore = configStore;
     this.getCatalog = getCatalog || (() => getProviderCatalog(this.configStore));
     this.analyze = analyze;
+    this.reversePrompt = reversePrompt;
     this.running = new Map();
     this.disposed = false;
   }
@@ -848,5 +919,229 @@ export class AnalysisRunner {
     })();
 
     return { nodeId, status: 'analyzing' };
+  }
+
+  /**
+   * Run the `reverse-prompt` Skill node against a connected image node and write
+   * the exhaustive prompt output into a linked `prompt` node (auto-spawning one if omitted).
+   */
+  startReversePrompt({
+    skillNodeId,
+    sourceNodeId = null,
+    outputNodeId = null,
+    params = null,
+    provider: reqProvider = '',
+    model: reqModel = '',
+  }) {
+    const canvas = this.storage.loadCanvas();
+    if (!canvas) throw new Error('找不到当前画板');
+    const skillNode = (canvas.nodes || []).find((n) => n.id === skillNodeId);
+    const isReverseSkill =
+      skillNode &&
+      skillNode.type === 'skill' &&
+      (skillNode.data?.mode === 'image-to-prompt' || skillNode.data?.skillId === 'reverse-prompt');
+    if (!isReverseSkill) {
+      throw new Error(`反推提示词 Skill 节点不存在: ${skillNodeId}`);
+    }
+
+    const sourceNode = findIncomingImageForSkill(canvas, skillNodeId, sourceNodeId);
+    if (!sourceNode) throw new Error('请先将一张图片连入「反推提示词」左侧端口');
+    const assetId = resolveNodeImageAsset(sourceNode);
+    if (!assetId) throw new Error('源节点暂无图片，请先上传或生成图片后再运行反推');
+    const asset = this.storage.getAsset(assetId);
+    if (!asset?.filePath) throw new Error('源图片资源已丢失');
+
+    let resolvedOutputId = outputNodeId || null;
+    let outputNode = resolvedOutputId
+      ? (canvas.nodes || []).find((n) => n.id === resolvedOutputId && n.type === 'prompt')
+      : null;
+
+    if (!outputNode) {
+      resolvedOutputId = `prompt-${crypto.randomUUID().slice(0, 8)}`;
+      const pos = findFreePromptPos(
+        canvas.nodes,
+        (skillNode.position?.x ?? 0) + 450,
+        skillNode.position?.y ?? 0
+      );
+      outputNode = {
+        id: resolvedOutputId,
+        type: 'prompt',
+        position: pos,
+        selected: false,
+        data: {
+          title: `${sourceNode.data?.title || '图片'} · 反推提示词`,
+          role: 'main',
+          text: '',
+          generating: true,
+        },
+      };
+      canvas.nodes.push(outputNode);
+      canvas.edges.push({
+        id: `edge-${skillNodeId}-${resolvedOutputId}-${crypto.randomUUID().slice(0, 4)}`,
+        source: skillNodeId,
+        sourceHandle: 'skill-out',
+        target: resolvedOutputId,
+        targetHandle: 'prompt-in',
+        type: 'typed',
+      });
+    } else {
+      outputNode.data = { ...outputNode.data, generating: true };
+    }
+
+    const runKey = `skill:${skillNodeId}`;
+    this.running.get(runKey)?.abort();
+    const controller = new AbortController();
+    this.running.set(runKey, controller);
+
+    const cfg = this.configStore?.getConfig() || null;
+    let provider = '';
+    let model = '';
+    if (reqProvider) {
+      provider = reqProvider;
+      model = reqModel || '';
+    } else if (cfg?.analysisProvider) {
+      provider = cfg.analysisProvider;
+      model = cfg.analysisModel || '';
+    }
+
+    const mergedParams = {
+      ...(skillNode.data?.params || {}),
+      ...(params && typeof params === 'object' ? params : {}),
+    };
+
+    skillNode.data = {
+      ...skillNode.data,
+      reversePrompt: {
+        ...(skillNode.data?.reversePrompt || {}),
+        status: 'running',
+        error: null,
+        sourceNodeId: sourceNode.id,
+        sourceAssetId: assetId,
+        outputNodeId: resolvedOutputId,
+      },
+    };
+
+    const savedStart = this.storage.saveCanvas(canvas);
+    this.broadcast('canvas:updated', {
+      canvas: this.hydrate ? this.hydrate(savedStart, this.formatAssetUrl) : savedStart,
+      source: 'reverse-prompt',
+      reversePromptStatus: 'running',
+    });
+
+    const jobDir = path.join(this.storage.jobsDir, `reverse-prompt-${crypto.randomUUID().slice(0, 8)}`);
+    (async () => {
+      try {
+        const result = await this.reversePrompt({
+          imagePath: asset.filePath,
+          params: mergedParams,
+          provider,
+          model,
+          jobDir,
+          assetsDir: this.storage.assetsDir,
+          signal: controller.signal,
+          catalog: this.getCatalog(),
+        });
+        if (this.disposed || controller.signal.aborted) return;
+        if (this.running.get(runKey) === controller) this.running.delete(runKey);
+
+        const latest = this.storage.loadCanvas();
+        if (!latest) return;
+        const sNode = latest.nodes.find((n) => n.id === skillNodeId);
+        const oNode = latest.nodes.find((n) => n.id === resolvedOutputId);
+        if (oNode && oNode.type === 'prompt') {
+          oNode.data = { ...oNode.data, text: result.prompt, generating: false };
+        }
+        if (sNode && sNode.type === 'skill') {
+          sNode.data = {
+            ...sNode.data,
+            reversePrompt: {
+              ...(sNode.data?.reversePrompt || {}),
+              status: 'done',
+              error: null,
+              text: result.prompt,
+              engine: result.engine || '',
+              model: result.model || '',
+              updatedAt: new Date().toISOString(),
+            },
+          };
+        }
+        const saved = this.storage.saveCanvas(latest);
+        this.broadcast('canvas:updated', {
+          canvas: this.hydrate ? this.hydrate(saved, this.formatAssetUrl) : saved,
+          source: 'reverse-prompt',
+          reversePromptStatus: 'done',
+        });
+      } catch (err) {
+        if (this.disposed || controller.signal.aborted) return;
+        if (this.running.get(runKey) === controller) this.running.delete(runKey);
+
+        const latest = this.storage.loadCanvas();
+        if (!latest) return;
+        const sNode = latest.nodes.find((n) => n.id === skillNodeId);
+        const oNode = latest.nodes.find((n) => n.id === resolvedOutputId);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (oNode && oNode.type === 'prompt') {
+          oNode.data = { ...oNode.data, generating: false };
+        }
+        if (sNode && sNode.type === 'skill') {
+          sNode.data = {
+            ...sNode.data,
+            reversePrompt: {
+              ...(sNode.data?.reversePrompt || {}),
+              status: 'error',
+              error: errMsg,
+            },
+          };
+        }
+        const saved = this.storage.saveCanvas(latest);
+        this.broadcast('canvas:updated', {
+          canvas: this.hydrate ? this.hydrate(saved, this.formatAssetUrl) : saved,
+          source: 'reverse-prompt',
+          reversePromptStatus: 'error',
+          reversePromptError: errMsg,
+        });
+      } finally {
+        if (this.running.get(runKey) === controller) this.running.delete(runKey);
+      }
+    })();
+
+    return { skillNodeId, outputNodeId: resolvedOutputId, status: 'running' };
+  }
+
+  /** Cancel an in-flight `reverse-prompt` Skill run and clear generating indicators. */
+  cancelReversePrompt({ skillNodeId }) {
+    const runKey = `skill:${skillNodeId}`;
+    const controller = this.running.get(runKey);
+    if (controller) {
+      this.running.delete(runKey);
+      controller.abort();
+    }
+    const canvas = this.storage.loadCanvas();
+    if (!canvas) return { skillNodeId, status: 'idle' };
+    const sNode = (canvas.nodes || []).find((n) => n.id === skillNodeId);
+    if (sNode && sNode.type === 'skill') {
+      const outId = sNode.data?.reversePrompt?.outputNodeId;
+      sNode.data = {
+        ...sNode.data,
+        reversePrompt: {
+          ...(sNode.data?.reversePrompt || {}),
+          status: 'idle',
+          error: null,
+        },
+      };
+      if (outId) {
+        const oNode = (canvas.nodes || []).find((n) => n.id === outId);
+        if (oNode && oNode.type === 'prompt' && oNode.data?.generating) {
+          oNode.data = { ...oNode.data, generating: false };
+        }
+      }
+      const saved = this.storage.saveCanvas(canvas);
+      this.broadcast('canvas:updated', {
+        canvas: this.hydrate ? this.hydrate(saved, this.formatAssetUrl) : saved,
+        source: 'reverse-prompt',
+        reversePromptStatus: 'idle',
+      });
+    }
+    return { skillNodeId, status: 'idle' };
   }
 }

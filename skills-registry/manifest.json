@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "registryVersion": "2026.12.28.2",
-  "updatedAt": "2026-12-28T03:35:00+08:00",
+  "registryVersion": "2026.12.31.1",
+  "updatedAt": "2026-12-31T02:10:00+08:00",
   "skills": [
     {
       "id": "gpt-demaze-local",
@@ -322,6 +322,38 @@
           "label": "强力校色",
           "type": "toggle",
           "default": false
+        }
+      ]
+    },
+    {
+      "id": "reverse-prompt",
+      "version": "1.0.0",
+      "name": "反推提示词",
+      "shortName": "反推提示词",
+      "description": "连入图片即可穷尽反推人数、主体、构图、镜头、完整配色与光影，自动新建文本节点输出全量提示词。",
+      "category": "enhance",
+      "mode": "image-to-prompt",
+      "tags": ["全量反推", "直出文本"],
+      "paramsSchema": [
+        {
+          "key": "language",
+          "label": "输出语言",
+          "type": "select",
+          "default": "zh",
+          "options": [
+            { "value": "zh", "label": "中文" },
+            { "value": "en", "label": "English" }
+          ]
+        },
+        {
+          "key": "detailDepth",
+          "label": "详细程度",
+          "type": "select",
+          "default": "exhaustive",
+          "options": [
+            { "value": "exhaustive", "label": "穷尽全细节" },
+            { "value": "structured", "label": "分段精炼" }
+          ]
         }
       ]
     }
