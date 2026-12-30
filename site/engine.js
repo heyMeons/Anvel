@@ -1,16 +1,17 @@
 /**
- * Anvel Independent Official Website — Real-time Graphics & Kinetic Physics Engine
+ * Anvel Independent Official Website (V3) — Warm Humanist Optical & Kinetic Engine
  * Pure native ES Module · Zero external dependencies · HTTP & file:// safe (0 CORS)
  *
- * Modules:
- *  1. Dual-Layer 3D Chromatic Dispersion Glass Orbs Engine (#bg-orbs-canvas & #fg-orbs-canvas)
- *  2. Fast Preloader Choreography (Act 00)
- *  3. Native-Scroll Spring Interpolation, Blur Reveal & Multi-Act Parallax (Act 01/03/04/06)
- *  4. Act 05 4-Step Sticky Workflow Stage, SVG Progress Ring & Live Compare/Mix/Lock Controls
- *  5. Act 07 Giant Feature Matrix & 2D Damped Spring Floating Preview / Mobile Accordion
- *  6. Act 08 Dark Glass 3-Tab Foundation Panel & 3 Interactive Micro-Demos
- *  7. Header Navigation, Back-to-Top, Story Modal & Fullscreen Lightbox Modal
- *  8. Verification & Automation Hook (window.ANVEL_ENGINE)
+ * Aesthetic & Architecture:
+ *  - Warm darkroom daylight optics (zero neon cyan/purple)
+ *  - Single low-overhead background canvas (#orbs-canvas, z-index: 4, always behind text)
+ *  - Restrained blown-crystal memory orbs appearing ONLY twice across the 8 acts:
+ *      1) Act 02 (#whatis-orb-zone): 7 calm crystal orbs (orderly vault <-> warm-white silk links)
+ *      2) Act 08 (#footer-orb-anchor): 12 serene crystal memory orbs + golden sunset aura
+ *    Everywhere else (Act 01 Hero, Act 03–07) cleanly fades to alpha = 0 & idles canvas work.
+ *  - Full 8-act orchestration: Preloader, Warm Glass Hero Toggle, Dual-Core Morph,
+ *    Manifesto Blur-Resolve, Sticky 4-Step Workflow Stage + Compare Slider, 3-Column Gallery,
+ *    2D Spring Feature Preview / Mobile Accordion, 3-Tab Foundation Demos, Modals & Hooks.
  */
 
 const clamp = (v, min, max) => (v < min ? min : v > max ? max : v);
@@ -28,82 +29,63 @@ const $$ = (sel, root = document) =>
   root ? Array.from(root.querySelectorAll(sel)) : [];
 
 /* ==========================================================================
-   Configuration & Constants
+   Configuration & Constants (Warm Humanist Palette Only)
    ========================================================================== */
 
 const ORB_ASSET_PATHS = [
-  './assets/orb-portrait.jpg',           // 0
-  './assets/orb-coat.jpg',               // 1
-  './assets/orb-mix-v1.jpg',             // 2
-  './assets/orb-mix-v2.jpg',             // 3
-  './assets/orb-duo.jpg',                // 4
-  './assets/orb-fragrance.jpg',          // 5
-  './assets/07-project-hub-folders.png', // 6
-  './assets/anvel-emblem.png',           // 7
+  './assets/life-smile.jpg',   // 0: Golden-hour backlit warm smile
+  './assets/life-desk.jpg',    // 1: Morning sunlit desk, book, croissant & flowers
+  './assets/life-laugh.jpg',   // 2: Forest sunlight straw-hat laughter
+  './assets/life-friends.jpg', // 3: Two friends laughing in warm sun
+  './assets/life-sea.jpg',     // 4: Greek golden sunset sea shimmer
+  './assets/life-flowers.jpg', // 5: Honey-gold sunset bokeh & warm orange dahlias
 ];
 
-const ORB_COUNT = 18;
+const ORB_POOL_COUNT = 12; // 7 used in Act 02, all 12 in Act 08 Footer
 const SPRITE_SIZE = 256;
 const SPRITE_CENTER = SPRITE_SIZE / 2;
-const SPRITE_RADIUS = 112; // Leaves 16px margin for outer RGB chromatic halo
+const SPRITE_RADIUS = 108; // Leaves 20px margin for soft natural shadow & warm glow
 const SPRITE_DRAW_RATIO = SPRITE_SIZE / (SPRITE_RADIUS * 2);
 
 const RING_CIRCUMFERENCE = 125.66;
 
-const CANVAS_DAG_EDGES = [
-  [0, 3],
+// Minimal, graceful silk-filament pairs for Act 02 Canvas mode (7 orbs: 0..6)
+const ACT02_CANVAS_EDGES = [
+  [0, 2],
   [1, 3],
-  [1, 4],
   [2, 4],
-  [3, 6],
+  [3, 4],
+  [4, 5],
   [4, 6],
-  [5, 7],
-  [6, 8],
-  [7, 9],
-  [8, 9],
-  [4, 7],
 ];
 
-// Deterministic orb distribution: indices 0..6 are the 7 core Singularity orbs
-const ORB_SPRITE_MAP = [
-  0, 1, 2, 3, 4, 5, 6, 7,
-  0, 2, 3, 5, 1, 4, 6, 2, 0, 5,
+// Poised, serene asymmetric positions (normalized inside #whatis-orb-zone) for Act 02 Canvas mode
+const ACT02_CANVAS_ANCHORS = [
+  { x: 0.24, y: 0.24, z: 0.12, r: 42 },
+  { x: 0.72, y: 0.20, z: -0.15, r: 38 },
+  { x: 0.18, y: 0.56, z: -0.10, r: 40 },
+  { x: 0.56, y: 0.44, z: 0.22, r: 46 },
+  { x: 0.48, y: 0.68, z: 0.08, r: 44 },
+  { x: 0.80, y: 0.56, z: -0.18, r: 36 },
+  { x: 0.72, y: 0.82, z: 0.14, r: 38 },
 ];
 
-// Normalized Hero perimeter slots (avoids center headline/CTA zone)
-const HERO_SLOTS = [
-  { x: 0.09, y: 0.22, z: 0.34, r: 56 },
-  { x: 0.90, y: 0.20, z: -0.28, r: 62 },
-  { x: 0.14, y: 0.56, z: -0.42, r: 48 },
-  { x: 0.88, y: 0.54, z: 0.44, r: 54 },
-  { x: 0.07, y: 0.84, z: 0.24, r: 44 },
-  { x: 0.93, y: 0.82, z: -0.36, r: 50 },
-  { x: 0.23, y: 0.14, z: -0.52, r: 38 },
-  { x: 0.77, y: 0.13, z: 0.22, r: 42 },
-];
-
-// Act 03 Manifesto: 5 background (z < 0) + 5 foreground (z >= 0) threading through 7vw text
-const MANIFESTO_SLOTS = [
-  { x: 0.12, y: 0.24, z: -0.58, r: 62, speed: 0.42 },
-  { x: 0.84, y: 0.20, z: 0.48,  r: 58, speed: 0.76 },
-  { x: 0.30, y: 0.44, z: 0.36,  r: 50, speed: 0.64 },
-  { x: 0.68, y: 0.48, z: -0.44, r: 66, speed: 0.35 },
-  { x: 0.18, y: 0.70, z: 0.54,  r: 56, speed: 0.84 },
-  { x: 0.86, y: 0.66, z: -0.52, r: 60, speed: 0.40 },
-  { x: 0.48, y: 0.28, z: -0.68, r: 48, speed: 0.30 },
-  { x: 0.54, y: 0.76, z: 0.30,  r: 46, speed: 0.68 },
-  { x: 0.08, y: 0.50, z: -0.36, r: 44, speed: 0.48 },
-  { x: 0.92, y: 0.42, z: 0.24,  r: 42, speed: 0.60 },
-];
-
-// Quiet peripheral coordinates for Act 05–08 (ambient depth only, never blocks stage)
-const AMBIENT_SLOTS = [
-  { x: 0.05, y: 0.18, z: -0.82, r: 44 },
-  { x: 0.95, y: 0.24, z: -0.76, r: 48 },
-  { x: 0.04, y: 0.78, z: -0.88, r: 42 },
-  { x: 0.96, y: 0.74, z: -0.78, r: 46 },
-  { x: 0.12, y: 0.94, z: -0.92, r: 36 },
-  { x: 0.88, y: 0.08, z: -0.90, r: 38 },
+// Balanced 12-orb golden-angle 3D layout for Act 08 Footer cluster (serene, non-crowded)
+const FOOTER_CLUSTER_SLOTS = [
+  // Inner warm heart (4 orbs)
+  { x: -0.26, y: -0.20, z: 0.34, r: 50 },
+  { x: 0.28,  y: -0.14, z: 0.20, r: 46 },
+  { x: -0.18, y: 0.26,  z: 0.16, r: 48 },
+  { x: 0.24,  y: 0.28,  z: -0.12, r: 44 },
+  // Outer serene halo (8 orbs)
+  { x: -0.78, y: -0.34, z: -0.26, r: 38 },
+  { x: 0.02,  y: -0.66, z: -0.34, r: 40 },
+  { x: 0.76,  y: -0.36, z: 0.10,  r: 36 },
+  { x: 0.90,  y: 0.14,  z: -0.22, r: 42 },
+  { x: 0.66,  y: 0.60,  z: 0.24,  r: 38 },
+  { x: -0.02, y: 0.70,  z: -0.30, r: 40 },
+  { x: -0.68, y: 0.56,  z: 0.14,  r: 36 },
+  { x: -0.90, y: 0.10,  z: -0.20, r: 42 },
 ];
 
 /* ==========================================================================
@@ -127,18 +109,16 @@ const state = {
   scrollY: window.scrollY || window.pageYOffset || 0,
   smoothY: window.scrollY || window.pageYOffset || 0,
   activeAct: '01',
+  heroView: 'warm',  // 'warm' | 'canvas'
   coreMode: 'vault', // 'vault' | 'canvas'
-  coreMorph: 0,      // 0 = vault, 1 = canvas (smoothly interpolated)
-  activeStep: 1,
+  coreMorph: 0,      // 0 = vault, 1 = canvas
+  activeStep: 1,     // 1..4 (Act 04)
   step3Mode: 'mix',  // 'mix' | 'lock'
-  compareSplit: 58,
+  compareSplit: 56,
   compareUserControlled: false,
   compareDragging: false,
   compareRingVisible: true,
   upscaleMode: '2k', // '2k' | '4k'
-  singularityP: 0,
-  singularityPulsed: false,
-  singularityShockwaves: [], // { age, duration }
   specTab: 'cli',    // 'cli' | 'skills' | 'trust'
   menuOpen: false,
   storyOpen: false,
@@ -155,20 +135,22 @@ const state = {
   heroGlareY: 50,
   heroTargetGlareX: 50,
   heroTargetGlareY: 50,
-  fgMix: 1,
-  fgDirty: true,
+  act02Presence: 0,
+  act08Presence: 0,
+  lastOrbZone: 'none', // 'none' | '02' | '08'
+  canvasClean: true,
   rafId: 0,
   lastTime: 0,
   elapsed: 0,
-  staticRenderedOnce: false,
 };
 
-// Cached DOM References (all null-safe)
 const dom = {};
 
 function collectDOM() {
-  dom.bgCanvas = $('#bg-orbs-canvas');
-  dom.fgCanvas = $('#fg-orbs-canvas');
+  // Single background orbs canvas (graceful fallback if id differs)
+  dom.orbsCanvas = $('#orbs-canvas') || $('#bg-orbs-canvas');
+
+  // Global Chrome
   dom.header = $('#site-header');
   dom.brandHomeLink = $('#brand-home-link');
   dom.menuToggle = $('#btn-menu-toggle');
@@ -181,7 +163,7 @@ function collectDOM() {
   dom.preloaderPercent = $('#preloader-percent');
   dom.preloaderSkip = $('#btn-preloader-skip');
 
-  // Acts
+  // 8 Acts
   dom.acts = {
     '01': $('#act-01'),
     '02': $('#act-02'),
@@ -191,35 +173,32 @@ function collectDOM() {
     '06': $('#act-06'),
     '07': $('#act-07'),
     '08': $('#act-08'),
-    '09': $('#act-09'),
   };
 
-  // Act 01
-  dom.heroStage3d = $('#hero-stage-3d');
+  // Act 01 Hero Glass Frame & Warm/Canvas Toggle
+  dom.heroGlassFrame = $('#hero-glass-frame') || $('#hero-stage-3d');
+  dom.heroViewToggle = $('#hero-view-toggle');
+  dom.heroViewBtns = dom.heroViewToggle
+    ? $$('[data-hero-view]', dom.heroViewToggle)
+    : $$('button[data-hero-view]');
 
-  // Act 02
+  // Act 02 Dual-Core Definition
   dom.whatisCoreTabs = $('#whatis-core-tabs');
   dom.whatisOrbZone = $('#whatis-orb-zone');
   dom.coreModeBtns = $$('[data-core-mode]');
 
-  // Act 03
+  // Act 03 Warm 3-Line Manifesto
   dom.manifestoLines = $$('.manifesto-line');
 
-  // Act 04
-  dom.singularityCore = $('#singularity-core');
-  dom.singularityEmblem = $('#singularity-emblem');
-  dom.singularityPulse = $('#singularity-pulse');
-  dom.singularityCaption = $('#singularity-caption');
-
-  // Act 05
+  // Act 04 Sticky 4-Step Workflow Stage
   dom.stepHud = $('#step-progress-hud');
   dom.stepRingArc = $('#step-ring-arc');
   dom.stepRingCounter = $('#step-ring-counter');
   dom.stepJumpBtns = $$('[data-jump-step]');
   dom.stepNavBtns = $$('[data-step-nav]');
   dom.workflowPanels = $$('.workflow-panel[data-step]');
-  dom.act05StepScoped = dom.acts['05'] ? $$('[data-step]', dom.acts['05']) : [];
-  dom.act05StepCopies = dom.acts['05'] ? $$('[data-step-copy]', dom.acts['05']) : [];
+  dom.act04StepScoped = dom.acts['04'] ? $$('[data-step]', dom.acts['04']) : [];
+  dom.act04StepCopies = dom.acts['04'] ? $$('[data-step-copy]', dom.acts['04']) : [];
   dom.step3Subtoggle = $('#step3-subtoggle');
   dom.compareBox = $('#compare-slider-box');
   dom.compareAfter = $('#compare-after-layer');
@@ -228,10 +207,10 @@ function collectDOM() {
   dom.btnCompareRing = $('#btn-compare-ring');
   dom.compareUpscalePill = $('#compare-upscale-pill');
 
-  // Act 06
+  // Act 05 Warm 3-Column Parallax Gallery
   dom.ribbonCols = [$('#ribbon-col-1'), $('#ribbon-col-2'), $('#ribbon-col-3')];
 
-  // Act 07
+  // Act 06 5 Giant Capabilities Matrix
   dom.featureList = $('#feature-list');
   dom.featureRows = $$('.feature-row');
   dom.featureGhostBg = $('#feature-ghost-bg');
@@ -240,7 +219,7 @@ function collectDOM() {
   dom.featurePreviewBadge = $('#feature-preview-badge');
   dom.featurePreviewCaption = $('#feature-preview-caption');
 
-  // Act 08
+  // Act 07 Minimal Warm Dark-Glass 3-Tab Foundation
   dom.specTabsWrap = $('#spec-tabs');
   dom.specTabs = $$('[data-spec-tab]');
   dom.specPanels = $$('[data-spec-panel]');
@@ -252,7 +231,7 @@ function collectDOM() {
   dom.skillBootstrapBar = $('#skill-bootstrap-bar');
   dom.skillBootstrapStage = $('#skill-bootstrap-stage');
 
-  // Act 09
+  // Act 08 Warm Finale Footer
   dom.footerOrbAnchor = $('#footer-orb-anchor');
 
   // Modals
@@ -263,12 +242,12 @@ function collectDOM() {
   dom.lightboxCaption = $('#lightbox-caption');
   dom.btnLightboxClose = $('#btn-lightbox-close');
 
-  // Blur reveals
+  // Blur-resolve elements
   dom.blurReveals = $$('[data-blur-reveal]');
 }
 
 /* ==========================================================================
-   Section Layout Metrics Cache (Scroll-Independent Document Coordinates)
+   Layout Metrics Cache (Scroll-Independent Document Coordinates)
    ========================================================================== */
 
 const metrics = {
@@ -296,23 +275,24 @@ function measureLayout() {
     };
   }
 
-  resizeCanvases();
+  resizeCanvas();
 }
 
 /* ==========================================================================
-   MODULE 1: Dual-Layer 3D Chromatic Dispersion Glass Orbs Physics Engine
+   MODULE 1: Single-Canvas Blown-Crystal Memory Orbs (#orbs-canvas, z-index: 4)
+   Strictly 2 serene appearances: Act 02 (7 orbs) & Act 08 Footer (12 orbs)
+   Zero AI neon · Zero foreground text occlusion · Zero getImageData CORS
    ========================================================================== */
 
-let bgCtx = null;
-let fgCtx = null;
+let orbCtx = null;
 const orbSprites = [];
 const orbs = [];
 
 /**
- * Creates a 256x256 offscreen convex-lens optical glass orb sprite.
- * Strictly avoids getImageData() so both http:// and file:// run with 0 CORS errors.
+ * Offscreen 256x256 blown-crystal sphere pre-renderer.
+ * Uses pure warm-white Fresnel highlight rim & golden sunlit caustics (0 cyan/purple neon, 0 getImageData).
  */
-function renderOrbSprite(img, spriteIndex) {
+function renderCrystalOrbSprite(img, spriteIndex) {
   const off = document.createElement('canvas');
   off.width = SPRITE_SIZE;
   off.height = SPRITE_SIZE;
@@ -321,189 +301,155 @@ function renderOrbSprite(img, spriteIndex) {
 
   const C = SPRITE_CENTER;
   const R = SPRITE_RADIUS;
-  const isEmblem = spriteIndex === 7;
 
-  // Pass 0: Subtle ambient outer optical chromatic halo
-  const outerHalo = ctx.createRadialGradient(C, C, R * 0.85, C, C, R + 14);
-  outerHalo.addColorStop(0, 'rgba(56, 189, 248, 0.09)');
-  outerHalo.addColorStop(0.55, 'rgba(168, 85, 247, 0.06)');
-  outerHalo.addColorStop(1, 'rgba(0, 0, 0, 0)');
-  ctx.fillStyle = outerHalo;
+  // Pass 0: Gentle natural soft drop shadow + whisper-warm champagne outer breath
+  const dropShadow = ctx.createRadialGradient(C, C + 6, R * 0.65, C, C + 6, R + 18);
+  dropShadow.addColorStop(0, 'rgba(10, 8, 6, 0.36)');
+  dropShadow.addColorStop(0.65, 'rgba(10, 8, 6, 0.14)');
+  dropShadow.addColorStop(1, 'rgba(10, 8, 6, 0)');
+  ctx.fillStyle = dropShadow;
   ctx.beginPath();
-  ctx.arc(C, C, R + 14, 0, Math.PI * 2);
+  ctx.arc(C, C + 6, R + 18, 0, Math.PI * 2);
   ctx.fill();
 
-  // Pass 1: Spherical clip + base dark glass & magnified image crop
+  const warmBreath = ctx.createRadialGradient(C, C, R * 0.86, C, C, R + 12);
+  warmBreath.addColorStop(0, 'rgba(255, 236, 206, 0.10)');
+  warmBreath.addColorStop(1, 'rgba(255, 236, 206, 0)');
+  ctx.fillStyle = warmBreath;
+  ctx.beginPath();
+  ctx.arc(C, C, R + 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Pass 1: Spherical clip + gently magnified warm photography
   ctx.save();
   ctx.beginPath();
   ctx.arc(C, C, R, 0, Math.PI * 2);
   ctx.closePath();
   ctx.clip();
 
-  // Rich dark obsidian glass substrate (crucial for fallback & transparent emblem PNG)
+  // Warm espresso-glass base (smooth fallback before image arrives)
   const baseGrad = ctx.createRadialGradient(
     C - R * 0.28,
     C - R * 0.3,
-    R * 0.06,
+    R * 0.08,
     C,
     C,
     R * 1.05
   );
-  if (isEmblem) {
-    baseGrad.addColorStop(0, '#1f2336');
-    baseGrad.addColorStop(0.55, '#11121a');
-    baseGrad.addColorStop(1, '#08080c');
-  } else {
-    baseGrad.addColorStop(0, '#272936');
-    baseGrad.addColorStop(0.6, '#14151c');
-    baseGrad.addColorStop(1, '#0a0a0e');
-  }
+  baseGrad.addColorStop(0, '#362c24');
+  baseGrad.addColorStop(0.6, '#1e1916');
+  baseGrad.addColorStop(1, '#12100e');
   ctx.fillStyle = baseGrad;
   ctx.fillRect(C - R, C - R, R * 2, R * 2);
 
   if (img && img.naturalWidth > 0 && img.naturalHeight > 0) {
     const iw = img.naturalWidth;
     const ih = img.naturalHeight;
-    if (isEmblem) {
-      // Fit holographic emblem cleanly inside crystal glass core
-      const fitScale = (R * 1.44) / Math.max(iw, ih);
-      const dw = iw * fitScale;
-      const dh = ih * fitScale;
-      ctx.drawImage(img, C - dw * 0.5, C - dh * 0.5, dw, dh);
-    } else {
-      // Convex lens cover crop with subtle 1.18x optical magnification
-      const coverScale = (R * 2 * 1.18) / Math.min(iw, ih);
-      const dw = iw * coverScale;
-      const dh = ih * coverScale;
-      // Slightly favor upper-center framing for portraits (indices 0, 2, 3, 4)
-      const yBias = spriteIndex === 0 || spriteIndex === 2 || spriteIndex === 3 ? -R * 0.08 : 0;
-      ctx.drawImage(img, C - dw * 0.5, C - dh * 0.5 + yBias, dw, dh);
-    }
+    // Gentle convex-lens magnification (1.14x) preserving warm human framing
+    const coverScale = (R * 2 * 1.14) / Math.min(iw, ih);
+    const dw = iw * coverScale;
+    const dh = ih * coverScale;
+    const isPortrait = spriteIndex === 0 || spriteIndex === 2 || spriteIndex === 3;
+    const yBias = isPortrait ? -R * 0.06 : 0;
+    ctx.drawImage(img, C - dw * 0.5, C - dh * 0.5 + yBias, dw, dh);
   } else {
-    // Procedural iridescent fallback gradient while image loads
-    const hueShift = (spriteIndex * 43) % 360;
+    // Soft warm champagne-to-terracotta fallback before photo loads
     const fb = ctx.createLinearGradient(C - R, C - R, C + R, C + R);
-    fb.addColorStop(0, `hsla(${(200 + hueShift) % 360}, 62%, 34%, 0.65)`);
-    fb.addColorStop(0.5, 'rgba(24, 24, 32, 0.55)');
-    fb.addColorStop(1, `hsla(${(275 + hueShift) % 360}, 68%, 36%, 0.65)`);
+    fb.addColorStop(0, 'rgba(244, 198, 146, 0.28)');
+    fb.addColorStop(0.55, 'rgba(138, 102, 74, 0.16)');
+    fb.addColorStop(1, 'rgba(32, 24, 19, 0.45)');
     ctx.fillStyle = fb;
     ctx.fillRect(C - R, C - R, R * 2, R * 2);
   }
 
-  // Pass 2: Deep 3D Spherical Volume Shading & Limb Darkening
+  // Pass 2: Warm blown-crystal volume shading (warm umber limb, never cold blue-black)
   const volGrad = ctx.createRadialGradient(
     C - R * 0.25,
     C - R * 0.28,
-    R * 0.08,
+    R * 0.10,
     C,
     C,
     R
   );
-  volGrad.addColorStop(0, 'rgba(255, 255, 255, 0.08)');
-  volGrad.addColorStop(0.52, 'rgba(0, 0, 0, 0.00)');
-  volGrad.addColorStop(0.84, 'rgba(5, 5, 12, 0.36)');
-  volGrad.addColorStop(1, 'rgba(2, 2, 8, 0.72)');
+  volGrad.addColorStop(0, 'rgba(255, 250, 240, 0.10)');
+  volGrad.addColorStop(0.56, 'rgba(0, 0, 0, 0)');
+  volGrad.addColorStop(0.86, 'rgba(18, 13, 9, 0.26)');
+  volGrad.addColorStop(1, 'rgba(12, 9, 6, 0.56)');
   ctx.fillStyle = volGrad;
   ctx.fillRect(C - R, C - R, R * 2, R * 2);
 
-  // Subtle internal chromatic edge refraction band (screen composite, 0 getImageData)
-  ctx.save();
-  ctx.globalCompositeOperation = 'screen';
-  const prismRim = ctx.createLinearGradient(C - R, C - R, C + R, C + R);
-  prismRim.addColorStop(0, 'rgba(56, 189, 248, 0.28)');
-  prismRim.addColorStop(0.32, 'rgba(56, 189, 248, 0.0)');
-  prismRim.addColorStop(0.68, 'rgba(168, 85, 247, 0.0)');
-  prismRim.addColorStop(1, 'rgba(168, 85, 247, 0.30)');
-  ctx.strokeStyle = prismRim;
-  ctx.lineWidth = 10;
+  // Subtle internal warm glass refraction ring (pure warm cream, zero color fringe)
+  const innerRefract = ctx.createLinearGradient(C - R, C - R, C + R, C + R);
+  innerRefract.addColorStop(0, 'rgba(255, 252, 245, 0.22)');
+  innerRefract.addColorStop(0.42, 'rgba(255, 250, 242, 0)');
+  innerRefract.addColorStop(0.68, 'rgba(255, 232, 196, 0)');
+  innerRefract.addColorStop(1, 'rgba(255, 224, 178, 0.22)');
+  ctx.strokeStyle = innerRefract;
+  ctx.lineWidth = 8;
   ctx.beginPath();
-  ctx.arc(C, C, R - 4, 0, Math.PI * 2);
+  ctx.arc(C, C, R - 3.5, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.restore();
 
-  // Pass 3: Top Fresnel Specular Crescent & Soft Glass Reflection Arcs
+  // Pass 3: Soft blown-glass crescent highlight & sunlit internal caustic arc
   ctx.save();
-  ctx.translate(C - R * 0.26, C - R * 0.42);
-  ctx.rotate(-0.42);
-  ctx.scale(1, 0.46);
-  const specGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, R * 0.56);
-  specGrad.addColorStop(0, 'rgba(255, 255, 255, 0.64)');
-  specGrad.addColorStop(0.45, 'rgba(224, 244, 255, 0.22)');
-  specGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  ctx.translate(C - R * 0.26, C - R * 0.40);
+  ctx.rotate(-0.44);
+  ctx.scale(1, 0.44);
+  const specGrad = ctx.createRadialGradient(0, 0, 2, 0, 0, R * 0.54);
+  specGrad.addColorStop(0, 'rgba(255, 253, 248, 0.56)');
+  specGrad.addColorStop(0.48, 'rgba(255, 248, 236, 0.16)');
+  specGrad.addColorStop(1, 'rgba(255, 248, 236, 0)');
   ctx.fillStyle = specGrad;
   ctx.beginPath();
-  ctx.arc(0, 0, R * 0.56, 0, Math.PI * 2);
+  ctx.arc(0, 0, R * 0.54, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 
-  // Crisp upper-left inner glass reflection arc
+  // Delicate upper-left Fresnel highlight crescent
   const upperArcGrad = ctx.createLinearGradient(
     C - R * 0.85,
     C - R * 0.85,
-    C + R * 0.2,
-    C - R * 0.1
+    C + R * 0.18,
+    C - R * 0.12
   );
-  upperArcGrad.addColorStop(0, 'rgba(255, 255, 255, 0.05)');
-  upperArcGrad.addColorStop(0.45, 'rgba(255, 255, 255, 0.68)');
-  upperArcGrad.addColorStop(0.8, 'rgba(186, 230, 253, 0.36)');
-  upperArcGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
+  upperArcGrad.addColorStop(0, 'rgba(255, 252, 245, 0.04)');
+  upperArcGrad.addColorStop(0.45, 'rgba(255, 252, 245, 0.58)');
+  upperArcGrad.addColorStop(0.85, 'rgba(255, 246, 232, 0.24)');
+  upperArcGrad.addColorStop(1, 'rgba(255, 252, 245, 0)');
   ctx.strokeStyle = upperArcGrad;
-  ctx.lineWidth = 2.4;
+  ctx.lineWidth = 2.0;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(C, C, R - 4.5, -Math.PI * 0.84, -Math.PI * 0.2);
+  ctx.arc(C, C, R - 4.2, -Math.PI * 0.84, -Math.PI * 0.20);
   ctx.stroke();
 
-  // Lower-right soft caustic reflection bounce
+  // Warm sunlit lower-right bounce arc
   const lowerArcGrad = ctx.createLinearGradient(
     C,
-    C + R * 0.5,
-    C + R * 0.85,
-    C + R * 0.2
+    C + R * 0.52,
+    C + R * 0.86,
+    C + R * 0.18
   );
-  lowerArcGrad.addColorStop(0, 'rgba(192, 132, 252, 0)');
-  lowerArcGrad.addColorStop(0.5, 'rgba(216, 180, 254, 0.34)');
-  lowerArcGrad.addColorStop(1, 'rgba(168, 85, 247, 0)');
+  lowerArcGrad.addColorStop(0, 'rgba(255, 224, 178, 0)');
+  lowerArcGrad.addColorStop(0.5, 'rgba(255, 226, 182, 0.30)');
+  lowerArcGrad.addColorStop(1, 'rgba(255, 224, 178, 0)');
   ctx.strokeStyle = lowerArcGrad;
-  ctx.lineWidth = 3.2;
+  ctx.lineWidth = 2.8;
   ctx.lineCap = 'round';
   ctx.beginPath();
-  ctx.arc(C, C, R - 6.5, Math.PI * 0.1, Math.PI * 0.44);
+  ctx.arc(C, C, R - 6.0, Math.PI * 0.10, Math.PI * 0.45);
   ctx.stroke();
 
-  ctx.restore(); // end circular clip
+  ctx.restore(); // end spherical clip
 
-  // Pass 4: RGB Chromatic Dispersion Dual Rim Strokes (#38BDF8 cyan & #A855F7 violet)
-  ctx.save();
-  ctx.globalCompositeOperation = 'screen';
-
-  // Cyan upper-left shifted rim
-  const cyanGrad = ctx.createLinearGradient(C - R, C - R, C + R * 0.5, C + R * 0.4);
-  cyanGrad.addColorStop(0, 'rgba(56, 189, 248, 0.90)');
-  cyanGrad.addColorStop(0.48, 'rgba(56, 189, 248, 0.36)');
-  cyanGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
-  ctx.strokeStyle = cyanGrad;
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  ctx.arc(C - 1.5, C - 1.3, R - 0.5, -Math.PI * 0.96, -Math.PI * 0.04);
-  ctx.stroke();
-
-  // Violet/Magenta lower-right shifted rim
-  const violetGrad = ctx.createLinearGradient(C - R * 0.4, C - R * 0.4, C + R, C + R);
-  violetGrad.addColorStop(0, 'rgba(168, 85, 247, 0)');
-  violetGrad.addColorStop(0.52, 'rgba(168, 85, 247, 0.36)');
-  violetGrad.addColorStop(1, 'rgba(168, 85, 247, 0.90)');
-  ctx.strokeStyle = violetGrad;
-  ctx.lineWidth = 2.6;
-  ctx.beginPath();
-  ctx.arc(C + 1.5, C + 1.3, R - 0.5, Math.PI * 0.04, Math.PI * 0.96);
-  ctx.stroke();
-
-  ctx.restore();
-
-  // Hairline neutral glass perimeter bind
-  ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-  ctx.lineWidth = 1;
+  // Pass 4: Crisp pure warm-white Fresnel glass rim (rgba(255, 252, 245, 0.42))
+  const rimGrad = ctx.createLinearGradient(C - R, C - R, C + R, C + R);
+  rimGrad.addColorStop(0, 'rgba(255, 252, 245, 0.48)');
+  rimGrad.addColorStop(0.42, 'rgba(255, 250, 242, 0.18)');
+  rimGrad.addColorStop(0.75, 'rgba(255, 244, 228, 0.22)');
+  rimGrad.addColorStop(1, 'rgba(255, 232, 198, 0.36)');
+  ctx.strokeStyle = rimGrad;
+  ctx.lineWidth = 1.35;
   ctx.beginPath();
   ctx.arc(C, C, R - 0.5, 0, Math.PI * 2);
   ctx.stroke();
@@ -513,107 +459,71 @@ function renderOrbSprite(img, spriteIndex) {
 
 function initOrbSprites() {
   for (let i = 0; i < ORB_ASSET_PATHS.length; i++) {
-    // Immediate procedural glass sprite so frame 1 is never blank
-    orbSprites[i] = renderOrbSprite(null, i);
+    orbSprites[i] = renderCrystalOrbSprite(null, i);
     const img = new Image();
     img.decoding = 'async';
     img.onload = () => {
-      orbSprites[i] = renderOrbSprite(img, i);
+      orbSprites[i] = renderCrystalOrbSprite(img, i);
       state.spritesLoaded += 1;
       if (state.reducedMotion) {
         renderStaticOrbsFrame();
       }
     };
     img.onerror = () => {
-      // Retain procedural optical glass fallback seamlessly
+      // Keep warm blown-glass fallback seamlessly
     };
     img.src = ORB_ASSET_PATHS[i];
   }
 }
 
 function initOrbs() {
-  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < ORB_COUNT; i++) {
-    const t = (i + 0.5) / ORB_COUNT;
-    const phi = Math.acos(1 - 2 * t);
-    const theta = goldenAngle * i;
-    const shellR = 0.46 + (i % 3) * 0.26; // Layered 3D cluster shell
-
-    const heroSlot = HERO_SLOTS[i] || {
-      x: 0.5 + Math.cos(theta) * 0.65,
-      y: 0.5 + Math.sin(theta) * 0.65,
-      z: -0.6,
-      r: 36,
-    };
-
-    // Deterministic organic canvas scatter positions inside [0.12..0.88]
-    const cxSeed = 0.16 + (((i * 37 + 13) % 73) / 73) * 0.68;
-    const cySeed = 0.16 + (((i * 53 + 29) % 71) / 71) * 0.68;
-
+  for (let i = 0; i < ORB_POOL_COUNT; i++) {
     orbs.push({
       id: i,
-      x: heroSlot.x * state.vw,
-      y: heroSlot.y * state.vh,
-      z: heroSlot.z,
+      x: state.vw * 0.5,
+      y: state.vh * 0.5,
+      z: 0,
       vx: 0,
       vy: 0,
       vz: 0,
-      tx: heroSlot.x * state.vw,
-      ty: heroSlot.y * state.vh,
-      tz: heroSlot.z,
-      radius: heroSlot.r,
-      tradius: heroSlot.r,
-      alpha: i < 8 ? 1 : 0,
-      talpha: i < 8 ? 1 : 0,
-      spriteIdx: ORB_SPRITE_MAP[i % ORB_SPRITE_MAP.length],
-      phase: i * 1.17 + 0.4,
-      speed: 0.34 + (i % 5) * 0.09,
-      // Persistent canvas free-collision positions (relative to #whatis-orb-zone)
-      freeX: cxSeed,
-      freeY: cySeed,
-      freeVx: Math.cos(i * 2.1) * 0.04,
-      freeVy: Math.sin(i * 1.7) * 0.04,
-      // Act 09 Fibonacci 3D sphere cluster coordinates
-      clusterX: Math.sin(phi) * Math.cos(theta) * shellR,
-      clusterY: Math.sin(phi) * Math.sin(theta) * shellR * 0.84,
-      clusterZ: Math.cos(phi) * 0.85,
-      clusterR: 34 + ((i * 17) % 28),
+      tx: state.vw * 0.5,
+      ty: state.vh * 0.5,
+      tz: 0,
+      radius: 40,
+      tradius: 40,
+      alpha: 0,
+      talpha: 0,
+      spriteIdx: i % ORB_ASSET_PATHS.length,
+      phase: i * 1.13 + 0.5,
+      speed: 0.26 + (i % 4) * 0.06,
     });
   }
 }
 
-function resizeCanvases() {
+function resizeCanvas() {
+  const canvas = dom.orbsCanvas;
+  if (!canvas) return;
   const w = state.vw;
   const h = state.vh;
   const dpr = state.dpr;
-  for (const canvas of [dom.bgCanvas, dom.fgCanvas]) {
-    if (!canvas) continue;
-    const targetW = Math.round(w * dpr);
-    const targetH = Math.round(h * dpr);
-    if (canvas.width !== targetW || canvas.height !== targetH) {
-      canvas.width = targetW;
-      canvas.height = targetH;
-      canvas.style.width = `${w}px`;
-      canvas.style.height = `${h}px`;
-    }
+  const targetW = Math.round(w * dpr);
+  const targetH = Math.round(h * dpr);
+  if (canvas.width !== targetW || canvas.height !== targetH) {
+    canvas.width = targetW;
+    canvas.height = targetH;
+    canvas.style.width = `${w}px`;
+    canvas.style.height = `${h}px`;
   }
-  if (dom.bgCanvas) {
-    bgCtx = dom.bgCanvas.getContext('2d');
-    if (bgCtx) bgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  orbCtx = canvas.getContext('2d');
+  if (orbCtx) {
+    orbCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
-  if (dom.fgCanvas) {
-    fgCtx = dom.fgCanvas.getContext('2d');
-    if (fgCtx) fgCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-  state.fgDirty = true;
+  state.canvasClean = false;
 }
 
-/**
- * Determine which Act currently dominates viewport center & smooth transitions.
- */
 function determineActiveAct(scrollY) {
   const probe = scrollY + state.vh * 0.48;
-  const keys = ['01', '02', '03', '04', '05', '06', '07', '08', '09'];
+  const keys = ['01', '02', '03', '04', '05', '06', '07', '08'];
   let best = '01';
   for (const k of keys) {
     const m = metrics.acts[k];
@@ -626,454 +536,273 @@ function determineActiveAct(scrollY) {
 }
 
 /**
- * Compute target coordinates (tx, ty, tz, tradius, talpha) for all 18 orbs
- * according to the active act & smooth scroll progress.
+ * Compute continuous presence weights for the ONLY two acts that display crystal orbs:
+ *   - Act 02 (#whatis-orb-zone): 0 in Hero Act 01, fades in cleanly for Act 02, drifts up & fades out before Act 03
+ *   - Act 08 (#act-08 / #footer-orb-anchor): 0 through Acts 03–07, fades in serenely for Footer
  */
-function updateOrbChoreography(dt, time) {
-  const vw = state.vw;
+function computeOrbEnvelopes() {
   const vh = state.vh;
-  const isMobile = vw <= 900;
-  const vpScale = clamp(Math.min(vw / 1440, vh / 900), isMobile ? 0.56 : 0.68, 1.15);
-  const act = state.activeAct;
 
-  // Smooth foreground canvas visibility: visible on Acts 01/02/03/04/09, faded on Acts 05-08
-  const wantsFg = act === '01' || act === '02' || act === '03' || act === '04' || act === '09';
-  const fgTarget = wantsFg ? 1 : 0;
-  state.fgMix = lerp(state.fgMix, fgTarget, state.reducedMotion ? 1 : 1 - Math.exp(-7.5 * dt));
+  let p02 = 0;
+  let exit02Drift = 0;
+  const zone02 = dom.whatisOrbZone || dom.acts['02'];
+  if (zone02) {
+    const r = zone02.getBoundingClientRect();
+    // Stay strictly 0 while Hero fills the screen (r.top >= vh * 0.80)
+    const enter = smoothstep(vh * 0.80, vh * 0.34, r.top);
+    // Fade out cleanly before Act 03 manifesto enters reading focus
+    const exit = smoothstep(vh * 0.16, vh * 0.66, r.bottom);
+    p02 = enter * exit;
+    exit02Drift = (1 - exit) * 52;
+  }
 
-  // Smooth coreMode morph factor (0 = vault grid, 1 = canvas free DAG)
+  let p08 = 0;
+  const act08 = dom.acts['08'];
+  if (act08) {
+    const r = act08.getBoundingClientRect();
+    const enter08 = smoothstep(vh * 0.88, vh * 0.40, r.top);
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - vh);
+    const nearBottom = maxScroll > 200 ? smoothstep(maxScroll - 180, maxScroll - 24, state.scrollY) : 0;
+    p08 = Math.max(enter08, r.top < vh * 0.85 ? nearBottom : 0);
+  }
+
+  state.act02Presence = p02;
+  state.act08Presence = p08;
+  return { p02, p08, exit02Drift };
+}
+
+function updateOrbChoreography(dt, time) {
+  const { p02, p08, exit02Drift } = computeOrbEnvelopes();
+
+  // Smooth coreMode morph factor (0 = vault orderly, 1 = canvas gentle silk-linked)
   const targetMorph = state.coreMode === 'canvas' ? 1 : 0;
   state.coreMorph = lerp(
     state.coreMorph,
     targetMorph,
-    state.reducedMotion ? 1 : 1 - Math.exp(-7 * dt)
+    state.reducedMotion ? 1 : 1 - Math.exp(-5.5 * dt)
   );
 
-  // Pointer normalized offset [-1, 1]
+  // Zero-orb silence across Act 01 & Acts 03–07
+  if (p02 < 0.004 && p08 < 0.004) {
+    for (let i = 0; i < ORB_POOL_COUNT; i++) {
+      orbs[i].alpha = 0;
+      orbs[i].talpha = 0;
+    }
+    state.lastOrbZone = 'none';
+    return false; // Nothing to render
+  }
+
+  const vw = state.vw;
+  const vh = state.vh;
+  const isMobile = vw <= 900;
+  const vpScale = clamp(Math.min(vw / 1440, vh / 900), isMobile ? 0.58 : 0.72, 1.12);
   const pnx = state.pointerActive ? (state.pointerX / vw) * 2 - 1 : 0;
   const pny = state.pointerActive ? (state.pointerY / vh) * 2 - 1 : 0;
 
-  // Anchor rects (live viewport coordinates so fixed canvases lock onto scrolling DOM)
-  let act02Zone = null;
-  if (act === '02' && dom.whatisOrbZone) {
-    const r = dom.whatisOrbZone.getBoundingClientRect();
-    if (r.width > 40 && r.height > 40) {
-      act02Zone = r;
-    }
-  }
+  const activeZone = p08 >= p02 ? '08' : '02';
+  const switchedZone = state.lastOrbZone !== activeZone;
+  state.lastOrbZone = activeZone;
 
-  let singCenter = { x: vw * 0.5, y: vh * 0.5 };
-  if (act === '04' && dom.singularityCore) {
-    const r = dom.singularityCore.getBoundingClientRect();
-    if (r.width > 0 || r.height > 0) {
-      singCenter = { x: r.left + r.width * 0.5, y: r.top + r.height * 0.5 };
-    }
-  }
+  if (activeZone === '02') {
+    // 7 serene blown-crystal orbs inside #whatis-orb-zone
+    let zx = isMobile ? vw * 0.08 : vw * 0.52;
+    let zy = isMobile ? vh * 0.52 : vh * 0.18;
+    let zw = isMobile ? vw * 0.84 : vw * 0.42;
+    let zh = isMobile ? vh * 0.34 : vh * 0.62;
 
-  let footerCenter = { x: vw * 0.5, y: vh * 0.5 };
-  if (act === '09') {
-    if (dom.footerOrbAnchor) {
-      const r = dom.footerOrbAnchor.getBoundingClientRect();
-      footerCenter = {
-        x: r.left + r.width * 0.5,
-        y: clamp(r.top + r.height * 0.5, vh * 0.22, vh * 0.78),
-      };
-    } else if (dom.acts['09']) {
-      const r = dom.acts['09'].getBoundingClientRect();
-      footerCenter = {
-        x: vw * 0.5,
-        y: clamp(r.top + r.height * 0.46, vh * 0.25, vh * 0.75),
-      };
-    }
-  }
-
-  // Update organic Act 02 canvas-mode free physics when in Act 02
-  if (act === '02' && state.coreMorph > 0.04 && !state.reducedMotion) {
-    const activeCount = 10;
-    for (let i = 0; i < activeCount; i++) {
-      const o = orbs[i];
-      // Gentle orbital buoyancy
-      o.freeVx += Math.cos(time * 0.8 + o.phase) * 0.045 * dt;
-      o.freeVy += Math.sin(time * 0.72 + o.phase * 1.3) * 0.045 * dt;
-      // Soft damping
-      const damp = Math.pow(0.96, dt * 60);
-      o.freeVx *= damp;
-      o.freeVy *= damp;
-      o.freeX += o.freeVx * dt;
-      o.freeY += o.freeVy * dt;
-      // Elastic box containment
-      if (o.freeX < 0.12) { o.freeX = 0.12; o.freeVx = Math.abs(o.freeVx) * 0.8 + 0.02; }
-      if (o.freeX > 0.88) { o.freeX = 0.88; o.freeVx = -Math.abs(o.freeVx) * 0.8 - 0.02; }
-      if (o.freeY < 0.14) { o.freeY = 0.14; o.freeVy = Math.abs(o.freeVy) * 0.8 + 0.02; }
-      if (o.freeY > 0.86) { o.freeY = 0.86; o.freeVy = -Math.abs(o.freeVy) * 0.8 - 0.02; }
-    }
-    // Pairwise elastic collision in normalized zone space
-    const minDist = 0.23;
-    for (let i = 0; i < activeCount; i++) {
-      for (let j = i + 1; j < activeCount; j++) {
-        const a = orbs[i];
-        const b = orbs[j];
-        const dx = b.freeX - a.freeX;
-        const dy = b.freeY - a.freeY;
-        const dist = Math.hypot(dx, dy) || 0.001;
-        if (dist < minDist) {
-          const push = (minDist - dist) * 0.5;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          a.freeX -= nx * push;
-          a.freeY -= ny * push;
-          b.freeX += nx * push;
-          b.freeY += ny * push;
-          a.freeVx -= nx * push * 1.6;
-          a.freeVy -= ny * push * 1.6;
-          b.freeVx += nx * push * 1.6;
-          b.freeVy += ny * push * 1.6;
-        }
+    if (dom.whatisOrbZone) {
+      const r = dom.whatisOrbZone.getBoundingClientRect();
+      if (r.width > 40 && r.height > 40) {
+        zx = r.left;
+        zy = r.top;
+        zw = r.width;
+        zh = r.height;
       }
     }
-  }
 
-  // Compute Act 03 scroll progress inside #act-03
-  let act03Prog = 0;
-  if (act === '03' && metrics.acts['03']) {
-    const m3 = metrics.acts['03'];
-    act03Prog = clamp((state.smoothY - (m3.top - vh * 0.5)) / (m3.height + vh * 0.5), 0, 1);
-  }
+    const padX = Math.min(zw * 0.16, 66);
+    const padY = Math.min(zh * 0.18, 62);
+    const usableW = Math.max(120, zw - padX * 2);
+    const usableH = Math.max(110, zh - padY * 2);
+    const maxR = clamp(Math.min(usableW / 5.4, usableH / 4.4, 48), 24, 48);
 
-  // Assign targets for each orb
-  for (let i = 0; i < ORB_COUNT; i++) {
-    const orb = orbs[i];
-    const driftX = state.reducedMotion ? 0 : Math.cos(time * orb.speed + orb.phase) * 14 * vpScale;
-    const driftY = state.reducedMotion ? 0 : Math.sin(time * orb.speed * 0.85 + orb.phase) * 16 * vpScale;
-
-    if (act === '01') {
-      // Act 01 Hero: 8 primary orbs orbiting outer perimeter around 3D stage
-      if (i < 8) {
-        const slot = HERO_SLOTS[i];
-        let baseX = slot.x * vw;
-        let baseY = slot.y * vh;
-        // On mobile, pull orbs slightly closer to top/bottom margins so they frame cleanly
-        if (isMobile) {
-          baseX = slot.x < 0.5 ? slot.x * vw * 0.65 + 14 : vw - (1 - slot.x) * vw * 0.65 - 14;
-        }
-        const parX = pnx * (18 + slot.z * 26);
-        const parY = pny * (14 + slot.z * 22);
-        orb.tx = baseX + driftX + parX;
-        orb.ty = baseY + driftY + parY - Math.min(state.smoothY * (0.14 + slot.z * 0.08), vh * 0.4);
-        orb.tz = slot.z;
-        orb.tradius = slot.r * vpScale;
-        orb.talpha = isMobile && i >= 6 ? 0.55 : 0.96;
-      } else {
-        // Remaining 10 orbs quietly staged outside viewport periphery
-        const angle = (i / ORB_COUNT) * Math.PI * 2;
-        orb.tx = vw * 0.5 + Math.cos(angle) * vw * 0.72;
-        orb.ty = vh * 0.5 + Math.sin(angle) * vh * 0.72;
-        orb.tz = -0.8;
-        orb.tradius = 32 * vpScale;
-        orb.talpha = 0;
-      }
-    } else if (act === '02') {
-      // Act 02 Dual-Core: 10 orbs gathered in #whatis-orb-zone (Vault Matrix <-> Canvas Free DAG)
-      if (i < 10) {
-        const zx = act02Zone ? act02Zone.left : (isMobile ? vw * 0.06 : vw * 0.52);
-        const zy = act02Zone ? act02Zone.top : (isMobile ? vh * 0.54 : vh * 0.18);
-        const zw = act02Zone ? act02Zone.width : (isMobile ? vw * 0.88 : vw * 0.42);
-        const zh = act02Zone ? act02Zone.height : (isMobile ? vh * 0.36 : vh * 0.64);
-
-        // Vault Mode: symmetric 3-4-3 archival matrix shelf
+    for (let i = 0; i < ORB_POOL_COUNT; i++) {
+      const orb = orbs[i];
+      if (i < 7) {
+        // Vault mode: symmetric 2 - 3 - 2 archival arrangement
         let row, col, colsInRow;
-        if (i < 3) { row = 0; col = i; colsInRow = 3; }
-        else if (i < 7) { row = 1; col = i - 3; colsInRow = 4; }
-        else { row = 2; col = i - 7; colsInRow = 3; }
+        if (i < 2) { row = 0; col = i; colsInRow = 2; }
+        else if (i < 5) { row = 1; col = i - 2; colsInRow = 3; }
+        else { row = 2; col = i - 5; colsInRow = 2; }
 
-        const padX = Math.min(zw * 0.14, 68);
-        const padY = Math.min(zh * 0.14, 52);
-        const usableW = Math.max(120, zw - padX * 2);
-        const usableH = Math.max(110, zh - padY * 2 - 48);
-        const stepX = colsInRow > 1 ? usableW / (colsInRow - 1) : 0;
-        // Center the 3-orb rows neatly relative to the 4-orb middle row
-        const rowInset = colsInRow === 3 ? usableW * 0.12 : 0;
-        const vaultX = zx + padX + rowInset + (colsInRow === 3 ? (col / 2) * (usableW - rowInset * 2) : col * stepX);
-        const vaultY = zy + padY + (row / 2) * usableH + (state.reducedMotion ? 0 : Math.sin(time * 1.4 + row * 0.9 + col * 0.5) * 4);
-        const vaultZ = (row - 1) * 0.24;
+        const rowInset = colsInRow === 2 ? usableW * 0.18 : 0;
+        const spanW = usableW - rowInset * 2;
+        const vaultX =
+          zx + padX + rowInset + (colsInRow > 1 ? (col / (colsInRow - 1)) * spanW : spanW * 0.5);
+        const vaultBreath = state.reducedMotion
+          ? 0
+          : Math.sin(time * 0.85 + row * 0.8 + col * 0.6) * 3.5;
+        const vaultY = zy + padY + (row / 2) * usableH + vaultBreath;
+        const vaultZ = (row - 1) * 0.16;
 
-        // Canvas Mode: free-floating collision coordinates inside zone
-        const canvasX = zx + orb.freeX * zw;
-        const canvasY = zy + orb.freeY * zh;
-        const canvasZ = Math.sin(orb.phase + time * 0.5) * 0.45;
+        // Canvas mode: calm poised constellation with gentle breathing
+        const anchor = ACT02_CANVAS_ANCHORS[i];
+        const floatX = state.reducedMotion
+          ? 0
+          : Math.cos(time * orb.speed + orb.phase) * 9 * vpScale;
+        const floatY = state.reducedMotion
+          ? 0
+          : Math.sin(time * orb.speed * 0.9 + orb.phase) * 10 * vpScale;
+        const canvasX = zx + anchor.x * zw + floatX;
+        const canvasY = zy + anchor.y * zh + floatY;
+        const canvasZ = anchor.z;
 
         const m = state.coreMorph;
-        orb.tx = lerp(vaultX, canvasX, m) + pnx * 10 * (0.4 + m * 0.6);
-        orb.ty = lerp(vaultY, canvasY, m) + pny * 10 * (0.4 + m * 0.6);
+        orb.tx = lerp(vaultX, canvasX, m) + pnx * (5 + m * 7);
+        orb.ty = lerp(vaultY, canvasY, m) + pny * (5 + m * 7) - exit02Drift;
         orb.tz = lerp(vaultZ, canvasZ, m);
-
-        const maxGridR = Math.min(usableW / 7.2, usableH / 5.4, 48);
-        orb.tradius = clamp(maxGridR * lerp(0.95, 1.06, m), 24, 48);
-        orb.talpha = 0.96;
+        orb.tradius = lerp(maxR * 0.94, Math.min(anchor.r * vpScale, maxR * 1.04), m);
+        orb.talpha = p02 * 0.94;
       } else {
-        const angle = (i / ORB_COUNT) * Math.PI * 2;
-        orb.tx = vw * 0.78 + Math.cos(angle) * vw * 0.55;
-        orb.ty = vh * 0.5 + Math.sin(angle) * vh * 0.65;
-        orb.tz = -0.85;
-        orb.tradius = 28 * vpScale;
-        orb.talpha = 0;
-      }
-    } else if (act === '03') {
-      // Act 03 Manifesto: 10 orbs split front/back weaving through 7vw manifesto lines
-      if (i < 10) {
-        const slot = MANIFESTO_SLOTS[i];
-        const rise = (act03Prog - 0.5) * vh * slot.speed * 0.75;
-        const spread = (act03Prog - 0.5) * (slot.x < 0.5 ? -56 : 56);
-        orb.tx = slot.x * vw + spread + driftX + pnx * (16 + slot.z * 28);
-        orb.ty = slot.y * vh - rise + driftY + pny * (12 + slot.z * 22);
-        orb.tz = slot.z;
-        orb.tradius = slot.r * vpScale;
-        orb.talpha = 0.94;
-      } else {
-        const angle = (i / ORB_COUNT) * Math.PI * 2;
-        orb.tx = vw * 0.5 + Math.cos(angle) * vw * 0.72;
-        orb.ty = vh * 0.5 + Math.sin(angle) * vh * 0.72;
-        orb.tz = -0.8;
-        orb.tradius = 30 * vpScale;
-        orb.talpha = 0;
-      }
-    } else if (act === '04') {
-      // Act 04 Singularity: 7 core orbs spiral into #singularity-core over p in [0..0.60]
-      const p = state.singularityP;
-      if (i < 7) {
-        const spiralT = easeInOutCubic(clamp(p / 0.6, 0, 1));
-        const maxOrbitR = Math.min(vw * 0.4, vh * 0.42, 420);
-        const baseAngle = (i / 7) * Math.PI * 2 - Math.PI * 0.5;
-        const idleSpin = state.reducedMotion ? 0 : time * 0.22;
-        const angle = baseAngle + idleSpin + spiralT * Math.PI * 2.65;
-        const dist = maxOrbitR * Math.pow(1 - spiralT, 1.28);
-
-        orb.tx = singCenter.x + Math.cos(angle) * dist;
-        orb.ty = singCenter.y + Math.sin(angle) * dist * 0.86;
-        orb.tz = Math.sin(angle) * 0.45 * (1 - spiralT) + 0.15 * spiralT;
-        orb.tradius = lerp(52 * vpScale, 14 * vpScale, spiralT);
-        // Dissolve cleanly into core right as shockwave fires (~0.56 -> 0.64)
-        orb.talpha = 1 - smoothstep(0.52, 0.63, p);
-      } else {
-        orb.tx = singCenter.x + Math.cos(i * 1.4) * vw * 0.68;
-        orb.ty = singCenter.y + Math.sin(i * 1.4) * vh * 0.68;
-        orb.tz = -0.85;
-        orb.tradius = 26 * vpScale;
-        orb.talpha = 0;
-      }
-    } else if (act === '09') {
-      // Act 09 Footer: ALL 18 orbs converge into iconic Elva centered 3D glass sphere cluster!
-      const clusterRadius = isMobile
-        ? Math.min(vw * 0.36, 152)
-        : Math.min(vw * 0.22, vh * 0.32, 238);
-      const rotSpeed = state.reducedMotion ? 0 : time * 0.16;
-      const cosR = Math.cos(rotSpeed);
-      const sinR = Math.sin(rotSpeed);
-
-      // Gentle 3D Y-axis rotation of the Fibonacci cloud
-      const rx = orb.clusterX * cosR - orb.clusterZ * sinR * 0.45;
-      const rz = orb.clusterX * sinR * 0.45 + orb.clusterZ * cosR;
-      const ry = orb.clusterY;
-
-      // Subtle tilt response to mouse
-      const mouseTiltX = pnx * (20 + rz * 28);
-      const mouseTiltY = pny * (16 + rz * 22);
-
-      orb.tx = footerCenter.x + rx * clusterRadius + driftX * 0.42 + mouseTiltX;
-      orb.ty = footerCenter.y + ry * clusterRadius + driftY * 0.42 + mouseTiltY;
-      orb.tz = clamp(rz, -0.85, 0.85);
-      orb.tradius = orb.clusterR * (isMobile ? 0.62 : vpScale * 0.94);
-      orb.talpha = 0.96;
-    } else {
-      // Acts 05–08: Quiet deep peripheral ambient depth only
-      if (i < AMBIENT_SLOTS.length) {
-        const slot = AMBIENT_SLOTS[i];
-        orb.tx = slot.x * vw + driftX * 0.7;
-        orb.ty = slot.y * vh + driftY * 0.7;
-        orb.tz = slot.z;
-        orb.tradius = slot.r * vpScale;
-        orb.talpha = isMobile ? 0.12 : 0.18;
-      } else {
-        const angle = (i / ORB_COUNT) * Math.PI * 2;
-        orb.tx = vw * 0.5 + Math.cos(angle) * vw * 0.75;
-        orb.ty = vh * 0.5 + Math.sin(angle) * vh * 0.75;
-        orb.tz = -0.95;
-        orb.tradius = 26 * vpScale;
         orb.talpha = 0;
       }
     }
+  } else {
+    // Act 08 Footer: 12 serene blown-crystal memory orbs centered on #footer-orb-anchor
+    let fx = vw * 0.5;
+    let fy = vh * 0.5;
+    if (dom.footerOrbAnchor) {
+      const r = dom.footerOrbAnchor.getBoundingClientRect();
+      fx = r.left + r.width * 0.5;
+      fy = clamp(r.top + r.height * 0.5, vh * 0.24, vh * 0.78);
+    } else if (dom.acts['08']) {
+      const r = dom.acts['08'].getBoundingClientRect();
+      fx = vw * 0.5;
+      fy = clamp(r.top + r.height * 0.46, vh * 0.26, vh * 0.74);
+    }
+
+    const clusterR = isMobile
+      ? Math.min(vw * 0.36, 148)
+      : Math.min(vw * 0.21, vh * 0.30, 224);
+
+    // Ultra-calm meditative harmonic drift (zero wild bouncing)
+    const slowTurn = state.reducedMotion ? 0 : Math.sin(time * 0.16) * 0.12;
+    const cosT = Math.cos(slowTurn);
+    const sinT = Math.sin(slowTurn);
+
+    for (let i = 0; i < ORB_POOL_COUNT; i++) {
+      const orb = orbs[i];
+      const slot = FOOTER_CLUSTER_SLOTS[i];
+      const rx = slot.x * cosT - slot.z * sinT * 0.35;
+      const rz = slot.x * sinT * 0.35 + slot.z * cosT;
+      const ry = slot.y;
+
+      const breathX = state.reducedMotion ? 0 : Math.cos(time * 0.32 + orb.phase) * 5 * vpScale;
+      const breathY = state.reducedMotion ? 0 : Math.sin(time * 0.28 + orb.phase) * 6 * vpScale;
+      const parX = pnx * (8 + rz * 12);
+      const parY = pny * (6 + rz * 10);
+
+      orb.tx = fx + rx * clusterR + breathX + parX;
+      orb.ty = fy + ry * clusterR * 0.86 + breathY + parY;
+      orb.tz = rz;
+      orb.tradius = slot.r * (isMobile ? 0.62 : vpScale * 0.94);
+      orb.talpha = p08 * 0.95;
+    }
   }
 
-  // Integrate springs & micro-repulsion
-  const dt60 = Math.min(dt * 60, 2.5);
-  const stiffness = act === '04' ? 0.16 : 0.088;
-  const damping = act === '04' ? 0.74 : 0.80;
+  // Smooth overdamped interpolation (zero overshoot/jitter; snap silently when entering a new zone)
+  const snapNow = state.reducedMotion || switchedZone;
+  const posRate = 1 - Math.exp(-6.5 * dt);
+  const alphaRate = 1 - Math.exp(-8.5 * dt);
 
-  for (let i = 0; i < ORB_COUNT; i++) {
+  for (let i = 0; i < ORB_POOL_COUNT; i++) {
     const orb = orbs[i];
-    if (state.reducedMotion) {
+    if (snapNow) {
       orb.x = orb.tx;
       orb.y = orb.ty;
       orb.z = orb.tz;
       orb.radius = orb.tradius;
-      orb.alpha = orb.talpha;
-      orb.vx = orb.vy = orb.vz = 0;
-      continue;
-    }
-
-    // Spring towards target
-    orb.vx = (orb.vx + (orb.tx - orb.x) * stiffness * dt60) * Math.pow(damping, dt60);
-    orb.vy = (orb.vy + (orb.ty - orb.y) * stiffness * dt60) * Math.pow(damping, dt60);
-    orb.vz = (orb.vz + (orb.tz - orb.z) * stiffness * dt60) * Math.pow(damping, dt60);
-
-    // Cursor micro-repulsion in Hero, Act 02 Canvas, Act 03 & Act 09 Footer cluster
-    if (
-      state.pointerActive &&
-      orb.alpha > 0.25 &&
-      (act === '01' || (act === '02' && state.coreMorph > 0.35) || act === '03' || act === '09')
-    ) {
-      const dx = orb.x - state.pointerX;
-      const dy = orb.y - state.pointerY;
-      const dist = Math.hypot(dx, dy) || 1;
-      const repelRadius = act === '09' ? 195 : 175;
-      if (dist < repelRadius) {
-        const strength = Math.pow(1 - dist / repelRadius, 2) * (act === '09' ? 5.2 : 3.6);
-        orb.vx += (dx / dist) * strength * dt60;
-        orb.vy += (dy / dist) * strength * dt60;
-      }
-    }
-
-    orb.x += orb.vx * dt60;
-    orb.y += orb.vy * dt60;
-    orb.z += orb.vz * dt60;
-    orb.radius = lerp(orb.radius, orb.tradius, 1 - Math.exp(-8 * dt));
-    orb.alpha = lerp(orb.alpha, orb.talpha, 1 - Math.exp(-7 * dt));
-  }
-
-  // Soft pairwise collision separation in Act 09 cluster so all 18 spheres read crisply
-  if (act === '09' && !state.reducedMotion) {
-    for (let i = 0; i < ORB_COUNT; i++) {
-      for (let j = i + 1; j < ORB_COUNT; j++) {
-        const a = orbs[i];
-        const b = orbs[j];
-        // Only softly repel spheres on similar depth planes so front/back layering still feels 3D
-        if (Math.abs(a.z - b.z) > 0.45) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dist = Math.hypot(dx, dy) || 0.01;
-        const minSep = (a.radius + b.radius) * 0.78;
-        if (dist < minSep) {
-          const push = ((minSep - dist) / minSep) * 2.1 * dt60;
-          const nx = dx / dist;
-          const ny = dy / dist;
-          a.x -= nx * push;
-          a.y -= ny * push;
-          b.x += nx * push;
-          b.y += ny * push;
-        }
-      }
+      orb.alpha = state.reducedMotion ? orb.talpha : lerp(orb.alpha, orb.talpha, alphaRate);
+    } else {
+      orb.x = lerp(orb.x, orb.tx, posRate);
+      orb.y = lerp(orb.y, orb.ty, posRate);
+      orb.z = lerp(orb.z, orb.tz, posRate);
+      orb.radius = lerp(orb.radius, orb.tradius, posRate);
+      orb.alpha = lerp(orb.alpha, orb.talpha, alphaRate);
     }
   }
 
-  // Advance Act 04 singularity shockwaves
-  if (state.singularityShockwaves.length > 0) {
-    for (let i = state.singularityShockwaves.length - 1; i >= 0; i--) {
-      const sw = state.singularityShockwaves[i];
-      sw.age += dt;
-      if (sw.age >= sw.duration) {
-        state.singularityShockwaves.splice(i, 1);
-      }
-    }
-  }
+  return true;
 }
 
 /**
- * Render subtle architectural vault shelf ticks OR glowing Bezier DAG wires in Act 02.
+ * Draw subtle Act 02 warm-ivory vault alignment ticks OR delicate warm-white silk Bezier links.
  */
-function drawAct02FieldEffects(ctx, time) {
-  if (state.activeAct !== '02' || !ctx) return;
+function drawAct02WarmConnections(ctx, time) {
+  const p02 = state.act02Presence;
+  if (p02 < 0.02 || state.lastOrbZone !== '02') return;
 
-  // Vault architectural reference ticks (visible when coreMorph < 0.85)
-  const vaultAlpha = (1 - state.coreMorph) * 0.22;
-  if (vaultAlpha > 0.01) {
+  // Faint warm archival corner reticles in Vault mode
+  const vaultAlpha = (1 - state.coreMorph) * p02 * 0.14;
+  if (vaultAlpha > 0.008) {
     ctx.save();
-    ctx.strokeStyle = `rgba(245, 245, 247, ${vaultAlpha.toFixed(3)})`;
+    ctx.strokeStyle = `rgba(255, 248, 236, ${vaultAlpha.toFixed(3)})`;
     ctx.lineWidth = 1;
-    const arm = 7;
-    for (let i = 0; i < 10; i++) {
+    const arm = 6;
+    for (let i = 0; i < 7; i++) {
       const o = orbs[i];
-      if (o.alpha < 0.2) continue;
-      const bx = o.x;
-      const by = o.y;
-      const off = o.radius + 11;
-      // Minimal corner reticle ticks framing each archived sphere
+      if (o.alpha < 0.08) continue;
+      const off = o.radius + 10;
       ctx.beginPath();
-      ctx.moveTo(bx - off, by - off + arm);
-      ctx.lineTo(bx - off, by - off);
-      ctx.lineTo(bx - off + arm, by - off);
-      ctx.moveTo(bx + off - arm, by + off);
-      ctx.lineTo(bx + off, by + off);
-      ctx.lineTo(bx + off, by + off - arm);
+      ctx.moveTo(o.x - off, o.y - off + arm);
+      ctx.lineTo(o.x - off, o.y - off);
+      ctx.lineTo(o.x - off + arm, o.y - off);
+      ctx.moveTo(o.x + off - arm, o.y + off);
+      ctx.lineTo(o.x + off, o.y + off);
+      ctx.lineTo(o.x + off, o.y + off - arm);
       ctx.stroke();
     }
     ctx.restore();
   }
 
-  // Canvas Mode glowing cyan-to-violet Bezier DAG node wires + traveling light pulses
-  const wireAlpha = state.coreMorph;
-  if (wireAlpha > 0.02) {
+  // Delicate warm-white hairline Bezier links in Canvas mode (rgba(255, 248, 236, 0.22))
+  const silkAlpha = state.coreMorph * p02;
+  if (silkAlpha > 0.015) {
     ctx.save();
     ctx.lineCap = 'round';
-    for (let eIdx = 0; eIdx < CANVAS_DAG_EDGES.length; eIdx++) {
-      const [ai, bi] = CANVAS_DAG_EDGES[eIdx];
+    for (let eIdx = 0; eIdx < ACT02_CANVAS_EDGES.length; eIdx++) {
+      const [ai, bi] = ACT02_CANVAS_EDGES[eIdx];
       const a = orbs[ai];
       const b = orbs[bi];
-      if (!a || !b || a.alpha < 0.2 || b.alpha < 0.2) continue;
+      if (!a || !b || a.alpha < 0.05 || b.alpha < 0.05) continue;
 
       const mx = (a.x + b.x) * 0.5;
       const my = (a.y + b.y) * 0.5;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
-      const curveSign = eIdx % 2 === 0 ? 1 : -1;
-      const cpx = mx - dy * 0.16 * curveSign;
-      const cpy = my + dx * 0.16 * curveSign;
+      const sign = eIdx % 2 === 0 ? 1 : -1;
+      const cpx = mx - dy * 0.14 * sign;
+      const cpy = my + dx * 0.14 * sign;
 
-      const grad = ctx.createLinearGradient(a.x, a.y, b.x, b.y);
-      grad.addColorStop(0, `rgba(9, 137, 216, ${(0.52 * wireAlpha).toFixed(3)})`);
-      grad.addColorStop(0.5, `rgba(94, 70, 246, ${(0.44 * wireAlpha).toFixed(3)})`);
-      grad.addColorStop(1, `rgba(133, 13, 238, ${(0.56 * wireAlpha).toFixed(3)})`);
-
-      // Soft outer glow stroke
-      ctx.strokeStyle = grad;
-      ctx.lineWidth = 3.5;
-      ctx.globalAlpha = 0.26 * wireAlpha;
+      ctx.strokeStyle = `rgba(255, 248, 236, ${(0.22 * silkAlpha).toFixed(3)})`;
+      ctx.lineWidth = 1.05;
       ctx.beginPath();
       ctx.moveTo(a.x, a.y);
       ctx.quadraticCurveTo(cpx, cpy, b.x, b.y);
       ctx.stroke();
 
-      // Crisp inner data wire
-      ctx.lineWidth = 1.25;
-      ctx.globalAlpha = 0.85 * wireAlpha;
-      ctx.beginPath();
-      ctx.moveTo(a.x, a.y);
-      ctx.quadraticCurveTo(cpx, cpy, b.x, b.y);
-      ctx.stroke();
-
-      // Traveling optical pulse bead along quadratic Bezier
+      // Whisper-soft warm ivory light bead gliding calmly along the silk wire
       if (!state.reducedMotion) {
-        const pt = (time * 0.42 + eIdx * 0.19) % 1;
+        const pt = (time * 0.22 + eIdx * 0.23) % 1;
         const inv = 1 - pt;
         const px = inv * inv * a.x + 2 * inv * pt * cpx + pt * pt * b.x;
         const py = inv * inv * a.y + 2 * inv * pt * cpy + pt * pt * b.y;
-        const beadGrad = ctx.createRadialGradient(px, py, 0, px, py, 9);
-        beadGrad.addColorStop(0, `rgba(255, 255, 255, ${(0.95 * wireAlpha).toFixed(3)})`);
-        beadGrad.addColorStop(0.38, `rgba(56, 189, 248, ${(0.65 * wireAlpha).toFixed(3)})`);
-        beadGrad.addColorStop(1, 'rgba(133, 13, 238, 0)');
-        ctx.globalAlpha = 1;
-        ctx.fillStyle = beadGrad;
+        const bead = ctx.createRadialGradient(px, py, 0, px, py, 6);
+        bead.addColorStop(0, `rgba(255, 250, 242, ${(0.62 * silkAlpha).toFixed(3)})`);
+        bead.addColorStop(1, 'rgba(255, 248, 236, 0)');
+        ctx.fillStyle = bead;
         ctx.beginPath();
-        ctx.arc(px, py, 9, 0, Math.PI * 2);
+        ctx.arc(px, py, 6, 0, Math.PI * 2);
         ctx.fill();
       }
     }
@@ -1082,139 +811,74 @@ function drawAct02FieldEffects(ctx, time) {
 }
 
 /**
- * Render Act 04 spiral accretion energy filaments and chromatic dispersion shockwave rings.
+ * Draw warm golden sunset ambient halo behind the 12 serene crystal memory orbs in Act 08 Footer.
  */
-function drawSingularityEffects(bg, fg) {
-  if (state.activeAct !== '04' && state.singularityShockwaves.length === 0) return;
+function drawFooterGoldenAura(ctx, time) {
+  const p08 = state.act08Presence;
+  if (p08 < 0.02 || state.lastOrbZone !== '08') return;
 
-  let cx = state.vw * 0.5;
-  let cy = state.vh * 0.5;
-  if (dom.singularityCore) {
-    const r = dom.singularityCore.getBoundingClientRect();
-    if (r.width > 0 || r.height > 0) {
-      cx = r.left + r.width * 0.5;
-      cy = r.top + r.height * 0.5;
-    }
+  let fx = state.vw * 0.5;
+  let fy = state.vh * 0.5;
+  if (dom.footerOrbAnchor) {
+    const r = dom.footerOrbAnchor.getBoundingClientRect();
+    fx = r.left + r.width * 0.5;
+    fy = clamp(r.top + r.height * 0.5, state.vh * 0.24, state.vh * 0.78);
   }
 
-  // Subtle converging accretion filaments while 7 orbs pull inward (p in 0.04..0.60)
-  const p = state.singularityP;
-  if (bg && state.activeAct === '04' && p > 0.03 && p < 0.62) {
-    const filamentAlpha = smoothstep(0.03, 0.16, p) * (1 - smoothstep(0.50, 0.62, p)) * 0.42;
-    if (filamentAlpha > 0.01) {
-      bg.save();
-      bg.lineWidth = 1.2;
-      for (let i = 0; i < 7; i++) {
-        const o = orbs[i];
-        const grad = bg.createLinearGradient(o.x, o.y, cx, cy);
-        grad.addColorStop(0, `rgba(56, 189, 248, ${(filamentAlpha * 0.3).toFixed(3)})`);
-        grad.addColorStop(1, `rgba(168, 85, 247, ${filamentAlpha.toFixed(3)})`);
-        bg.strokeStyle = grad;
-        bg.beginPath();
-        bg.moveTo(o.x, o.y);
-        bg.quadraticCurveTo(
-          (o.x + cx) * 0.5 - (o.y - cy) * 0.18,
-          (o.y + cy) * 0.5 + (o.x - cx) * 0.18,
-          cx,
-          cy
-        );
-        bg.stroke();
-      }
-      bg.restore();
-    }
-  }
+  const breath = state.reducedMotion ? 1 : 1 + Math.sin(time * 0.45) * 0.06;
+  const radius = Math.min(state.vw * 0.36, 360) * breath;
+  const aura = ctx.createRadialGradient(fx, fy, 12, fx, fy, radius);
+  aura.addColorStop(0, `rgba(244, 184, 118, ${(0.18 * p08).toFixed(3)})`);
+  aura.addColorStop(0.45, `rgba(255, 214, 168, ${(0.08 * p08).toFixed(3)})`);
+  aura.addColorStop(1, 'rgba(244, 184, 118, 0)');
 
-  // Expanding RGB chromatic dispersion shockwave rings on #fg-orbs-canvas
-  if (fg && state.singularityShockwaves.length > 0) {
-    const maxR = Math.min(state.vw, state.vh) * 0.62;
-    fg.save();
-    fg.globalCompositeOperation = 'screen';
-    for (const sw of state.singularityShockwaves) {
-      const t = clamp(sw.age / sw.duration, 0, 1);
-      const eased = easeOutExpo(t);
-      const radius = 44 + eased * maxR;
-      const alpha = (1 - t) * (1 - t) * 0.82;
-      if (alpha <= 0.01) continue;
-
-      // Leading Cyan ring (#38BDF8)
-      fg.strokeStyle = `rgba(56, 189, 248, ${alpha.toFixed(3)})`;
-      fg.lineWidth = lerp(4.2, 1.0, eased);
-      fg.beginPath();
-      fg.arc(cx, cy, radius + 3.5, 0, Math.PI * 2);
-      fg.stroke();
-
-      // Core specular white ring
-      fg.strokeStyle = `rgba(255, 255, 255, ${(alpha * 0.55).toFixed(3)})`;
-      fg.lineWidth = lerp(2.2, 0.7, eased);
-      fg.beginPath();
-      ctxArc(fg, cx, cy, radius);
-      fg.stroke();
-
-      // Trailing Violet ring (#A855F7)
-      fg.strokeStyle = `rgba(168, 85, 247, ${alpha.toFixed(3)})`;
-      fg.lineWidth = lerp(4.6, 1.2, eased);
-      fg.beginPath();
-      fg.arc(cx, cy, Math.max(8, radius - 4.5), 0, Math.PI * 2);
-      fg.stroke();
-    }
-    fg.restore();
-    state.fgDirty = true;
-  }
+  ctx.save();
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(fx, fy, radius, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
 }
 
-function ctxArc(ctx, x, y, r) {
-  ctx.arc(x, y, r, 0, Math.PI * 2);
-}
+const sortedOrbIndices = Array.from({ length: ORB_POOL_COUNT }, (_, i) => i);
 
-const sortedOrbIndices = Array.from({ length: ORB_COUNT }, (_, i) => i);
+function renderOrbs(time, shouldDraw) {
+  if (!orbCtx) return;
 
-function renderOrbs(time) {
-  if (!bgCtx && !fgCtx) return;
+  if (!shouldDraw) {
+    if (!state.canvasClean) {
+      orbCtx.clearRect(0, 0, state.vw, state.vh);
+      state.canvasClean = true;
+    }
+    return;
+  }
 
   const vw = state.vw;
   const vh = state.vh;
+  orbCtx.clearRect(0, 0, vw, vh);
+  state.canvasClean = false;
 
-  if (bgCtx) {
-    bgCtx.clearRect(0, 0, vw, vh);
-  }
-  if (fgCtx && state.fgDirty) {
-    fgCtx.clearRect(0, 0, vw, vh);
-    state.fgDirty = false;
-  }
-
-  // Draw Act 02 field grid / Bezier DAG wires behind spheres on bg canvas
-  drawAct02FieldEffects(bgCtx, time);
-
-  // Draw Act 04 accretion filaments behind spheres
-  drawSingularityEffects(bgCtx, null);
+  // Underlying warm environmental effects (Act 02 silk lines / Act 08 golden sunset aura)
+  drawAct02WarmConnections(orbCtx, time);
+  drawFooterGoldenAura(orbCtx, time);
 
   // Back-to-front painter's sort by z
   sortedOrbIndices.sort((ia, ib) => orbs[ia].z - orbs[ib].z);
 
-  let drewFg = false;
-
-  for (let k = 0; k < ORB_COUNT; k++) {
+  for (let k = 0; k < ORB_POOL_COUNT; k++) {
     const orb = orbs[sortedOrbIndices[k]];
     if (orb.alpha < 0.012 || orb.radius < 2) continue;
 
-    const isFront = orb.z >= 0;
-    const effectiveAlpha = isFront ? orb.alpha * state.fgMix : orb.alpha;
-    if (effectiveAlpha < 0.012) continue;
-
-    const targetCtx = isFront ? fgCtx : bgCtx;
-    if (!targetCtx) continue;
-
-    const persp = clamp(1 + orb.z * 0.24, 0.56, 1.38);
+    const persp = clamp(1 + orb.z * 0.18, 0.72, 1.24);
     const visualR = orb.radius * persp;
     const drawSize = visualR * 2 * SPRITE_DRAW_RATIO;
     const half = drawSize * 0.5;
 
-    // Frustum culling with generous margin
     if (
-      orb.x + half < -20 ||
-      orb.x - half > vw + 20 ||
-      orb.y + half < -20 ||
-      orb.y - half > vh + 20
+      orb.x + half < -24 ||
+      orb.x - half > vw + 24 ||
+      orb.y + half < -24 ||
+      orb.y - half > vh + 24
     ) {
       continue;
     }
@@ -1222,38 +886,24 @@ function renderOrbs(time) {
     const sprite = orbSprites[orb.spriteIdx];
     if (!sprite) continue;
 
-    // Subtle atmospheric depth attenuation for far background spheres
-    const depthFade = orb.z < -0.45 ? lerp(0.76, 1, (orb.z + 1) / 0.55) : 1;
-    targetCtx.globalAlpha = clamp(effectiveAlpha * depthFade, 0, 1);
-    targetCtx.drawImage(sprite, orb.x - half, orb.y - half, drawSize, drawSize);
-
-    if (isFront) drewFg = true;
+    const depthFade = orb.z < -0.18 ? lerp(0.82, 1, (orb.z + 0.5) / 0.32) : 1;
+    orbCtx.globalAlpha = clamp(orb.alpha * depthFade, 0, 1);
+    orbCtx.drawImage(sprite, orb.x - half, orb.y - half, drawSize, drawSize);
   }
 
-  if (bgCtx) bgCtx.globalAlpha = 1;
-  if (fgCtx) fgCtx.globalAlpha = 1;
-
-  // Draw Act 04 shockwave rings on foreground canvas
-  if (state.singularityShockwaves.length > 0 && fgCtx) {
-    drawSingularityEffects(null, fgCtx);
-    drewFg = true;
-  }
-
-  if (drewFg) {
-    state.fgDirty = true;
-  }
+  orbCtx.globalAlpha = 1;
 }
 
 function renderStaticOrbsFrame() {
   state.scrollY = window.scrollY || window.pageYOffset || 0;
   state.smoothY = state.scrollY;
   state.activeAct = determineActiveAct(state.smoothY);
-  updateOrbChoreography(0.016, state.elapsed);
-  renderOrbs(state.elapsed);
+  const active = updateOrbChoreography(0.016, state.elapsed);
+  renderOrbs(state.elapsed, active);
 }
 
 /* ==========================================================================
-   MODULE 2: Preloader Fast Opening (Act 00)
+   MODULE 2: Fast Warm Darkroom Preloader (Act 00 · 700ms)
    ========================================================================== */
 
 let preloaderRaf = 0;
@@ -1300,7 +950,7 @@ function initPreloader() {
     return;
   }
 
-  const duration = 850;
+  const duration = 700;
   const startTime = performance.now();
 
   const tickPreloader = (now) => {
@@ -1313,8 +963,8 @@ function initPreloader() {
       dom.preloaderPercent.textContent = `${String(intVal).padStart(3, '0')}%`;
     }
     if (dom.preloaderEmblem) {
-      const deg = (val * 1.44).toFixed(1);
-      const sc = (0.9 + (val / 100) * 0.1).toFixed(3);
+      const deg = (val * 0.9).toFixed(1);
+      const sc = (0.94 + (val / 100) * 0.06).toFixed(3);
       dom.preloaderEmblem.style.transform = `rotate(${deg}deg) scale(${sc})`;
     }
 
@@ -1332,7 +982,7 @@ function initPreloader() {
           dom.preloader.setAttribute('aria-hidden', 'true');
         }
         dispatchReady(false);
-      }, 420);
+      }, 360);
     }
   };
 
@@ -1340,14 +990,131 @@ function initPreloader() {
 }
 
 /* ==========================================================================
-   MODULE 3: Blur Reveal, Hero 3D Tilt & Multi-Act Scroll Parallax
+   MODULE 3: Act 01 Warm Glass Hero (View Toggle & Subtle Optical Glare)
+   ========================================================================== */
+
+function setHeroView(view) {
+  const normalized = view === 'canvas' ? 'canvas' : 'warm';
+  state.heroView = normalized;
+
+  if (dom.acts['01']) {
+    dom.acts['01'].setAttribute('data-hero-view', normalized);
+    dom.acts['01'].setAttribute('data-active-hero-view', normalized);
+  }
+  if (dom.heroGlassFrame) {
+    dom.heroGlassFrame.setAttribute('data-hero-view', normalized);
+    dom.heroGlassFrame.setAttribute('data-active-hero-view', normalized);
+    dom.heroGlassFrame.classList.toggle('is-canvas-view', normalized === 'canvas');
+    dom.heroGlassFrame.classList.toggle('is-warm-view', normalized === 'warm');
+  }
+
+  for (const btn of dom.heroViewBtns) {
+    const match = btn.dataset.heroView === normalized;
+    btn.classList.toggle('is-active', match);
+    if (btn.getAttribute('role') === 'tab') {
+      btn.setAttribute('aria-selected', String(match));
+    } else {
+      btn.setAttribute('aria-pressed', String(match));
+    }
+  }
+
+  // Toggle any paired media layers inside Act 01 cleanly without breaking CSS cross-fades
+  if (dom.acts['01']) {
+    for (const layer of $$(
+      '[data-hero-layer], [data-hero-panel], [data-hero-media], .hero-media-layer[data-view], .hero-view[data-view], .hero-layer[data-view]',
+      dom.acts['01']
+    )) {
+      const key =
+        layer.dataset.heroLayer ||
+        layer.dataset.heroPanel ||
+        layer.dataset.heroMedia ||
+        layer.dataset.view;
+      const match = key === normalized;
+      layer.classList.toggle('is-active', match);
+      layer.setAttribute('aria-hidden', String(!match));
+    }
+  }
+}
+
+function initAct01Hero() {
+  for (const btn of dom.heroViewBtns) {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setHeroView(btn.dataset.heroView);
+    });
+  }
+
+  const initial =
+    dom.heroGlassFrame?.getAttribute('data-hero-view') ||
+    dom.acts['01']?.getAttribute('data-hero-view') ||
+    'warm';
+  setHeroView(initial);
+
+  // Subtle heavyweight optical glass glare & micro-tilt on pointer hover
+  const hero = dom.acts['01'];
+  const frame = dom.heroGlassFrame;
+  if (!hero || !frame) return;
+
+  hero.addEventListener(
+    'pointermove',
+    (e) => {
+      if (state.reducedMotion || !state.desktopHover) return;
+      const rect = frame.getBoundingClientRect();
+      const cx = rect.left + rect.width * 0.5;
+      const cy = rect.top + rect.height * 0.5;
+      const nx = clamp((e.clientX - cx) / Math.max(rect.width * 0.65, 260), -1, 1);
+      const ny = clamp((e.clientY - cy) / Math.max(rect.height * 0.65, 220), -1, 1);
+      state.heroTargetTiltX = -ny * 3.2;
+      state.heroTargetTiltY = nx * 4.0;
+      state.heroTargetGlareX = 50 + nx * 34;
+      state.heroTargetGlareY = 50 + ny * 34;
+    },
+    { passive: true }
+  );
+
+  hero.addEventListener(
+    'pointerleave',
+    () => {
+      state.heroTargetTiltX = 0;
+      state.heroTargetTiltY = 0;
+      state.heroTargetGlareX = 50;
+      state.heroTargetGlareY = 50;
+    },
+    { passive: true }
+  );
+}
+
+function updateHeroGlassOptics(dt) {
+  const frame = dom.heroGlassFrame;
+  if (!frame) return;
+  if (state.reducedMotion) {
+    frame.style.setProperty('--tilt-x', '0deg');
+    frame.style.setProperty('--tilt-y', '0deg');
+    frame.style.setProperty('--glare-x', '50%');
+    frame.style.setProperty('--glare-y', '50%');
+    return;
+  }
+  const f = 1 - Math.exp(-7.5 * dt);
+  state.heroTiltX = lerp(state.heroTiltX, state.heroTargetTiltX, f);
+  state.heroTiltY = lerp(state.heroTiltY, state.heroTargetTiltY, f);
+  state.heroGlareX = lerp(state.heroGlareX, state.heroTargetGlareX, f);
+  state.heroGlareY = lerp(state.heroGlareY, state.heroTargetGlareY, f);
+
+  frame.style.setProperty('--tilt-x', `${state.heroTiltX.toFixed(2)}deg`);
+  frame.style.setProperty('--tilt-y', `${state.heroTiltY.toFixed(2)}deg`);
+  frame.style.setProperty('--glare-x', `${state.heroGlareX.toFixed(1)}%`);
+  frame.style.setProperty('--glare-y', `${state.heroGlareY.toFixed(1)}%`);
+}
+
+/* ==========================================================================
+   MODULE 3B: Blur Reveal, Act 02 Core Mode, Act 03 Clarity & Act 05 Gallery
    ========================================================================== */
 
 let revealObserver = null;
 
 function triggerRevealEl(el) {
   if (!el || el.classList.contains('is-revealed')) return;
-  const delay = state.reducedMotion ? 0 : clamp(Number(el.dataset.revealDelay || 0), 0, 600);
+  const delay = state.reducedMotion ? 0 : clamp(Number(el.dataset.revealDelay || 0), 0, 500);
   if (delay <= 0) {
     el.classList.add('is-revealed');
   } else {
@@ -1397,153 +1164,10 @@ function initBlurReveals() {
     revealObserver.observe(el);
   }
 
-  // Immediate first-screen safeguard so Hero is never stuck blurred
   revealVisibleElements();
-  window.setTimeout(revealVisibleElements, 180);
+  window.setTimeout(revealVisibleElements, 160);
+  window.addEventListener('scroll', revealVisibleElements, { passive: true });
 }
-
-function initHero3DTilt() {
-  const hero = dom.acts['01'];
-  const stage = dom.heroStage3d;
-  if (!hero || !stage) return;
-
-  hero.addEventListener(
-    'pointermove',
-    (e) => {
-      if (state.reducedMotion || !state.desktopHover) return;
-      const rect = stage.getBoundingClientRect();
-      const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
-      const nx = clamp((e.clientX - cx) / Math.max(rect.width * 0.65, 240), -1, 1);
-      const ny = clamp((e.clientY - cy) / Math.max(rect.height * 0.65, 200), -1, 1);
-      state.heroTargetTiltX = -ny * 6.5;
-      state.heroTargetTiltY = nx * 8.2;
-      state.heroTargetGlareX = 50 + nx * 38;
-      state.heroTargetGlareY = 50 + ny * 38;
-    },
-    { passive: true }
-  );
-
-  hero.addEventListener(
-    'pointerleave',
-    () => {
-      state.heroTargetTiltX = 0;
-      state.heroTargetTiltY = 0;
-      state.heroTargetGlareX = 50;
-      state.heroTargetGlareY = 50;
-    },
-    { passive: true }
-  );
-}
-
-function updateHero3DStage(dt) {
-  const stage = dom.heroStage3d;
-  if (!stage) return;
-  if (state.reducedMotion) {
-    stage.style.setProperty('--tilt-x', '0deg');
-    stage.style.setProperty('--tilt-y', '0deg');
-    stage.style.setProperty('--glare-x', '50%');
-    stage.style.setProperty('--glare-y', '50%');
-    return;
-  }
-  const f = 1 - Math.exp(-8.5 * dt);
-  state.heroTiltX = lerp(state.heroTiltX, state.heroTargetTiltX, f);
-  state.heroTiltY = lerp(state.heroTiltY, state.heroTargetTiltY, f);
-  state.heroGlareX = lerp(state.heroGlareX, state.heroTargetGlareX, f);
-  state.heroGlareY = lerp(state.heroGlareY, state.heroTargetGlareY, f);
-
-  stage.style.setProperty('--tilt-x', `${state.heroTiltX.toFixed(2)}deg`);
-  stage.style.setProperty('--tilt-y', `${state.heroTiltY.toFixed(2)}deg`);
-  stage.style.setProperty('--glare-x', `${state.heroGlareX.toFixed(1)}%`);
-  stage.style.setProperty('--glare-y', `${state.heroGlareY.toFixed(1)}%`);
-}
-
-function updateAct03ManifestoClarity() {
-  if (dom.manifestoLines.length === 0) return;
-  const vh = state.vh;
-  const focusY = vh * 0.48;
-  const span = Math.max(vh * 0.46, 220);
-
-  for (const line of dom.manifestoLines) {
-    if (state.reducedMotion) {
-      line.style.setProperty('--line-clarity', '1');
-      continue;
-    }
-    const r = line.getBoundingClientRect();
-    const center = r.top + r.height * 0.5;
-    const dist = Math.abs(center - focusY) / span;
-    const clarity = clamp(1 - Math.max(0, dist - 0.14) * 1.15, 0.22, 1);
-    line.style.setProperty('--line-clarity', clarity.toFixed(3));
-  }
-}
-
-function updateAct04Singularity() {
-  const act04 = dom.acts['04'];
-  const m4 = metrics.acts['04'];
-  if (!act04 || !m4) return;
-
-  const travel = Math.max(1, m4.height - state.vh);
-  const p = clamp((state.smoothY - m4.top) / travel, 0, 1);
-  const prevP = state.singularityP;
-  state.singularityP = p;
-
-  const pStr = p.toFixed(4);
-  act04.style.setProperty('--singularity-p', pStr);
-  if (dom.singularityCore) {
-    dom.singularityCore.style.setProperty('--singularity-p', pStr);
-  }
-
-  const isPulsing = p >= 0.56;
-  const isResolved = p >= 0.56;
-
-  // Trigger canvas chromatic shockwave cleanly upon crossing 0.58
-  if (isPulsing && !state.singularityPulsed && prevP < 0.58) {
-    state.singularityPulsed = true;
-    if (!state.reducedMotion) {
-      state.singularityShockwaves.push({ age: 0, duration: 1.05 });
-    }
-  } else if (p < 0.50) {
-    state.singularityPulsed = false;
-  }
-
-  act04.classList.toggle('is-pulsing', isPulsing);
-  act04.classList.toggle('is-resolved', isResolved);
-  if (dom.singularityCore) {
-    dom.singularityCore.classList.toggle('is-pulsing', isPulsing);
-    dom.singularityCore.classList.toggle('is-resolved', isResolved);
-  }
-  if (dom.singularityPulse) {
-    dom.singularityPulse.classList.toggle('is-pulsing', isPulsing);
-  }
-  if (dom.singularityCaption) {
-    dom.singularityCaption.classList.toggle('is-resolved', isResolved);
-  }
-}
-
-function updateAct06RibbonParallax() {
-  const m6 = metrics.acts['06'];
-  if (!m6) return;
-
-  const vh = state.vh;
-  const prog = clamp(
-    (state.smoothY + vh * 0.5 - m6.center) / ((m6.height + vh) * 0.5),
-    -1.2,
-    1.2
-  );
-  const scale = state.reducedMotion ? 0 : state.vw <= 900 ? 0.32 : 1;
-  const speeds = [-112, 95, -128];
-
-  for (let i = 0; i < 3; i++) {
-    const col = dom.ribbonCols[i];
-    if (!col) continue;
-    const offset = prog * speeds[i] * scale;
-    col.style.setProperty('--ribbon-y', `${offset.toFixed(1)}px`);
-  }
-}
-
-/* ==========================================================================
-   MODULE 3B: Act 02 Dual-Core Mode Toggle
-   ========================================================================== */
 
 function setCoreMode(mode) {
   const normalized = mode === 'canvas' ? 'canvas' : 'vault';
@@ -1563,7 +1187,6 @@ function setCoreMode(mode) {
     }
   }
 
-  // Optional paired description panels / pillars if present
   if (dom.acts['02']) {
     for (const p of $$('[data-pillar], [data-core-panel], [data-core-desc]', dom.acts['02'])) {
       const target = p.dataset.pillar || p.dataset.corePanel || p.dataset.coreDesc;
@@ -1580,16 +1203,54 @@ function setCoreMode(mode) {
 function initAct02CoreToggle() {
   if (dom.coreModeBtns.length === 0) return;
   for (const btn of dom.coreModeBtns) {
-    btn.addEventListener('click', () => {
-      setCoreMode(btn.dataset.coreMode);
-    });
+    btn.addEventListener('click', () => setCoreMode(btn.dataset.coreMode));
   }
   const initial = dom.acts['02']?.getAttribute('data-active-core') || 'vault';
   setCoreMode(initial);
 }
 
+function updateAct03ManifestoClarity() {
+  if (dom.manifestoLines.length === 0) return;
+  const vh = state.vh;
+  const focusY = vh * 0.48;
+  const span = Math.max(vh * 0.46, 220);
+
+  for (const line of dom.manifestoLines) {
+    if (state.reducedMotion) {
+      line.style.setProperty('--line-clarity', '1');
+      continue;
+    }
+    const r = line.getBoundingClientRect();
+    const center = r.top + r.height * 0.5;
+    const dist = Math.abs(center - focusY) / span;
+    const clarity = clamp(1 - Math.max(0, dist - 0.16) * 1.05, 0.28, 1);
+    line.style.setProperty('--line-clarity', clarity.toFixed(3));
+  }
+}
+
+function updateAct05RibbonParallax() {
+  const m5 = metrics.acts['05'];
+  if (!m5) return;
+
+  const vh = state.vh;
+  const prog = clamp(
+    (state.smoothY + vh * 0.5 - m5.center) / ((m5.height + vh) * 0.5),
+    -1.2,
+    1.2
+  );
+  const scale = state.reducedMotion ? 0 : state.vw <= 900 ? 0.28 : 1;
+  const speeds = [-84, 72, -96];
+
+  for (let i = 0; i < 3; i++) {
+    const col = dom.ribbonCols[i];
+    if (!col) continue;
+    const offset = prog * speeds[i] * scale;
+    col.style.setProperty('--ribbon-y', `${offset.toFixed(1)}px`);
+  }
+}
+
 /* ==========================================================================
-   MODULE 4: Act 05 4-Step Sticky Workflow Stage + SVG Progress Ring + Live Controls
+   MODULE 4: Act 04 Sticky 4-Step Warm Workflow Stage + SVG Ring + Compare
    ========================================================================== */
 
 function applyActiveStep(step) {
@@ -1597,8 +1258,8 @@ function applyActiveStep(step) {
   const changed = state.activeStep !== n;
   state.activeStep = n;
 
-  if (dom.acts['05']) {
-    dom.acts['05'].setAttribute('data-active-step', String(n));
+  if (dom.acts['04']) {
+    dom.acts['04'].setAttribute('data-active-step', String(n));
   }
   if (dom.stepRingCounter) {
     dom.stepRingCounter.textContent = `${n}/4`;
@@ -1617,11 +1278,11 @@ function applyActiveStep(step) {
       dot.removeAttribute('aria-current');
     }
   }
-  for (const el of dom.act05StepScoped) {
+  for (const el of dom.act04StepScoped) {
     const match = Number(el.dataset.step) === n;
     el.classList.toggle('is-active', match);
   }
-  for (const copy of dom.act05StepCopies) {
+  for (const copy of dom.act04StepCopies) {
     const match = Number(copy.dataset.stepCopy) === n;
     copy.classList.toggle('is-active', match);
   }
@@ -1632,14 +1293,14 @@ function jumpToStep(step) {
   const n = clamp(Math.round(Number(step) || 1), 1, 4);
   applyActiveStep(n);
 
-  const act05 = dom.acts['05'];
-  const m5 = metrics.acts['05'];
-  if (!act05 || !m5) return;
+  const act04 = dom.acts['04'];
+  const m4 = metrics.acts['04'];
+  if (!act04 || !m4) return;
 
-  if (state.vw > 900 && m5.height > state.vh * 1.4) {
-    const travel = Math.max(1, m5.height - state.vh);
+  if (state.vw > 900 && m4.height > state.vh * 1.4) {
+    const travel = Math.max(1, m4.height - state.vh);
     const ratios = [0.06, 0.33, 0.60, 0.88];
-    const targetTop = m5.top + travel * ratios[n - 1];
+    const targetTop = m4.top + travel * ratios[n - 1];
     window.scrollTo({
       top: Math.round(targetTop),
       behavior: state.reducedMotion ? 'auto' : 'smooth',
@@ -1655,11 +1316,11 @@ function jumpToStep(step) {
   }
 }
 
-function updateAct05Scroll() {
-  const m5 = metrics.acts['05'];
-  if (!m5) return;
+function updateAct04Scroll() {
+  const m4 = metrics.acts['04'];
+  if (!m4) return;
 
-  const isDesktopSticky = state.vw > 900 && m5.height > state.vh * 1.4;
+  const isDesktopSticky = state.vw > 900 && m4.height > state.vh * 1.4;
   if (!isDesktopSticky) {
     if (dom.stepHud) {
       dom.stepHud.classList.remove('is-visible');
@@ -1667,14 +1328,14 @@ function updateAct05Scroll() {
     return;
   }
 
-  const travel = Math.max(1, m5.height - state.vh);
-  const rawP = (state.smoothY - m5.top) / travel;
-  const inAct05 =
-    state.smoothY >= m5.top - state.vh * 0.22 &&
-    state.smoothY <= m5.top + travel + state.vh * 0.22;
+  const travel = Math.max(1, m4.height - state.vh);
+  const rawP = (state.smoothY - m4.top) / travel;
+  const inAct04 =
+    state.smoothY >= m4.top - state.vh * 0.22 &&
+    state.smoothY <= m4.top + travel + state.vh * 0.22;
 
   if (dom.stepHud) {
-    dom.stepHud.classList.toggle('is-visible', inAct05);
+    dom.stepHud.classList.toggle('is-visible', inAct04);
   }
 
   const p = clamp(rawP, 0, 1);
@@ -1751,16 +1412,18 @@ function setElementLabelSafely(el, text) {
     labelTarget.textContent = text;
     return;
   }
-  // Preserve leading decorative dot spans when button wraps text inside a sibling <span>
   const spans = Array.from(el.children).filter((c) => c.tagName === 'SPAN');
   const textSpan = spans.findLast
-    ? spans.findLast((s) => s.textContent.trim().length > 0 && s.getAttribute('aria-hidden') !== 'true')
-    : spans.reverse().find((s) => s.textContent.trim().length > 0 && s.getAttribute('aria-hidden') !== 'true');
+    ? spans.findLast(
+        (s) => s.textContent.trim().length > 0 && s.getAttribute('aria-hidden') !== 'true'
+      )
+    : [...spans]
+        .reverse()
+        .find((s) => s.textContent.trim().length > 0 && s.getAttribute('aria-hidden') !== 'true');
   if (textSpan) {
     textSpan.textContent = text;
     return;
   }
-  // If element contains a decorative dot span + direct text node, preserve decorative span
   const textNodes = Array.from(el.childNodes).filter(
     (n) => n.nodeType === Node.TEXT_NODE && n.textContent.trim().length > 0
   );
@@ -1771,7 +1434,7 @@ function setElementLabelSafely(el, text) {
   el.textContent = text;
 }
 
-function initAct05Controls() {
+function initAct04Controls() {
   for (const btn of dom.stepNavBtns) {
     btn.addEventListener('click', () => jumpToStep(btn.dataset.stepNav));
   }
@@ -1787,14 +1450,14 @@ function initAct05Controls() {
     setStep3Mode('mix');
   }
 
-  // Step 4 Interactive Compare Slider
+  // Step 4 Interactive Warm Before/After Compare Slider
   if (dom.compareBox) {
     const initVal = Number(
       dom.compareHandle?.getAttribute('aria-valuenow') ||
         dom.compareBox.getAttribute('aria-valuenow') ||
-        58
+        56
     );
-    setCompareSplit(Number.isFinite(initVal) ? initVal : 58);
+    setCompareSplit(Number.isFinite(initVal) ? initVal : 56);
 
     const updateFromClientX = (clientX) => {
       const rect = dom.compareBox.getBoundingClientRect();
@@ -1804,7 +1467,6 @@ function initAct05Controls() {
     };
 
     dom.compareBox.addEventListener('pointerdown', (e) => {
-      // Ignore clicks on inner overlay buttons if placed inside compareBox
       if (e.target.closest('button:not(#compare-handle)')) return;
       state.compareUserControlled = true;
       state.compareDragging = true;
@@ -1863,7 +1525,7 @@ function initAct05Controls() {
     });
   }
 
-  // Red Ring Annotation Toggle
+  // Light Coral Red Ring Toggle (#FF453A)
   if (dom.btnCompareRing) {
     dom.btnCompareRing.addEventListener('click', () => {
       state.compareRingVisible = !state.compareRingVisible;
@@ -1883,7 +1545,7 @@ function initAct05Controls() {
     });
   }
 
-  // 2K / 4K Upscale Pill Cycle
+  // Local 2K / 4K GPU Offline Upscale Pill Toggle
   if (dom.compareUpscalePill) {
     dom.compareUpscalePill.addEventListener('click', () => {
       state.upscaleMode = state.upscaleMode === '2k' ? '4k' : '2k';
@@ -1911,15 +1573,14 @@ function updateCompareIdleCruise(time) {
   ) {
     return;
   }
-  // Gently cruise between 44% and 68% when Step 4 is active (or on mobile when in Act 05)
-  if (state.activeAct === '05' && (state.activeStep === 4 || state.vw <= 900)) {
-    const split = 56 + Math.sin(time * 1.15) * 12;
+  if (state.activeAct === '04' && (state.activeStep === 4 || state.vw <= 900)) {
+    const split = 56 + Math.sin(time * 0.95) * 12;
     setCompareSplit(split);
   }
 }
 
 /* ==========================================================================
-   MODULE 5: Act 07 Giant Feature List + 2D Damped Spring Floating Preview
+   MODULE 5: Act 06 5 Giant Capabilities + 2D Damped Spring Optical Preview
    ========================================================================== */
 
 const featureSpring = {
@@ -1931,14 +1592,14 @@ const featureSpring = {
   tx: 0,
   ty: 0,
   rot: 0,
-  scale: 0.94,
+  scale: 0.95,
   activeRow: null,
 };
 
 function computeClampedPreviewPos(clientX, clientY) {
   const el = dom.featureFloatPreview;
-  const pw = (el && el.offsetWidth) || 340;
-  const ph = (el && el.offsetHeight) || 236;
+  const pw = (el && el.offsetWidth) || 350;
+  const ph = (el && el.offsetHeight) || 240;
   const pad = 16;
   const headerGuard = 82;
 
@@ -1980,10 +1641,9 @@ function applyFeatureRowPreview(row) {
   }
 }
 
-function initAct07Features() {
+function initAct06Features() {
   if (dom.featureRows.length === 0) return;
 
-  // Ensure floating preview uses clean top-left coordinate origin for GPU translate3d
   if (dom.featureFloatPreview) {
     dom.featureFloatPreview.style.left = '0px';
     dom.featureFloatPreview.style.top = '0px';
@@ -2002,10 +1662,9 @@ function initAct07Features() {
       featureSpring.tx = tx;
       featureSpring.ty = ty;
 
-      // Avoid flying in from (0,0) on first hover
       if (!featureSpring.visible) {
         featureSpring.x = tx;
-        featureSpring.y = ty + 14;
+        featureSpring.y = ty + 12;
         featureSpring.vx = 0;
         featureSpring.vy = 0;
       }
@@ -2028,13 +1687,11 @@ function initAct07Features() {
     );
 
     row.addEventListener('click', (e) => {
-      // Allow nested lightbox triggers inside mobile inline drawer to handle themselves
       if (e.target.closest('.feature-inline-drawer [data-lightbox-src]')) {
         return;
       }
 
       if (state.desktopHover) {
-        // Desktop click opens fullscreen Lightbox directly
         const src = row.dataset.previewImg || row.dataset.lightboxSrc;
         const title = row.dataset.previewTitle || '';
         const cap = row.dataset.previewCaption || '';
@@ -2058,14 +1715,11 @@ function initAct07Features() {
       }
     });
 
-    // Keyboard accessibility for trigger button
     if (trigger) {
       trigger.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          if (!state.desktopHover) {
-            e.preventDefault();
-            row.click();
-          }
+        if ((e.key === 'Enter' || e.key === ' ') && !state.desktopHover) {
+          e.preventDefault();
+          row.click();
         }
       });
     }
@@ -2086,14 +1740,14 @@ function initAct07Features() {
   }
 }
 
-function updateAct07SpringPreview(dt) {
+function updateAct06SpringPreview(dt) {
   const el = dom.featureFloatPreview;
   if (!el || !state.desktopHover) return;
-  if (!featureSpring.visible && featureSpring.scale < 0.945) return;
+  if (!featureSpring.visible && featureSpring.scale < 0.955) return;
 
   const dt60 = Math.min(dt * 60, 2.5);
-  const stiffness = 0.14;
-  const damping = 0.72;
+  const stiffness = 0.13;
+  const damping = 0.74;
 
   if (state.reducedMotion) {
     featureSpring.x = featureSpring.tx;
@@ -2101,7 +1755,7 @@ function updateAct07SpringPreview(dt) {
     featureSpring.vx = 0;
     featureSpring.vy = 0;
     featureSpring.rot = 0;
-    featureSpring.scale = featureSpring.visible ? 1 : 0.94;
+    featureSpring.scale = featureSpring.visible ? 1 : 0.95;
   } else {
     featureSpring.vx =
       (featureSpring.vx + (featureSpring.tx - featureSpring.x) * stiffness * dt60) *
@@ -2112,12 +1766,12 @@ function updateAct07SpringPreview(dt) {
     featureSpring.x += featureSpring.vx * dt60;
     featureSpring.y += featureSpring.vy * dt60;
 
-    const targetRot = clamp(featureSpring.vx * 0.18, -4, 4);
-    featureSpring.rot = lerp(featureSpring.rot, targetRot, 1 - Math.exp(-12 * dt));
+    const targetRot = clamp(featureSpring.vx * 0.14, -3.2, 3.2);
+    featureSpring.rot = lerp(featureSpring.rot, targetRot, 1 - Math.exp(-11 * dt));
     featureSpring.scale = lerp(
       featureSpring.scale,
-      featureSpring.visible ? 1 : 0.94,
-      1 - Math.exp(-14 * dt)
+      featureSpring.visible ? 1 : 0.95,
+      1 - Math.exp(-13 * dt)
     );
   }
 
@@ -2125,7 +1779,7 @@ function updateAct07SpringPreview(dt) {
 }
 
 /* ==========================================================================
-   MODULE 6: Act 08 Dark Glass 3-Tab Panel & 3 Real Interactive Micro-Demos
+   MODULE 6: Act 07 Minimal Warm Dark-Glass 3-Tab Foundation + 3 Micro-Demos
    ========================================================================== */
 
 const demoTimers = {
@@ -2158,12 +1812,10 @@ function setSpecTab(tabName) {
     panel.hidden = !match;
   }
 
-  // Re-measure heights after tab switch since panel heights can differ
   window.requestAnimationFrame(measureLayout);
 }
 
-function initAct08SpecPanel() {
-  // 1. ARIA Tablist
+function initAct07SpecPanel() {
   for (const tab of dom.specTabs) {
     tab.addEventListener('click', () => setSpecTab(tab.dataset.specTab));
   }
@@ -2174,7 +1826,8 @@ function initAct08SpecPanel() {
       if (idx < 0) return;
       let nextIdx = -1;
       if (e.key === 'ArrowRight') nextIdx = (idx + 1) % dom.specTabs.length;
-      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + dom.specTabs.length) % dom.specTabs.length;
+      else if (e.key === 'ArrowLeft')
+        nextIdx = (idx - 1 + dom.specTabs.length) % dom.specTabs.length;
       else if (e.key === 'Home') nextIdx = 0;
       else if (e.key === 'End') nextIdx = dom.specTabs.length - 1;
       if (nextIdx >= 0) {
@@ -2187,11 +1840,12 @@ function initAct08SpecPanel() {
   }
 
   const initialTab =
-    dom.specTabs.find((t) => t.classList.contains('is-active') || t.getAttribute('aria-selected') === 'true')
-      ?.dataset.specTab || 'cli';
+    dom.specTabs.find(
+      (t) => t.classList.contains('is-active') || t.getAttribute('aria-selected') === 'true'
+    )?.dataset.specTab || 'cli';
   setSpecTab(initialTab);
 
-  // 2. Interactive Demo A: One-Click CLI Connect 3-Step Pipeline
+  // Demo A: One-Click CLI Connect 3-Step Pipeline
   if (dom.btnCliConnect && dom.cliDemoSteps) {
     const stepItems = $$(
       '[data-demo-step], [data-cli-step], li, .cli-step, .cli-demo-step',
@@ -2216,16 +1870,14 @@ function initAct08SpecPanel() {
         item.classList.remove('is-active', 'is-running', 'is-done');
       }
 
-      const schedule = state.reducedMotion ? [0, 80, 160, 240] : [40, 720, 1520, 2240];
+      const schedule = state.reducedMotion ? [0, 80, 160, 240] : [40, 680, 1460, 2180];
 
-      // Stage 1: PATH repair & local probe
       demoTimers.cli.push(
         window.setTimeout(() => {
           if (items[0]) items[0].classList.add('is-active', 'is-running');
         }, schedule[0])
       );
 
-      // Stage 2: Doubao zero-Node embedded QR auth / browser OAuth
       demoTimers.cli.push(
         window.setTimeout(() => {
           if (items[0]) {
@@ -2236,7 +1888,6 @@ function initAct08SpecPanel() {
         }, schedule[1])
       );
 
-      // Stage 3: 3-role auto routing ready
       demoTimers.cli.push(
         window.setTimeout(() => {
           if (items[1]) {
@@ -2247,7 +1898,6 @@ function initAct08SpecPanel() {
         }, schedule[2])
       );
 
-      // Complete
       demoTimers.cli.push(
         window.setTimeout(() => {
           if (items[2]) {
@@ -2264,7 +1914,7 @@ function initAct08SpecPanel() {
     });
   }
 
-  // 3. Interactive Demo B: Cloud Hot-Sync + AUDITED_LOCAL_SCRIPT_IDS Whitelist Verification
+  // Demo B: Cloud Hot-Sync + AUDITED_LOCAL_SCRIPT_IDS Whitelist Verification
   if (dom.btnSkillHotSync && dom.skillHotSyncStatus) {
     dom.btnSkillHotSync.addEventListener('click', () => {
       clearTimerList(demoTimers.hotsync);
@@ -2277,8 +1927,8 @@ function initAct08SpecPanel() {
       status.classList.add('is-running');
       status.textContent = '正在拉取云端声明式 Skill 清单（免升级客户端）…';
 
-      const t1 = state.reducedMotion ? 80 : 540;
-      const t2 = state.reducedMotion ? 160 : 1220;
+      const t1 = state.reducedMotion ? 80 : 520;
+      const t2 = state.reducedMotion ? 160 : 1180;
 
       demoTimers.hotsync.push(
         window.setTimeout(() => {
@@ -2298,7 +1948,7 @@ function initAct08SpecPanel() {
     });
   }
 
-  // 4. Interactive Demo C: On-Demand Heavy Dependency Auto-Bootstrap + SHA-256 + GPU Cache
+  // Demo C: On-Demand Heavy Dependency Auto-Bootstrap + SHA-256 + GPU Cache
   if (dom.btnSkillBootstrap && dom.skillBootstrapBar && dom.skillBootstrapStage) {
     dom.btnSkillBootstrap.addEventListener('click', () => {
       if (demoTimers.bootstrapRaf) {
@@ -2317,7 +1967,7 @@ function initAct08SpecPanel() {
       stage.classList.remove('is-done');
       stage.classList.add('is-running');
 
-      const duration = state.reducedMotion ? 180 : 2150;
+      const duration = state.reducedMotion ? 180 : 2100;
       const start = performance.now();
 
       const stepProgress = (now) => {
@@ -2390,7 +2040,6 @@ function openModalElement(modal, closeBtn) {
   lastFocusedBeforeModal = document.activeElement;
   modal.hidden = false;
   modal.setAttribute('aria-hidden', 'false');
-  // Trigger reflow so CSS transitions animate cleanly from hidden
   void modal.offsetWidth;
   modal.classList.add('is-open');
   document.documentElement.classList.add('is-modal-open');
@@ -2450,7 +2099,7 @@ function openLightbox(src, caption = '') {
 
   if (dom.lightboxImg) {
     dom.lightboxImg.src = src;
-    dom.lightboxImg.alt = caption || 'Anvel 产品实机大图预览';
+    dom.lightboxImg.alt = caption || 'Anvel 高清画面预览';
   }
   if (dom.lightboxCaption) {
     dom.lightboxCaption.textContent = caption || '';
@@ -2472,7 +2121,6 @@ function closeModals() {
 }
 
 function initChromeAndModals() {
-  // Menu toggle
   if (dom.menuToggle) {
     dom.menuToggle.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -2480,7 +2128,6 @@ function initChromeAndModals() {
     });
   }
 
-  // Close menu when clicking outside or clicking menu links
   document.addEventListener('click', (e) => {
     if (state.menuOpen) {
       const insideMenu =
@@ -2491,7 +2138,6 @@ function initChromeAndModals() {
       }
     }
 
-    // Delegated story triggers
     const storyTrigger = e.target.closest('[data-open-story]');
     if (storyTrigger) {
       e.preventDefault();
@@ -2499,9 +2145,12 @@ function initChromeAndModals() {
       return;
     }
 
-    // Delegated lightbox triggers (Act 05, Act 06, Act 07 drawer, Act 08)
     const lbTrigger = e.target.closest('[data-lightbox-src]');
     if (lbTrigger && !lbTrigger.classList.contains('feature-row')) {
+      // Do not hijack interactive buttons inside the hero frame
+      if (e.target.closest('a, button') && e.target.closest('a, button') !== lbTrigger) {
+        return;
+      }
       const src = lbTrigger.dataset.lightboxSrc;
       const cap =
         lbTrigger.dataset.lightboxCaption ||
@@ -2516,7 +2165,6 @@ function initChromeAndModals() {
     }
   });
 
-  // Smooth anchor scrolling inside nav menu & brand home link
   if (dom.menuDropdown) {
     for (const link of $$('a[href^="#"]', dom.menuDropdown)) {
       link.addEventListener('click', (e) => {
@@ -2541,14 +2189,12 @@ function initChromeAndModals() {
     });
   }
 
-  // Back to top button
   if (dom.backTop) {
     dom.backTop.addEventListener('click', () => {
       window.scrollTo({ top: 0, behavior: state.reducedMotion ? 'auto' : 'smooth' });
     });
   }
 
-  // Modal close buttons & backdrop click
   if (dom.btnStoryClose) {
     dom.btnStoryClose.addEventListener('click', closeStory);
   }
@@ -2571,7 +2217,6 @@ function initChromeAndModals() {
     });
   }
 
-  // Global Escape handler
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (state.lightboxOpen) {
@@ -2586,7 +2231,7 @@ function initChromeAndModals() {
 }
 
 /* ==========================================================================
-   Unified Single-RAF Main Loop & Event Wiring
+   Unified Single-RAF Main Loop & Global Listeners
    ========================================================================== */
 
 function updateScrollChrome() {
@@ -2614,24 +2259,21 @@ function tick(now) {
   if (state.reducedMotion || Math.abs(state.scrollY - state.smoothY) < 0.25) {
     state.smoothY = state.scrollY;
   } else {
-    state.smoothY = lerp(state.smoothY, state.scrollY, 1 - Math.exp(-12.5 * dt));
+    state.smoothY = lerp(state.smoothY, state.scrollY, 1 - Math.exp(-12 * dt));
   }
 
   state.activeAct = determineActiveAct(state.smoothY);
 
-  // Sync chrome & all scroll-driven modules
   updateScrollChrome();
-  updateHero3DStage(dt);
+  updateHeroGlassOptics(dt);
   updateAct03ManifestoClarity();
-  updateAct04Singularity();
-  updateAct05Scroll();
+  updateAct04Scroll();
   updateCompareIdleCruise(state.elapsed);
-  updateAct06RibbonParallax();
-  updateAct07SpringPreview(dt);
+  updateAct05RibbonParallax();
+  updateAct06SpringPreview(dt);
 
-  // Update & draw Dual-Layer 3D Glass Orbs
-  updateOrbChoreography(dt, state.elapsed);
-  renderOrbs(state.elapsed);
+  const shouldDrawOrbs = updateOrbChoreography(dt, state.elapsed);
+  renderOrbs(state.elapsed, shouldDrawOrbs);
 
   state.rafId = requestAnimationFrame(tick);
 }
@@ -2639,7 +2281,6 @@ function tick(now) {
 function startLoop() {
   if (state.rafId || document.hidden) return;
   if (state.reducedMotion) {
-    // Under prefers-reduced-motion, render one clean static frame (updates reactively on scroll/resize)
     runReducedMotionSync();
     return;
   }
@@ -2659,11 +2300,10 @@ function runReducedMotionSync() {
   state.smoothY = state.scrollY;
   state.activeAct = determineActiveAct(state.smoothY);
   updateScrollChrome();
-  updateHero3DStage(0.016);
+  updateHeroGlassOptics(0.016);
   updateAct03ManifestoClarity();
-  updateAct04Singularity();
-  updateAct05Scroll();
-  updateAct06RibbonParallax();
+  updateAct04Scroll();
+  updateAct05RibbonParallax();
   renderStaticOrbsFrame();
 }
 
@@ -2770,30 +2410,33 @@ function exposeEngineAPI() {
         activeAct: state.activeAct,
         scrollY: Math.round(state.scrollY),
         smoothY: Math.round(state.smoothY),
+        heroView: state.heroView,
         coreMode: state.coreMode,
         activeStep: state.activeStep,
         step3Mode: state.step3Mode,
         compareSplit: Number(state.compareSplit.toFixed(1)),
         compareRingVisible: state.compareRingVisible,
         upscaleMode: state.upscaleMode,
-        singularityP: Number(state.singularityP.toFixed(3)),
         specTab: state.specTab,
         menuOpen: state.menuOpen,
         storyOpen: state.storyOpen,
         lightboxOpen: state.lightboxOpen,
+        act02Presence: Number(state.act02Presence.toFixed(3)),
+        act08Presence: Number(state.act08Presence.toFixed(3)),
         orbsCount: orbs.length,
         spritesLoaded: state.spritesLoaded,
         spritesTotal: ORB_ASSET_PATHS.length,
       };
     },
     skipPreloader,
-    jumpToStep,
+    setHeroView,
     setCoreMode,
+    jumpToStep,
+    setStep3Mode,
     setSpecTab,
     openStory,
     openLightbox,
     closeModals,
-    setStep3Mode,
     setCompareSplit,
   };
 }
@@ -2809,11 +2452,11 @@ function boot() {
   initOrbs();
   initPreloader();
   initBlurReveals();
-  initHero3DTilt();
+  initAct01Hero();
   initAct02CoreToggle();
-  initAct05Controls();
-  initAct07Features();
-  initAct08SpecPanel();
+  initAct04Controls();
+  initAct06Features();
+  initAct07SpecPanel();
   initChromeAndModals();
   initGlobalListeners();
   exposeEngineAPI();

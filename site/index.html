@@ -4,58 +4,38 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Anvel — 本地文件夹灵感库 × 节点式无限画布</title>
-  <meta name="description" content="Anvel 是一款纯本地双核心视觉工作台：拿掉画布，它是完整的本地文件夹视觉灵感库；展开节点，它是零抽成、上下文隔离、一键接入 5 大本地 Agent CLI 的 AI 多图 Mix 无限画布。" />
-  <meta name="theme-color" content="#0D0D0F" />
-  <!-- Preset canonical domain: https://anvel.meon.uno (DNS resolution pending ICP filing completion) -->
+  <meta name="description" content="Anvel 是一款温暖、纯本地的双核心视觉工作台：拿掉画布，它是完整有序的本地文件夹灵感库；展开节点，它是零抽成、上下文隔离、一键接入 5 大本地 Agent CLI 的 AI 多图 Mix 无限画布。" />
+  <meta name="theme-color" content="#121110" />
   <link rel="canonical" href="https://anvel.meon.uno/" />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://anvel.meon.uno/" />
-  <meta property="og:site_name" content="Anvel" />
-  <meta property="og:title" content="Anvel — 本地文件夹灵感库 × 节点式无限画布" />
-  <meta property="og:description" content="明文文件夹即灵感库，节点连线隔离上下文，一键复用本机 5 大 Agent CLI 会员，全屏红圈直出与本地 4K 离线超分。" />
-  <meta property="og:image" content="https://anvel.meon.uno/assets/01-hero-canvas-mix-dark.png" />
+  <meta property="og:title" content="Anvel — 你的本地灵感库，与无界画布" />
+  <meta property="og:description" content="明文文件夹即灵感库，显式连线隔离上下文，一键复用本机 5 大 Agent CLI 会员，全屏红圈直出与本地 4K 离线超分。" />
+  <meta property="og:image" content="./assets/life-smile.jpg" />
   <link rel="icon" type="image/png" href="./assets/anvel-emblem.png" />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
-  <!-- Global shared SVG definitions (zero layout footprint) -->
-  <svg class="svg-defs" width="0" height="0" aria-hidden="true" focusable="false">
-    <defs>
-      <linearGradient id="anvel-prism-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stop-color="#0989D8" />
-        <stop offset="52%" stop-color="#5E46F6" />
-        <stop offset="100%" stop-color="#850DEE" />
-      </linearGradient>
-      <linearGradient id="hero-flow-grad" x1="0%" y1="0%" x2="100%" y2="0%">
-        <stop offset="0%" stop-color="#0989D8" stop-opacity="0.1" />
-        <stop offset="50%" stop-color="#5E46F6" stop-opacity="0.95" />
-        <stop offset="100%" stop-color="#E0F2FE" stop-opacity="1" />
-      </linearGradient>
-    </defs>
-  </svg>
+  <!-- Single Low-Overhead Crystal Memory Orbs Canvas (z-index: 4, always behind text) -->
+  <canvas id="orbs-canvas" aria-hidden="true"></canvas>
 
-  <!-- Dual-plane 3D Refractive Glass Orbs Canvases (z-index: 4 & 18) -->
-  <canvas id="bg-orbs-canvas" aria-hidden="true"></canvas>
-  <canvas id="fg-orbs-canvas" aria-hidden="true"></canvas>
-
-  <!-- Subtle Darkroom Film Grain Overlay (z-index: 50) -->
+  <!-- Subtle Warm Film Grain Overlay (z-index: 50) -->
   <div id="film-grain-overlay" aria-hidden="true"></div>
 
-  <!-- Act 00 · Preloader (z-index: 100) -->
+  <!-- Act 00 · Warm Darkroom Preloader (z-index: 100) -->
   <div id="preloader" data-act="00" role="status" aria-live="polite" aria-label="Anvel 页面加载中">
-    <div class="preloader-ghost" aria-hidden="true">ANVEL</div>
+    <div class="ghost-echo preloader-ghost" aria-hidden="true">ANVEL</div>
     <div class="preloader-stage">
       <span id="preloader-label" class="mono-micro">loading</span>
       <div class="preloader-core">
-        <div class="preloader-ring" aria-hidden="true"></div>
-        <img id="preloader-emblem" src="./assets/anvel-emblem.png" alt="Anvel 镭射双角光环徽标" width="46" height="46" />
+        <img id="preloader-emblem" src="./assets/anvel-emblem.png" alt="Anvel 徽标" width="44" height="44" />
       </div>
       <span id="preloader-percent" class="mono-micro">000%</span>
     </div>
     <button id="btn-preloader-skip" type="button" class="preloader-skip">跳过</button>
   </div>
 
-  <!-- Fixed Floating Header (z-index: 80) -->
+  <!-- Fixed Minimal Floating Header (z-index: 80) -->
   <header id="site-header">
     <a id="brand-home-link" href="#act-01" aria-label="Anvel 返回顶部">
       <img src="./assets/anvel-emblem.png" alt="Anvel" width="28" height="28" />
@@ -71,10 +51,7 @@
         </span>
       </button>
 
-      <a id="btn-header-download" class="btn-draw" href="https://github.com/heyMeons/meon-canvas/releases/latest" target="_blank" rel="noopener noreferrer">
-        <svg class="btn-draw-svg" aria-hidden="true" focusable="false">
-          <rect x="1" y="1" rx="15" pathLength="100" stroke="url(#anvel-prism-grad)" />
-        </svg>
+      <a id="btn-header-download" class="btn-sheen" href="https://github.com/heyMeons/meon-canvas/releases/latest" target="_blank" rel="noopener noreferrer">
         <span class="btn-label">下载 Anvel</span>
         <span class="cta-dot" aria-hidden="true"></span>
       </a>
@@ -83,10 +60,10 @@
     <nav id="nav-menu-dropdown" aria-label="主导航">
       <div class="nav-dropdown-inner">
         <a class="nav-link" href="#act-02"><span class="nav-idx">01</span><span>双核心定位 · 灵感库 × 画布</span></a>
-        <a class="nav-link" href="#act-05"><span class="nav-idx">02</span><span>核心工作流 · 四幕实机演练</span></a>
-        <a class="nav-link" href="#act-06"><span class="nav-idx">03</span><span>3D 弧形动态作品与实机画廊</span></a>
-        <a class="nav-link" href="#act-07"><span class="nav-idx">04</span><span>五大核心能力交互矩阵</span></a>
-        <a class="nav-link" href="#act-08"><span class="nav-idx">05</span><span>一键 CLI · Skill 底座 · 实测基线</span></a>
+        <a class="nav-link" href="#act-04"><span class="nav-idx">02</span><span>核心工作流 · 四幕实机演练</span></a>
+        <a class="nav-link" href="#act-05"><span class="nav-idx">03</span><span>温暖生活与创作长廊</span></a>
+        <a class="nav-link" href="#act-06"><span class="nav-idx">04</span><span>五大核心能力矩阵</span></a>
+        <a class="nav-link" href="#act-07"><span class="nav-idx">05</span><span>一键 CLI · Skill 底座 · 实测基线</span></a>
         <div class="nav-divider" aria-hidden="true"></div>
         <button type="button" class="nav-link nav-link-btn" data-open-story>
           <span class="nav-idx">∞</span><span>An + v + el · 品牌故事与舞台注脚</span>
@@ -98,7 +75,7 @@
     </nav>
   </header>
 
-  <!-- Fixed Corner Micro-Controls (z-index: 70) -->
+  <!-- Fixed Quiet Corner Controls (z-index: 70) -->
   <a id="corner-credit" href="https://meon.uno" target="_blank" rel="noopener noreferrer" aria-label="Made by Meon — meon.uno">
     <span class="corner-bracket" aria-hidden="true">[</span>
     <span class="corner-text">MADE BY MEON · MEON.UNO</span>
@@ -115,102 +92,105 @@
     </svg>
   </button>
 
-  <!-- Act 05 Floating SVG Step Progress HUD (z-index: 70) -->
+  <!-- Act 04 Floating Pure-White SVG Step Progress HUD (z-index: 70) -->
   <aside id="step-progress-hud" aria-label="工作流步骤进度">
     <div class="step-ring-wrap">
       <svg class="step-ring-svg" viewBox="0 0 48 48" width="48" height="48" aria-hidden="true" focusable="false">
         <circle class="step-ring-track" cx="24" cy="24" r="20" />
-        <circle id="step-ring-arc" class="step-ring-fill" cx="24" cy="24" r="20" stroke="url(#anvel-prism-grad)" stroke-dasharray="125.66" stroke-dashoffset="94.25" />
+        <circle id="step-ring-arc" class="step-ring-fill" cx="24" cy="24" r="20" stroke-dasharray="125.66" stroke-dashoffset="94.25" />
       </svg>
       <span id="step-ring-counter" class="step-ring-counter">1/4</span>
     </div>
     <div class="step-hud-dots" role="group" aria-label="切换工作流步骤">
-      <button type="button" class="hud-dot is-active" data-jump-step="1" aria-label="跳至第 1 步：灵感入库"></button>
-      <button type="button" class="hud-dot" data-jump-step="2" aria-label="跳至第 2 步：瀑布流选片"></button>
-      <button type="button" class="hud-dot" data-jump-step="3" aria-label="跳至第 3 步：节点隔离混搭"></button>
-      <button type="button" class="hud-dot" data-jump-step="4" aria-label="跳至第 4 步：红圈精修与本地 4K"></button>
+      <button type="button" class="hud-dot is-active" data-jump-step="1" aria-label="跳至第 1 步：本地灵感库"></button>
+      <button type="button" class="hud-dot" data-jump-step="2" aria-label="跳至第 2 步：图库选片与星标"></button>
+      <button type="button" class="hud-dot" data-jump-step="3" aria-label="跳至第 3 步：多图混搭与合影锁脸"></button>
+      <button type="button" class="hud-dot" data-jump-step="4" aria-label="跳至第 4 步：全屏红圈与本地 4K"></button>
     </div>
   </aside>
 
-  <!-- Act 07 Fixed 2D Spring-Following Preview Window (z-index: 40) -->
+  <!-- Act 06 Fixed 2D Spring Optical Glass Preview Window (z-index: 40) -->
   <div id="feature-float-preview" aria-hidden="true">
     <div class="float-preview-media">
-      <img id="feature-preview-img" src="./assets/07-project-hub-folders.png" alt="Anvel 核心能力实时预览" />
+      <img id="feature-preview-img" src="./assets/07-project-hub-folders.png" alt="Anvel 核心能力预览" />
       <span id="feature-preview-badge" class="float-preview-badge">LOCAL VAULT · 零云端锁定</span>
     </div>
-    <p id="feature-preview-caption" class="float-preview-caption">明文文件夹即项目，3D 玻璃工作台与多画板并发 5 态</p>
+    <p id="feature-preview-caption" class="float-preview-caption">明文文件夹即项目，3D 液态玻璃工作台与多画板并发 5 态</p>
   </div>
 
   <main id="main-content">
     <!-- =========================================================
-         ACT 01 · SCULPTURAL HERO
+         ACT 01 · WARM OPTICAL GLASS HERO (ZERO FLOATING ORBS)
          ========================================================= -->
-    <section id="act-01" data-act="01" aria-labelledby="hero-title">
-      <div class="ghost-text hero-ghost" aria-hidden="true">ANVEL</div>
+    <section id="act-01" data-act="01" data-hero-view="warm" aria-labelledby="hero-title">
+      <div class="hero-sun-bloom" aria-hidden="true"></div>
+      <div class="ghost-echo hero-ghost-echo" aria-hidden="true">ANVEL</div>
 
       <div class="act-layer hero-shell">
-        <div class="hero-copy">
-          <p class="eyebrow" data-blur-reveal data-reveal-delay="0">LOCAL VAULT × INFINITE DAG CANVAS</p>
-          <h1 id="hero-title" class="hero-title" data-blur-reveal data-reveal-delay="60">
-            <span class="hero-line">本地灵感库。</span>
-            <span class="hero-line hero-line-sub">无界节点画布。</span>
-          </h1>
-          <p class="hero-lead" data-blur-reveal data-reveal-delay="120">
-            拿掉画布，它是纯本地文件夹视觉灵感库；<span class="nowrap">展开节点，</span>它是零抽成、上下文隔离的 AI 多图 Mix 工作台。
-          </p>
+        <div class="hero-glass-perspective">
+          <div id="hero-glass-frame" class="hero-glass-frame" data-hero-view="warm">
+            <div class="hero-glass-glare" aria-hidden="true"></div>
 
-          <div class="hero-actions" data-blur-reveal data-reveal-delay="180">
-            <a id="btn-hero-download" class="btn-draw btn-primary-lg" href="https://github.com/heyMeons/meon-canvas/releases/latest" target="_blank" rel="noopener noreferrer">
-              <svg class="btn-draw-svg" aria-hidden="true" focusable="false">
-                <rect x="1" y="1" rx="15" pathLength="100" stroke="url(#anvel-prism-grad)" />
+            <!-- Layer A: Golden Hour Humanistic Portrait (Default) -->
+            <div class="hero-media-layer hero-layer-warm">
+              <img class="hero-warm-photo" src="./assets/life-smile.jpg" alt="黄金时段温暖逆光微笑人像" width="1000" height="1500" />
+              <div class="hero-warm-veil" aria-hidden="true"></div>
+            </div>
+
+            <!-- Layer B: Real Warm Anvel Canvas UI -->
+            <div class="hero-media-layer hero-layer-canvas">
+              <img class="hero-canvas-photo" src="./assets/01-hero-canvas-mix-dark.png" alt="Anvel 节点式无限画布实机工作台" width="2880" height="1800" data-lightbox-src="./assets/01-hero-canvas-mix-dark.png" data-lightbox-caption="Anvel 节点式无限画布 · 温暖多图 Mix 实机工作台" />
+              <!-- Ultra-subtle warm ivory single filament flow (zero neon) -->
+              <svg class="hero-warm-wire" viewBox="0 0 1600 1000" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+                <path class="warm-wire-trace" d="M 748 292 C 832 292, 832 378, 910 378" pathLength="100" />
+                <path class="warm-wire-trace warm-wire-delay" d="M 748 628 C 836 628, 836 378, 910 378" pathLength="100" />
               </svg>
-              <span class="btn-label">下载 Anvel · <span class="nowrap">v1.19.2</span></span>
-              <span class="cta-dot" aria-hidden="true"></span>
-            </a>
+              <button type="button" class="hero-canvas-expand" data-lightbox-src="./assets/01-hero-canvas-mix-dark.png" data-lightbox-caption="Anvel 节点式无限画布 · 温暖多图 Mix 实机工作台">
+                <span>Anvel <span class="nowrap">v1.19.2</span> · 实机画布</span>
+                <span aria-hidden="true">↗</span>
+              </button>
+            </div>
 
-            <a id="btn-hero-github" class="btn-ghost btn-primary-lg" href="https://github.com/heyMeons/meon-canvas" target="_blank" rel="noopener noreferrer">
-              <span>GitHub 源码</span>
-              <span class="btn-arrow" aria-hidden="true">↗</span>
-            </a>
+            <!-- Center Sculptural Copy Overlay (Warm Mode) -->
+            <div class="hero-overlay-copy">
+              <p class="hero-eyebrow" data-blur-reveal data-reveal-delay="0">LOCAL VAULT × INFINITE CANVAS</p>
+              <h1 id="hero-title" class="hero-title" data-blur-reveal data-reveal-delay="60">
+                <span class="hero-line">遇见 Anvel。</span>
+                <span class="hero-line hero-line-sub"><span class="nowrap">你的本地灵感库，</span><span class="nowrap">与无界画布。</span></span>
+              </h1>
+              <p class="hero-lead" data-blur-reveal data-reveal-delay="120">
+                拿掉画布，它是温暖有序的纯本地文件夹灵感库；<span class="nowrap">展开节点，</span>它是零抽成、上下文隔离的 AI 多图 Mix 工作台。
+              </p>
+
+              <div class="hero-actions" data-blur-reveal data-reveal-delay="170">
+                <a id="btn-hero-download" class="btn-sheen btn-hero-lg" href="https://github.com/heyMeons/meon-canvas/releases/latest" target="_blank" rel="noopener noreferrer">
+                  <span class="btn-label">下载 Anvel · <span class="nowrap">v1.19.2</span></span>
+                  <span class="cta-dot" aria-hidden="true"></span>
+                </a>
+
+                <a id="btn-hero-github" class="btn-glass-ghost btn-hero-lg" href="https://github.com/heyMeons/meon-canvas" target="_blank" rel="noopener noreferrer">
+                  <span>GitHub 源码</span>
+                  <span aria-hidden="true">↗</span>
+                </a>
+              </div>
+
+              <ul class="platform-truth" data-blur-reveal data-reveal-delay="220" aria-label="平台与开源说明">
+                <li class="nowrap">macOS .dmg</li>
+                <li class="truth-sep" aria-hidden="true">·</li>
+                <li class="nowrap">Windows .exe &amp; .zip</li>
+                <li class="truth-sep" aria-hidden="true">·</li>
+                <li class="nowrap">MIT 开源</li>
+                <li class="truth-sep" aria-hidden="true">·</li>
+                <li class="nowrap">免 API Key</li>
+              </ul>
+            </div>
           </div>
 
-          <ul class="platform-truth" data-blur-reveal data-reveal-delay="220" aria-label="平台与授权信息">
-            <li class="nowrap">macOS .dmg</li>
-            <li class="truth-sep" aria-hidden="true">·</li>
-            <li class="nowrap">Windows .exe &amp; .zip</li>
-            <li class="truth-sep" aria-hidden="true">·</li>
-            <li class="nowrap">MIT 开源</li>
-            <li class="truth-sep" aria-hidden="true">·</li>
-            <li class="nowrap">免 API Key</li>
-          </ul>
-        </div>
-
-        <div class="hero-stage-perspective">
-          <div id="hero-stage-3d" class="hero-stage-3d" data-lightbox-src="./assets/01-hero-canvas-mix-dark.png" data-lightbox-caption="Anvel 节点式无限画布：多图 Mix、@图N 胶囊与版本星标实机界面">
-            <div class="hero-stage-glare" aria-hidden="true"></div>
-            <img class="hero-stage-img" src="./assets/01-hero-canvas-mix-dark.png" alt="Anvel 节点式无限画布多图 Mix 实机界面" width="2880" height="1800" />
-
-            <!-- Precision-aligned live optical Bezier flow lines & v2★ star halo -->
-            <svg id="hero-flow-svg" class="hero-flow-svg" viewBox="0 0 1600 1000" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-              <!-- Ambient guide filaments -->
-              <path class="flow-wire-base" d="M 748 292 C 832 292, 832 378, 910 378" />
-              <path class="flow-wire-base" d="M 748 628 C 836 628, 836 378, 910 378" />
-              <!-- Kinetic light pulses traveling from input cards to target + port -->
-              <path class="flow-wire-pulse flow-pulse-a" d="M 748 292 C 832 292, 832 378, 910 378" stroke="url(#hero-flow-grad)" pathLength="100" />
-              <path class="flow-wire-pulse flow-pulse-b" d="M 748 628 C 836 628, 836 378, 910 378" stroke="url(#hero-flow-grad)" pathLength="100" />
-              <!-- Input & merge port luminous pings -->
-              <circle class="flow-port-ping" cx="748" cy="292" r="5" />
-              <circle class="flow-port-ping flow-port-delay" cx="748" cy="628" r="5" />
-              <circle class="flow-merge-ring" cx="910" cy="378" r="14" />
-              <circle class="flow-merge-core" cx="910" cy="378" r="4.5" />
-              <!-- v2★ star breathing halo over the real golden star badge -->
-              <circle class="hero-star-halo" cx="936" cy="183" r="16" />
-              <circle class="hero-star-ring" cx="936" cy="183" r="24" />
-            </svg>
-
-            <div class="hero-stage-chip" aria-hidden="true">
-              <span class="pulse-dot-green"></span>
-              <span>实时实机界面 · 点击放大鉴赏</span>
+          <!-- Clean Bottom Dual-State Glass View Switcher (below frame so canvas toolbar stays 100% unobstructed) -->
+          <div class="hero-toggle-dock">
+            <div id="hero-view-toggle" class="hero-view-toggle" role="group" aria-label="切换首屏展示模式">
+              <button type="button" class="hero-toggle-btn is-active" data-hero-view="warm" aria-pressed="true">暖阳灵感</button>
+              <button type="button" class="hero-toggle-btn" data-hero-view="canvas" aria-pressed="false">实机画布</button>
             </div>
           </div>
         </div>
@@ -218,149 +198,116 @@
     </section>
 
     <!-- =========================================================
-         ACT 02 · DUAL CORE DEFINITION (WHAT ANVEL IS)
+         ACT 02 · DUAL CORE DEFINITION (FRAMELESS + 7 CRYSTAL ORBS)
          ========================================================= -->
     <section id="act-02" data-act="02" data-active-core="vault" aria-labelledby="whatis-title">
       <div class="act-layer whatis-grid">
-        <div class="whatis-panel">
-          <p class="eyebrow" data-blur-reveal data-reveal-delay="0">DUAL-CORE ARCHITECTURE</p>
+        <div class="whatis-copy">
+          <span class="tag" data-blur-reveal data-reveal-delay="0">What Anvel Is</span>
           <h2 id="whatis-title" class="section-title-md" data-blur-reveal data-reveal-delay="70">
-            两半灵魂，<span class="nowrap">各自独立又彼此咬合。</span>
+            两半灵魂，<span class="nowrap">各自完整，</span><span class="nowrap">彼此咬合。</span>
           </h2>
 
-          <div id="whatis-core-tabs" class="core-tabs" role="group" aria-label="切换右侧 3D 玻璃球物理形态">
+          <div class="whatis-entries">
+            <article class="whatis-entry is-active" data-pillar="vault" data-blur-reveal data-reveal-delay="120">
+              <div class="entry-head">
+                <span class="entry-num">01</span>
+                <h3>本地文件夹灵感库</h3>
+              </div>
+              <p>
+                即使完全拿掉画布，它本身也是温暖有序的本地视觉灵感库——明文文件夹即项目，3D 液态玻璃工作台、瀑布流选片、单版本星标与 312px 属性检视，拷走目录即带走全部灵感。
+              </p>
+            </article>
+
+            <div class="hairline-sep" aria-hidden="true"></div>
+
+            <article class="whatis-entry" data-pillar="canvas" data-blur-reveal data-reveal-delay="180">
+              <div class="entry-head">
+                <span class="entry-num">02</span>
+                <h3>节点式无限画布</h3>
+              </div>
+              <p>
+                展开即入无界节点画布——显式连线严格隔离上下文，免 API Key 直接复用本机已登录的 5 大 Agent CLI 会员，多图 Mix、合影锁脸与本地 4K 离线超分全在本地闭环。
+              </p>
+            </article>
+          </div>
+
+          <div id="whatis-core-tabs" class="core-tabs" role="group" aria-label="切换右侧水晶球排列形态">
             <button type="button" class="core-tab is-active" data-core-mode="vault" aria-pressed="true">
               <span class="core-tab-idx">01</span>
               <span>灵感库秩序</span>
             </button>
             <button type="button" class="core-tab" data-core-mode="canvas" aria-pressed="false">
               <span class="core-tab-idx">02</span>
-              <span>无限画布混搭</span>
+              <span>无限画布轻连</span>
             </button>
           </div>
-
-          <div class="core-pillars">
-            <article class="core-pillar" data-pillar="vault" data-blur-reveal data-reveal-delay="120">
-              <div class="pillar-head">
-                <span class="pillar-tag">前半 · 核心一</span>
-                <h3>本地文件夹灵感库</h3>
-              </div>
-              <p>
-                即使完全拿掉画布，Anvel 本身也是完整的本地视觉灵感库——明文文件夹即项目，3D 液态玻璃工作台、瀑布流选片、单版本星标与 312px 详情检视，拷走目录即带走全部灵感。
-              </p>
-            </article>
-
-            <article class="core-pillar" data-pillar="canvas" data-blur-reveal data-reveal-delay="180">
-              <div class="pillar-head">
-                <span class="pillar-tag">后半 · 核心二</span>
-                <h3>节点式无限画布</h3>
-              </div>
-              <p>
-                展开即入无界节点画布——每条连线严格隔离上下文，直接复用本机已登录的 5 大 Agent CLI 会员，多图 Mix、合影锁脸与本地 4K 超分全在本地闭环。
-              </p>
-            </article>
-          </div>
         </div>
 
+        <!-- Open Frameless Darkroom Field for 7 Crystal Orbs -->
         <div id="whatis-orb-zone" class="whatis-orb-zone" aria-hidden="true">
-          <div class="orb-zone-frame">
-            <span class="orb-corner tl"></span>
-            <span class="orb-corner tr"></span>
-            <span class="orb-corner bl"></span>
-            <span class="orb-corner br"></span>
-            <div class="orb-zone-hud">
-              <span class="orb-mode-pill orb-mode-vault">LOCAL VAULT · 3D 磁吸归档矩阵</span>
-              <span class="orb-mode-pill orb-mode-canvas">DAG CANVAS · 自由碰撞 × 发光节点连线</span>
-            </div>
+          <div class="orb-zone-caption">
+            <span class="orb-mode-text orb-mode-vault">LOCAL VAULT · 秩序归档</span>
+            <span class="orb-mode-text orb-mode-canvas">INFINITE CANVAS · 柔和连线</span>
           </div>
         </div>
       </div>
     </section>
 
     <!-- =========================================================
-         ACT 03 · EDGE-TO-EDGE PAIN MANIFESTO
+         ACT 03 · WARM HUMANISTIC 3-LINE MANIFESTO (ZERO ORBS)
          ========================================================= -->
-    <section id="act-03" data-act="03" aria-label="创作痛点宣言">
+    <section id="act-03" data-act="03" aria-label="温暖人文宣言">
       <div class="act-layer manifesto-wrap">
-        <p class="eyebrow manifesto-eyebrow" data-blur-reveal data-reveal-delay="0">WHY LOCAL-FIRST</p>
+        <span class="tag manifesto-tag" data-blur-reveal data-reveal-delay="0">Why Local-First</span>
         <div class="manifesto-lines">
           <p class="manifesto-line" data-blur-reveal data-reveal-delay="40">
-            灵感散在聊天记录里<span class="nowrap">再也找不回。</span>
+            每一张打动你的画面，<span class="nowrap">都有温度。</span>
           </p>
           <p class="manifesto-line" data-blur-reveal data-reveal-delay="120">
-            云端画布按张计费，<span class="nowrap">改图越改越偏。</span>
+            别让它们散落在<span class="nowrap">翻不到头的聊天记录里，</span>
           </p>
-          <p class="manifesto-line manifesto-line-lead" data-blur-reveal data-reveal-delay="200">
-            为什么你的作品，<span class="nowrap">不能完完整整留在本地？</span>
+          <p class="manifesto-line manifesto-line-warm" data-blur-reveal data-reveal-delay="200">
+            把灵感与创作，<span class="nowrap">完完整整留给自己。</span>
           </p>
         </div>
       </div>
     </section>
 
     <!-- =========================================================
-         ACT 04 · ANGEL × DEVIL SINGULARITY ACCRETION
+         ACT 04 · 4-ACT SUNLIT STICKY WORKFLOW STAGE (CLEAN UI, ZERO ORBS)
          ========================================================= -->
-    <section id="act-04" data-act="04" aria-labelledby="singularity-title">
-      <div class="singularity-sticky act-layer">
-        <div class="singularity-orbit-guides" aria-hidden="true">
-          <span class="orbit-circle orbit-c1"></span>
-          <span class="orbit-circle orbit-c2"></span>
-          <span class="orbit-circle orbit-c3"></span>
-        </div>
+    <section id="act-04" data-act="04" data-active-step="1" aria-labelledby="workflow-heading">
+      <div class="workflow-sun-glow" aria-hidden="true"></div>
 
-        <div id="singularity-core" class="singularity-core">
-          <div id="singularity-pulse" class="singularity-pulse" aria-hidden="true">
-            <span class="pulse-wave wave-1"></span>
-            <span class="pulse-wave wave-2"></span>
-            <span class="pulse-wave wave-3"></span>
-          </div>
-          <div class="singularity-medallion">
-            <img id="singularity-emblem" src="./assets/anvel-emblem.png" alt="Anvel 核心徽标" width="104" height="104" />
-          </div>
-        </div>
-
-        <div id="singularity-caption" class="singularity-caption">
-          <p class="eyebrow">AN + V + EL · ANGEL × DEVIL</p>
-          <h2 id="singularity-title" class="singularity-title">
-            以天使之秩序归档，<span class="nowrap">以魔鬼之锋芒破界。</span>
-          </h2>
-          <p class="singularity-sub">把「本地文件秩序」与「无限画布混搭」锁进同一枚核心。</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- =========================================================
-         ACT 05 · STICKY 4-STEP LIVING WORKFLOW STAGE
-         ========================================================= -->
-    <section id="act-05" data-act="05" data-active-step="1" aria-labelledby="workflow-heading">
       <div class="workflow-sticky act-layer">
         <div class="workflow-grid">
-          <!-- Left 42%: Step Nav & Synchronized Copy -->
+          <!-- Left 40%: Calm Step Navigation & Synchronized Editorial Copy -->
           <div class="workflow-sidebar">
-            <p class="eyebrow">CORE WORKFLOW · 01 — 04</p>
+            <span class="tag">Core Workflow · 01 — 04</span>
             <h2 id="workflow-heading" class="sr-only">Anvel 四步核心工作流</h2>
 
             <div class="step-nav-bar" role="group" aria-label="选择工作流步骤">
-              <button type="button" class="step-nav-pill is-active" data-step-nav="1">
-                <span class="pill-num">01</span><span>灵感入库</span>
+              <button type="button" class="step-nav-pill is-active" data-step-nav="1" aria-pressed="true">
+                <span class="pill-num">01</span><span>灵感库</span>
               </button>
-              <button type="button" class="step-nav-pill" data-step-nav="2">
-                <span class="pill-num">02</span><span>瀑布流选片</span>
+              <button type="button" class="step-nav-pill" data-step-nav="2" aria-pressed="false">
+                <span class="pill-num">02</span><span>选片星标</span>
               </button>
-              <button type="button" class="step-nav-pill" data-step-nav="3">
-                <span class="pill-num">03</span><span>节点混搭</span>
+              <button type="button" class="step-nav-pill" data-step-nav="3" aria-pressed="false">
+                <span class="pill-num">03</span><span>混搭锁脸</span>
               </button>
-              <button type="button" class="step-nav-pill" data-step-nav="4">
+              <button type="button" class="step-nav-pill" data-step-nav="4" aria-pressed="false">
                 <span class="pill-num">04</span><span>红圈 4K</span>
               </button>
             </div>
 
             <div class="workflow-copy-deck">
-              <article class="workflow-copy-card" data-step-copy="1">
+              <article class="workflow-copy-card is-active" data-step-copy="1">
                 <span class="copy-kicker">01 / LOCAL VAULT</span>
-                <h3 class="copy-title">文件夹即灵感库，<span class="nowrap">丢图即入库</span></h3>
+                <h3 class="copy-title">本地灵感库，<span class="nowrap">丢图即入库</span></h3>
                 <p class="copy-desc">
-                  3D 液态玻璃文件夹直连硬盘明文目录，支持树状拖拽整理、双向置顶与零拷贝挂载。把任意图片拖进磁盘文件夹即自动同步入库，多画板后台并发出图并以 5 态实时反馈进度。
+                  3D 液态玻璃文件夹直连硬盘明文目录，支持树状拖拽整理、双向置顶与零拷贝挂载。把任意照片拖进本地文件夹即自动同步入库，多画板后台并发并以 5 态柔和反馈进度。
                 </p>
                 <div class="copy-meta-row">
                   <span>明文目录 · 零云端锁定</span>
@@ -370,9 +317,9 @@
 
               <article class="workflow-copy-card" data-step-copy="2">
                 <span class="copy-kicker">02 / CURATE &amp; STAR</span>
-                <h3 class="copy-title">瀑布流选片，<span class="nowrap">星标与多版本不丢号</span></h3>
+                <h3 class="copy-title">图库选片与星标，<span class="nowrap">多版本不丢号</span></h3>
                 <p class="copy-desc">
-                  一键从画布切入瀑布流选片图库，单版本独立星标置顶、全文检索提示词。删除废片绝不重排版本号（删 v2 留 v1/v3，下一版续号 v4），右侧 312px 检视器以 HEAD 零开销瞬时核对像素与参数。
+                  一键从画布切入瀑布流图库横评全板作品，单版本独立星标置顶、全文检索提示词。删除废片永不重排版本号（删 v2 留 v1/v3 续 v4），右侧 312px 检视器以 HEAD 零开销瞬时核对像素与参数。
                 </p>
                 <div class="copy-meta-row">
                   <span>删 v2 留 v1/v3 续 v4</span>
@@ -381,10 +328,10 @@
               </article>
 
               <article class="workflow-copy-card" data-step-copy="3">
-                <span class="copy-kicker">03 / DAG MIX &amp; LOCK</span>
-                <h3 class="copy-title">节点隔离混搭，<span class="nowrap">多人换脸不串改</span></h3>
+                <span class="copy-kicker">03 / MIX &amp; LOCK</span>
+                <h3 class="copy-title">多图混搭与合影锁脸，<span class="nowrap">换人不串改</span></h3>
                 <p class="copy-desc">
-                  强类型 DAG 连线严格隔离上下文，一图分叉多条独立实验线，支持 @图N 胶囊引用与 6 维反推。合影点选「识别人物」自动框出最多 6 人独立插槽，坐标硬锁 + 蒙版 + 原像素回贴三层防线守住旁人 0 漂移。
+                  强类型 DAG 连线严格隔离上下文，用 @图N 胶囊精准引用多图氛围与构图；多人合影点击「识别人物」自动生成独立插槽，坐标硬锁 + 蒙版 + 原像素回贴三层防线守住旁人 0 漂移。
                 </p>
                 <div class="copy-meta-row">
                   <span>强类型 DAG 拓扑并发</span>
@@ -393,10 +340,10 @@
               </article>
 
               <article class="workflow-copy-card" data-step-copy="4">
-                <span class="copy-kicker">04 / ANNOTATE &amp; UPSCALE</span>
+                <span class="copy-kicker">04 / REFINE &amp; UPSCALE</span>
                 <h3 class="copy-title">全屏红圈直出，<span class="nowrap">本地 4K 离线超分</span></h3>
                 <p class="copy-desc">
-                  审图发现瑕疵不必退回画布重新连线——双击进入 0.25x–8x 全屏精修室，信号红画笔一圈加一句话回车直出，新版本原地展开中轴线对比；右键接本地 GPU Real-ESRGAN 一键离线超分至 2K / 4K。
+                  放大审图发现局部光影或细节瑕疵，双击进 0.25x–8x 全屏精修室，轻画珊瑚红圈加一句话回车直出，新版本原地展开中轴线前后对比；右键接本地 GPU Real-ESRGAN 一键离线超分至 2K / 4K。
                 </p>
                 <div class="copy-meta-row">
                   <span>原图 @图1 + 标注 @图2</span>
@@ -406,136 +353,54 @@
             </div>
           </div>
 
-          <!-- Right 58%: Living Optical Product Stage Deck -->
+          <!-- Right 60%: Pure Unobstructed Optical Glass Product Deck -->
           <div id="workflow-stage-deck" class="workflow-stage-deck">
-            <!-- STEP 1: LOCAL VAULT -->
+            <!-- STEP 1: LOCAL VAULT (CLEAN UI + GENTLE SUNLIGHT SHEEN) -->
             <div class="workflow-panel is-active" data-step="1">
               <div class="panel-mobile-head">
                 <span class="copy-kicker">01 / LOCAL VAULT</span>
-                <h3>文件夹即灵感库，丢图即入库</h3>
-                <p>3D 液态玻璃文件夹直连硬盘明文目录，丢图即自动同步，多画板后台并发 5 态感知。</p>
+                <h3>本地灵感库，丢图即入库</h3>
+                <p>3D 液态玻璃文件夹直连硬盘明文目录，丢图自动同步，多画板后台并发。</p>
               </div>
-              <div class="stage-frame stage-frame-16x10">
-                <img class="stage-base-img" src="./assets/07-project-hub-folders.png" alt="Anvel 3D 液态玻璃文件夹视觉灵感库实机画面" data-lightbox-src="./assets/07-project-hub-folders.png" data-lightbox-caption="01 · 3D 液态玻璃文件夹灵感库：明文目录自动同步与多画板并发" />
-
-                <!-- Living Vault Kinetic Overlay -->
-                <div class="stage-overlay stage-overlay-vault" aria-hidden="true">
-                  <div class="vault-sync-pill">
-                    <span class="pulse-dot-green"></span>
-                    <span>明文目录自动同步 · uploads/</span>
-                  </div>
-
-                  <div class="vault-fly-zone">
-                    <div class="fly-card fly-card-1">
-                      <img src="./assets/orb-portrait.jpg" alt="" width="72" height="96" />
-                    </div>
-                    <div class="fly-card fly-card-2">
-                      <img src="./assets/orb-coat.jpg" alt="" width="72" height="96" />
-                    </div>
-                    <div class="fly-card fly-card-3">
-                      <img src="./assets/orb-fragrance.jpg" alt="" width="72" height="96" />
-                    </div>
-                    <div class="vault-folder-glow"></div>
-                  </div>
-
-                  <div class="vault-concurrency-dock">
-                    <span class="conc-label">多画板并发 5 态</span>
-                    <span class="conc-chip conc-active"><i></i>生图中</span>
-                    <span class="conc-chip conc-analyze"><i></i>识图</span>
-                    <span class="conc-chip conc-queue"><i></i>队列</span>
-                    <span class="conc-chip conc-done"><i></i>已入库</span>
-                    <span class="conc-chip conc-idle"><i></i>待命</span>
-                  </div>
-                </div>
+              <div class="stage-frame stage-frame-16x10 stage-frame-sunlit">
+                <img class="stage-base-img" src="./assets/07-project-hub-folders.png" alt="Anvel 3D 液态玻璃文件夹视觉灵感库实机界面" width="2880" height="1800" data-lightbox-src="./assets/07-project-hub-folders.png" data-lightbox-caption="01 · 本地灵感库：3D 液态玻璃文件夹工作台与明文目录同步" />
+                <div class="sunlight-sweep" aria-hidden="true"></div>
               </div>
             </div>
 
-            <!-- STEP 2: GALLERY & STARS -->
+            <!-- STEP 2: CURATE & STAR (PURE REAL UI) -->
             <div class="workflow-panel" data-step="2">
               <div class="panel-mobile-head">
                 <span class="copy-kicker">02 / CURATE &amp; STAR</span>
-                <h3>瀑布流选片，星标与多版本不丢号</h3>
-                <p>单版本星标置顶、删 v2 续 v4 不丢号，312px 右侧检视器零开销秒查像素与提示词。</p>
+                <h3>图库选片与星标，多版本不丢号</h3>
+                <p>瀑布流单版本星标置顶、删 v2 续 v4，右侧 312px 检视器零开销秒查参数。</p>
               </div>
               <div class="stage-frame stage-frame-16x10">
-                <img class="stage-base-img" src="./assets/04-gallery-inspector.png" alt="Anvel 瀑布流选片图库与 312px 检视器实机画面" data-lightbox-src="./assets/04-gallery-inspector.png" data-lightbox-caption="02 · 瀑布流选片图库、单版本星标与 312px 属性检视器" />
-
-                <!-- Living Gallery & Inspector Overlay -->
-                <div class="stage-overlay stage-overlay-gallery" aria-hidden="true">
-                  <div class="gallery-star-beacon">
-                    <span class="star-beacon-ring"></span>
-                    <span class="star-beacon-pill">★ 单版本星标置顶</span>
-                  </div>
-
-                  <div class="inspector-scan-frame">
-                    <span class="scan-beam"></span>
-                    <span class="scan-tag">312px · HEAD 零开销元数据</span>
-                  </div>
-
-                  <div class="version-ruler-dock">
-                    <div class="version-flip-badge">
-                      <span class="flip-old">v1</span>
-                      <span class="flip-arrow">→</span>
-                      <span class="flip-new">v2 ★</span>
-                    </div>
-                    <div class="version-seq-bar">
-                      <span class="v-node">v1</span>
-                      <span class="v-node v-deleted"><s>v2</s> 已删</span>
-                      <span class="v-node">v3</span>
-                      <span class="v-node v-next">续 v4</span>
-                    </div>
-                  </div>
-                </div>
+                <img class="stage-base-img" src="./assets/04-gallery-inspector.png" alt="Anvel 瀑布流选片图库与 312px 详情检视器实机界面" width="2880" height="1800" data-lightbox-src="./assets/04-gallery-inspector.png" data-lightbox-caption="02 · 图库选片与星标：单版本星标、删 v2 续 v4 与 312px 检视器" />
               </div>
             </div>
 
-            <!-- STEP 3: DAG MIX & ZERO-DRIFT LOCK -->
+            <!-- STEP 3: MIX & LOCK (CLEAN TOP TOGGLE + PURE REAL UI) -->
             <div class="workflow-panel" data-step="3">
               <div class="panel-mobile-head">
-                <span class="copy-kicker">03 / DAG MIX &amp; LOCK</span>
-                <h3>节点隔离混搭，多人换脸不串改</h3>
-                <p>强类型 DAG 上下文隔离连线，多人合影自动框选插槽、三层防线确保旁人 0 像素变动。</p>
+                <span class="copy-kicker">03 / MIX &amp; LOCK</span>
+                <h3>多图混搭与合影锁脸，换人不串改</h3>
+                <p>强类型 DAG 上下文隔离混搭，多人合影自动框选插槽、三层防线确保旁人 0 漂移。</p>
               </div>
 
               <div class="step3-toolbar">
-                <div id="step3-subtoggle" class="step3-subtoggle" role="group" aria-label="切换节点混搭与多人锁脸演示">
-                  <button type="button" class="subtoggle-btn is-active" data-step3-mode="mix" aria-pressed="true">DAG 多图 Mix</button>
-                  <button type="button" class="subtoggle-btn" data-step3-mode="lock" aria-pressed="false">多人识别锁脸</button>
+                <div id="step3-subtoggle" class="step3-subtoggle" role="group" aria-label="切换多图 Mix 与合影锁脸实机界面">
+                  <button type="button" class="subtoggle-btn is-active" data-step3-mode="mix" aria-pressed="true">多图 Mix</button>
+                  <button type="button" class="subtoggle-btn" data-step3-mode="lock" aria-pressed="false">合影锁脸</button>
                 </div>
               </div>
 
               <div class="stage-frame stage-frame-16x10 stage-step3-stack">
-                <!-- Sub-view A: DAG Mix -->
                 <div class="step3-view step3-view-mix is-active" data-mode="mix">
-                  <img class="stage-base-img" src="./assets/01-hero-canvas-mix-dark.png" alt="Anvel 多图节点 DAG Mix 连线实机画面" data-lightbox-src="./assets/01-hero-canvas-mix-dark.png" data-lightbox-caption="03A · 强类型 DAG 多图 Mix：隔离上下文与 @图N 胶囊引用" />
-                  <svg class="stage-dag-svg" viewBox="0 0 1600 1000" preserveAspectRatio="none" aria-hidden="true" focusable="false">
-                    <path class="flow-wire-base" d="M 748 292 C 832 292, 832 378, 910 378" />
-                    <path class="flow-wire-base" d="M 748 628 C 836 628, 836 378, 910 378" />
-                    <path class="flow-wire-pulse flow-pulse-a" d="M 748 292 C 832 292, 832 378, 910 378" stroke="url(#hero-flow-grad)" pathLength="100" />
-                    <path class="flow-wire-pulse flow-pulse-b" d="M 748 628 C 836 628, 836 378, 910 378" stroke="url(#hero-flow-grad)" pathLength="100" />
-                    <circle class="flow-merge-ring" cx="910" cy="378" r="15" />
-                  </svg>
-                  <div class="stage-float-pill bottom-left" aria-hidden="true">
-                    <span class="pill-code">@图1 × @图2</span>
-                    <span>拓扑分层并发 · 零冗余历史</span>
-                  </div>
+                  <img class="stage-base-img" src="./assets/01-hero-canvas-mix-dark.png" alt="Anvel 节点式无限画布多图 Mix 实机界面" width="2880" height="1800" data-lightbox-src="./assets/01-hero-canvas-mix-dark.png" data-lightbox-caption="03A · 多图 Mix：强类型 DAG 连线隔离上下文与 @图N 胶囊" />
                 </div>
-
-                <!-- Sub-view B: Portrait Detect Lock -->
                 <div class="step3-view step3-view-lock" data-mode="lock">
-                  <img class="stage-base-img" src="./assets/02-portrait-detect-slots.png" alt="Anvel 多人物识别框选与定向换人插槽实机画面" data-lightbox-src="./assets/02-portrait-detect-slots.png" data-lightbox-caption="03B · 多人物识别插槽：#1 冻结 0 像素变动，#2 定向绑定 @图2" />
-                  <div class="stage-overlay stage-overlay-lock" aria-hidden="true">
-                    <div class="lock-box lock-box-frozen">
-                      <span class="lock-badge lock-badge-frozen">#1 冻结 · 0 像素变动</span>
-                    </div>
-                    <div class="lock-box lock-box-target">
-                      <span class="lock-badge lock-badge-target">#2 → @图2 定向替换</span>
-                    </div>
-                    <div class="stage-float-pill bottom-left">
-                      <span class="pulse-dot-green"></span>
-                      <span>坐标硬锁 · 蒙版屏蔽 · 原像素回贴</span>
-                    </div>
-                  </div>
+                  <img class="stage-base-img" src="./assets/02-portrait-detect-slots.png" alt="Anvel 多人物识别框选与插槽防串改实机界面" width="2880" height="1800" data-lightbox-src="./assets/02-portrait-detect-slots.png" data-lightbox-caption="03B · 合影锁脸：精准识别独立插槽，三层防线守住旁人 0 像素变动" />
                 </div>
               </div>
             </div>
@@ -543,57 +408,56 @@
             <!-- STEP 4: RED-CIRCLE ANNOTATE & LOCAL 4K UPSCALE -->
             <div class="workflow-panel" data-step="4">
               <div class="panel-mobile-head">
-                <span class="copy-kicker">04 / ANNOTATE &amp; UPSCALE</span>
+                <span class="copy-kicker">04 / REFINE &amp; UPSCALE</span>
                 <h3>全屏红圈直出，本地 4K 离线超分</h3>
-                <p>左右拖动中轴对比原图与红圈精修结果，并体验本地 GPU 2K / 4K 离线超分。</p>
+                <p>左右拖动中轴对比冷灰原片与黄金夕阳精修成片，点击右侧查看全屏精修室。</p>
               </div>
 
               <div class="step4-studio-grid">
-                <!-- True 3:4 Interactive Before/After Comparator -->
+                <!-- Silky 3:4 Warm Golden Hour Before/After Comparator -->
                 <div class="compare-column">
-                  <div id="compare-slider-box" class="compare-slider-box" style="--split: 58%;">
-                    <img class="compare-img compare-before" src="./assets/03-compare-before.jpg" alt="修改前原图：冷色调棱镜光线与敞开风衣" width="864" height="1152" draggable="false" />
+                  <div id="compare-slider-box" class="compare-slider-box" style="--split: 56%;">
+                    <img class="compare-img compare-before" src="./assets/life-compare-before.jpg" alt="修改前：冷灰平淡直出原片" width="1000" height="1500" draggable="false" />
 
                     <div id="compare-after-layer" class="compare-after-layer">
-                      <img class="compare-img compare-after" src="./assets/03-compare-after.jpg" alt="修改后精修图：暖金建筑斜阳与自然系腰带风衣" width="864" height="1152" draggable="false" />
+                      <img class="compare-img compare-after" src="./assets/life-compare-after.jpg" alt="修改后：黄金时段暖阳精修成片" width="1000" height="1500" draggable="false" />
                     </div>
 
-                    <!-- Auto-drawing Coral Red Annotation Circle -->
+                    <!-- Light Organic #FF453A Coral Red Circle over sunlit golden hair (clear of central <> handle) -->
                     <svg id="compare-red-ring" class="compare-red-ring" viewBox="0 0 300 400" aria-hidden="true" focusable="false">
-                      <path class="red-ring-glow" d="M 102 246 C 98 208, 144 196, 182 204 C 218 212, 226 248, 206 276 C 186 302, 124 298, 106 270 C 100 260, 100 250, 108 240" pathLength="100" />
-                      <path class="red-ring-stroke" d="M 102 246 C 98 208, 144 196, 182 204 C 218 212, 226 248, 206 276 C 186 302, 124 298, 106 270 C 100 260, 100 250, 108 240" pathLength="100" />
+                      <path class="red-ring-stroke" d="M 176 154 C 176 118, 212 108, 240 128 C 266 147, 266 188, 242 208 C 218 228, 178 214, 174 184 C 172 172, 174 162, 178 152" pathLength="100" />
                     </svg>
 
-                    <span class="compare-tag compare-tag-left" aria-hidden="true">修改前 · 原图</span>
-                    <span class="compare-tag compare-tag-right" aria-hidden="true">修改后 · 精修</span>
+                    <span class="compare-tag compare-tag-left" aria-hidden="true">原片</span>
+                    <span class="compare-tag compare-tag-right" aria-hidden="true">暖阳精修</span>
 
-                    <div id="compare-handle" class="compare-handle" role="slider" tabindex="0" aria-label="拖动中轴线对比修改前后画面" aria-valuenow="58" aria-valuemin="5" aria-valuemax="95">
+                    <div id="compare-handle" class="compare-handle" role="slider" tabindex="0" aria-label="拖动中轴线对比修改前后画面" aria-valuenow="56" aria-valuemin="5" aria-valuemax="95">
                       <span class="compare-divider-line" aria-hidden="true"></span>
                       <span class="compare-knob" aria-hidden="true">‹ ›</span>
                     </div>
                   </div>
                 </div>
 
-                <!-- Right Context Card: Real Lightbox UI + Controls -->
+                <!-- Right Context: Clean Real Lightbox UI + Restraint Controls -->
                 <div class="compare-side-column">
                   <button type="button" class="lightbox-mini-card" data-lightbox-src="./assets/03-lightbox-annotate-compare.png" data-lightbox-caption="Anvel 全屏红圈标注直出生图与中轴线前后对比实机界面">
-                    <img src="./assets/03-lightbox-annotate-compare.png" alt="Anvel 全屏标注与对比实机界面" width="2880" height="1800" />
-                    <span class="mini-card-caption">实机全屏精修室 · 点击查看大图 ↗</span>
+                    <img src="./assets/03-lightbox-annotate-compare.png" alt="Anvel 全屏红圈标注与中轴对比实机界面" width="2880" height="1800" />
+                    <span class="mini-card-caption">实机全屏精修室 ↗</span>
                   </button>
 
                   <div class="compare-controls-box">
-                    <button id="btn-compare-ring" type="button" class="studio-pill-btn" aria-pressed="true">
+                    <button id="btn-compare-ring" type="button" class="studio-pill-btn is-active" aria-pressed="true">
                       <span class="signal-red-dot" aria-hidden="true"></span>
                       <span class="ring-btn-text">珊瑚红圈指引：显示</span>
                     </button>
 
                     <button id="compare-upscale-pill" type="button" class="studio-pill-btn upscale-pill" data-upscale-mode="2k">
-                      <span class="pulse-dot-green" aria-hidden="true"></span>
+                      <span class="pulse-dot-sage" aria-hidden="true"></span>
                       <span class="upscale-btn-text">2K (2048px) · 离线 GPU 超分</span>
                     </button>
 
                     <p class="compare-tech-note">
-                      拖拽中轴线或按方向键 <code>← / →</code> 检视细节变化。红圈轨迹经 <code>[0..1]</code> 归一化落盘 <code>.guides/</code>，生图不污染原图目录。
+                      拖拽中轴或按 <code>← / →</code> 细看光影过渡。红圈轨迹落盘 <code>.guides/</code> 不污染原图目录，超分运行时缓存后永久离线。
                     </p>
                   </div>
                 </div>
@@ -605,37 +469,37 @@
     </section>
 
     <!-- =========================================================
-         ACT 06 · LIVING 3D RIBBON PARALLAX GALLERY
+         ACT 05 · WARM LIFE & CREATION 3-COLUMN GALLERY (ZERO ORBS)
          ========================================================= -->
-    <section id="act-06" data-act="06" aria-labelledby="gallery-ribbon-title">
+    <section id="act-05" data-act="05" aria-labelledby="gallery-ribbon-title">
       <div class="act-layer ribbon-header">
-        <p class="eyebrow" data-blur-reveal data-reveal-delay="0">VISUAL SPECTRUM · 实机 × 成片</p>
+        <span class="tag" data-blur-reveal data-reveal-delay="0">Warmth &amp; Craft</span>
         <h2 id="gallery-ribbon-title" class="section-title-lg" data-blur-reveal data-reveal-delay="80">
-          画面在前，<span class="nowrap">工具隐于暗处。</span>
+          画面在前，<span class="nowrap">工具隐于光影之后。</span>
         </h2>
         <p class="ribbon-sub" data-blur-reveal data-reveal-delay="140">
-          点击任意一帧作品或实机界面，进入无干扰全屏鉴赏。
+          点按任意一帧黄金时段实拍或实机画面，全屏安静欣赏。
         </p>
       </div>
 
-      <div class="ribbon-3d-viewport">
-        <div class="ribbon-3d-stage">
+      <div class="ribbon-viewport">
+        <div class="ribbon-stage">
           <!-- Column 1 -->
           <div id="ribbon-col-1" class="ribbon-col">
-            <button type="button" class="ribbon-card ratio-3x4" data-lightbox-src="./assets/orb-portrait.jpg" data-lightbox-caption="人物原图 · 影棚黑西装人像底图">
-              <img src="./assets/orb-portrait.jpg" alt="黑西装人像影棚样图" width="864" height="1152" loading="eager" />
-              <span class="ribbon-pill">人物原图 · 影棚黑西装</span>
+            <button type="button" class="ribbon-card ratio-2x3" data-lightbox-src="./assets/life-desk.jpg" data-lightbox-caption="清晨窗光 · 木桌、书页、可颂与鲜花">
+              <img src="./assets/life-desk.jpg" alt="清晨窗光木桌、摊开的书、可颂与鲜花" width="1002" height="1500" />
+              <span class="ribbon-pill">清晨窗光 · Morning Desk</span>
             </button>
-            <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/07-project-hub-folders.png" data-lightbox-caption="3D 液态玻璃文件夹工作台 · 明文目录直连">
-              <img src="./assets/07-project-hub-folders.png" alt="3D 液态玻璃文件夹工作台界面" width="2880" height="1800" loading="eager" />
+            <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/07-project-hub-folders.png" data-lightbox-caption="Anvel 3D 液态玻璃文件夹灵感库工作台">
+              <img src="./assets/07-project-hub-folders.png" alt="Anvel 3D 液态玻璃文件夹工作台" width="2880" height="1800" />
               <span class="ribbon-pill">3D 液态玻璃文件夹</span>
             </button>
-            <button type="button" class="ribbon-card ratio-3x4" data-lightbox-src="./assets/orb-mix-v2.jpg" data-lightbox-caption="成片混搭 v2 · 暖金斜阳建筑日光">
-              <img src="./assets/orb-mix-v2.jpg" alt="暖金斜阳风衣混搭成片" width="864" height="1152" loading="eager" />
-              <span class="ribbon-pill">成片混搭 · 暖金斜阳</span>
+            <button type="button" class="ribbon-card ratio-3x2" data-lightbox-src="./assets/life-flowers.jpg" data-lightbox-caption="蜜金夕阳 · 暖橙大丽花与柔焦光斑">
+              <img src="./assets/life-flowers.jpg" alt="蜜金色夕阳焦外光斑与暖橙大丽花" width="1500" height="1000" />
+              <span class="ribbon-pill">蜜金夕阳 · Golden Dahlias</span>
             </button>
-            <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/04-gallery-inspector.png" data-lightbox-caption="瀑布流选片图库与 312px 零开销属性检视器">
-              <img src="./assets/04-gallery-inspector.png" alt="瀑布流选片图库与检视器界面" width="2880" height="1800" loading="eager" />
+            <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/04-gallery-inspector.png" data-lightbox-caption="瀑布流选片图库与 312px 详情检视器">
+              <img src="./assets/04-gallery-inspector.png" alt="Anvel 瀑布流选片图库与检视器" width="2880" height="1800" />
               <span class="ribbon-pill">瀑布流图库 · 312px 检视</span>
             </button>
           </div>
@@ -643,39 +507,39 @@
           <!-- Column 2 -->
           <div id="ribbon-col-2" class="ribbon-col ribbon-col-mid">
             <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/01-hero-canvas-mix-dark.png" data-lightbox-caption="节点式无限画布 · 强类型 DAG 多图 Mix 工作台">
-              <img src="./assets/01-hero-canvas-mix-dark.png" alt="节点式无限画布实机界面" width="2880" height="1800" loading="eager" />
+              <img src="./assets/01-hero-canvas-mix-dark.png" alt="Anvel 节点式无限画布多图 Mix" width="2880" height="1800" />
               <span class="ribbon-pill">DAG 无限画布 · Mix</span>
             </button>
-            <button type="button" class="ribbon-card ratio-3x4" data-lightbox-src="./assets/orb-coat.jpg" data-lightbox-caption="服装参考 · 极简挂架银灰机能风衣">
-              <img src="./assets/orb-coat.jpg" alt="极简挂架银灰风衣样图" width="864" height="1152" loading="eager" />
-              <span class="ribbon-pill">服装参考 · 挂架风衣</span>
+            <button type="button" class="ribbon-card ratio-2x3" data-lightbox-src="./assets/life-smile.jpg" data-lightbox-caption="黄金时段逆光 · 温暖微笑人像">
+              <img src="./assets/life-smile.jpg" alt="黄金时段逆光温暖微笑女性" width="1000" height="1500" />
+              <span class="ribbon-pill">黄金时段 · Sunday Light</span>
             </button>
-            <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/02-portrait-detect-slots.png" data-lightbox-caption="多人物识别框选与三层防串脸插槽">
-              <img src="./assets/02-portrait-detect-slots.png" alt="多人物识别框选实机界面" width="2880" height="1800" loading="eager" />
+            <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/02-portrait-detect-slots.png" data-lightbox-caption="多人物识别框选与三层零串脸插槽">
+              <img src="./assets/02-portrait-detect-slots.png" alt="Anvel 多人物识别框选与插槽" width="2880" height="1800" />
               <span class="ribbon-pill">多人识别 · 0 像素串改</span>
             </button>
-            <button type="button" class="ribbon-card ratio-3x4" data-lightbox-src="./assets/orb-fragrance.jpg" data-lightbox-caption="静物研究 · 磨砂玻璃香氛光影">
-              <img src="./assets/orb-fragrance.jpg" alt="磨砂玻璃香氛静物样图" width="864" height="1152" loading="eager" />
-              <span class="ribbon-pill">静物研究 · 磨砂香氛</span>
+            <button type="button" class="ribbon-card ratio-2x3" data-lightbox-src="./assets/life-sea.jpg" data-lightbox-caption="金色日落海面 · 波光与海岸剪影">
+              <img src="./assets/life-sea.jpg" alt="希腊金色日落海面波光" width="1000" height="1500" />
+              <span class="ribbon-pill">日落海岸 · Summer Coast</span>
             </button>
           </div>
 
           <!-- Column 3 -->
           <div id="ribbon-col-3" class="ribbon-col">
-            <button type="button" class="ribbon-card ratio-3x4" data-lightbox-src="./assets/orb-mix-v1.jpg" data-lightbox-caption="成片混搭 v1 · 冷光棱镜混凝土空间">
-              <img src="./assets/orb-mix-v1.jpg" alt="冷光棱镜混搭成片" width="864" height="1152" loading="eager" />
-              <span class="ribbon-pill">棱镜探索 · 版本 v1</span>
+            <button type="button" class="ribbon-card ratio-3x2" data-lightbox-src="./assets/life-friends.jpg" data-lightbox-caption="暖阳好友 · 并肩欢笑的午后光影">
+              <img src="./assets/life-friends.jpg" alt="暖阳下并肩欢笑的两位年轻女性好友" width="1500" height="1000" />
+              <span class="ribbon-pill">午后合影 · Warm Friends</span>
             </button>
             <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/03-lightbox-annotate-compare.png" data-lightbox-caption="全屏红圈直出与中轴线前后对比精修室">
-              <img src="./assets/03-lightbox-annotate-compare.png" alt="全屏红圈直出与中轴对比界面" width="2880" height="1800" loading="eager" />
+              <img src="./assets/03-lightbox-annotate-compare.png" alt="Anvel 全屏红圈标注与中轴对比" width="2880" height="1800" />
               <span class="ribbon-pill">全屏红圈 · 中轴对比</span>
             </button>
-            <button type="button" class="ribbon-card ratio-4x3" data-lightbox-src="./assets/orb-duo.jpg" data-lightbox-caption="双人影棚原图 · 多人定向换脸与表情调节测试底图">
-              <img src="./assets/orb-duo.jpg" alt="双人影棚原图样图" width="1152" height="864" loading="eager" />
-              <span class="ribbon-pill">双人影棚 · 合影底图</span>
+            <button type="button" class="ribbon-card ratio-2x3" data-lightbox-src="./assets/life-laugh.jpg" data-lightbox-caption="林间日光 · 佩戴草帽开怀大笑">
+              <img src="./assets/life-laugh.jpg" alt="温暖林间阳光草帽开怀大笑女性" width="1000" height="1500" />
+              <span class="ribbon-pill">林间日光 · Golden Portraits</span>
             </button>
-            <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/05-skill-store-and-nodes.png" data-lightbox-caption="可扩展 Skill 底座商店与免发版云端热拉">
-              <img src="./assets/05-skill-store-and-nodes.png" alt="Skill 扩展商店实机界面" width="2880" height="1800" loading="eager" />
+            <button type="button" class="ribbon-card ratio-16x10" data-lightbox-src="./assets/05-skill-store-and-nodes.png" data-lightbox-caption="可扩展 Skill 节点底座与免发版云端热拉">
+              <img src="./assets/05-skill-store-and-nodes.png" alt="Anvel 可扩展 Skill 商店实机界面" width="2880" height="1800" />
               <span class="ribbon-pill">Skill 扩展底座 · 云端热拉</span>
             </button>
           </div>
@@ -684,26 +548,25 @@
     </section>
 
     <!-- =========================================================
-         ACT 07 · 5-PILLAR GIANT CAPABILITY MATRIX
+         ACT 06 · 5-CORE CAPABILITIES GIANT LIST (PURE WARM WHITE)
          ========================================================= -->
-    <section id="act-07" data-act="07" aria-labelledby="features-heading">
-      <div id="feature-ghost-bg" class="ghost-text feature-ghost-bg" aria-hidden="true">LOCAL VAULT</div>
+    <section id="act-06" data-act="06" aria-labelledby="features-heading">
+      <div id="feature-ghost-bg" class="ghost-echo feature-ghost-bg" aria-hidden="true">本地灵感库</div>
 
       <div class="act-layer features-shell">
         <div class="features-head">
-          <p class="eyebrow" data-blur-reveal data-reveal-delay="0">FIVE CORE CAPABILITIES</p>
-          <h2 id="features-heading" class="sr-only">Anvel 五大核心能力矩阵</h2>
-          <p class="features-hint">悬停浏览动态浮窗 · 点击直开高清实机画面</p>
+          <span class="tag" data-blur-reveal data-reveal-delay="0">Five Core Capabilities</span>
+          <h2 id="features-heading" class="sr-only">Anvel 五大核心能力</h2>
+          <p class="features-hint">悬停浏览浮窗 · 点击全屏查看实机</p>
         </div>
 
         <ul id="feature-list" class="feature-list">
-          <!-- 01 · Local Vault -->
           <li class="feature-row"
               data-feature="vault"
               data-preview-img="./assets/07-project-hub-folders.png"
               data-preview-badge="LOCAL VAULT · 零云端锁定"
               data-preview-title="本地灵感库"
-              data-preview-caption="明文文件夹即项目，3D 玻璃工作台与多画板并发 5 态">
+              data-preview-caption="明文文件夹即项目，3D 液态玻璃工作台与多画板并发 5 态">
             <div class="feature-row-bar">
               <div class="feature-title-group">
                 <span class="feature-num">01</span>
@@ -719,16 +582,15 @@
             </div>
             <div class="feature-inline-drawer">
               <div class="drawer-inner">
-                <img src="./assets/07-project-hub-folders.png" alt="本地灵感库 3D 液态玻璃文件夹界面" loading="eager" data-lightbox-src="./assets/07-project-hub-folders.png" data-lightbox-caption="本地灵感库 · 3D 液态玻璃文件夹工作台" />
+                <img src="./assets/07-project-hub-folders.png" alt="本地灵感库 3D 液态玻璃文件夹" width="2880" height="1800" data-lightbox-src="./assets/07-project-hub-folders.png" data-lightbox-caption="本地灵感库 · 3D 液态玻璃文件夹工作台" />
                 <div class="drawer-meta">
                   <span class="drawer-badge">LOCAL VAULT · 零云端锁定</span>
-                  <p>即便完全拿掉画布，它本身也是完整的本地视觉灵感库——明文目录即项目，拷走文件夹即带走全部素材与成片。</p>
+                  <p>即便完全拿掉画布，它本身也是温暖有序的本地视觉灵感库——明文目录即项目，拷走文件夹即带走全部素材与成片。</p>
                 </div>
               </div>
             </div>
           </li>
 
-          <!-- 02 · Gallery & Stars -->
           <li class="feature-row"
               data-feature="gallery"
               data-preview-img="./assets/04-gallery-inspector.png"
@@ -750,16 +612,15 @@
             </div>
             <div class="feature-inline-drawer">
               <div class="drawer-inner">
-                <img src="./assets/04-gallery-inspector.png" alt="瀑布流选片图库与 312px 检视器界面" loading="eager" data-lightbox-src="./assets/04-gallery-inspector.png" data-lightbox-caption="图库与多版本 · 单版本星标与 312px 检视器" />
+                <img src="./assets/04-gallery-inspector.png" alt="瀑布流选片图库与 312px 检视器" width="2880" height="1800" data-lightbox-src="./assets/04-gallery-inspector.png" data-lightbox-caption="图库与多版本 · 单版本星标与 312px 检视器" />
                 <div class="drawer-meta">
                   <span class="drawer-badge">CURATE · 瞬时元数据</span>
-                  <p>画布与瀑布流图库一键互切，单删续号与撤销防复原，312px 右侧检视器零开销秒读像素、大小与完整提示词。</p>
+                  <p>画布与瀑布流图库一键互切，单删续号与撤销防复原，312px 右侧检视器零开销秒读像素、体积与完整提示词。</p>
                 </div>
               </div>
             </div>
           </li>
 
-          <!-- 03 · Multi-Image DAG Mix -->
           <li class="feature-row"
               data-feature="dag"
               data-preview-img="./assets/01-hero-canvas-mix-dark.png"
@@ -781,7 +642,7 @@
             </div>
             <div class="feature-inline-drawer">
               <div class="drawer-inner">
-                <img src="./assets/01-hero-canvas-mix-dark.png" alt="多图节点 Mix 无限画布实机界面" loading="eager" data-lightbox-src="./assets/01-hero-canvas-mix-dark.png" data-lightbox-caption="多图节点 Mix · 强类型 DAG 上下文隔离与拓扑并发" />
+                <img src="./assets/01-hero-canvas-mix-dark.png" alt="多图节点 Mix 无限画布" width="2880" height="1800" data-lightbox-src="./assets/01-hero-canvas-mix-dark.png" data-lightbox-caption="多图节点 Mix · 强类型 DAG 上下文隔离与拓扑并发" />
                 <div class="drawer-meta">
                   <span class="drawer-badge">DAG ENGINE · 拓扑并发</span>
                   <p>一图分叉多条独立实验分支，支持 @图N 胶囊引用、最高 24 节点 M×N 交叉矩阵与「主体零泄露」6 维属性反推。</p>
@@ -790,7 +651,6 @@
             </div>
           </li>
 
-          <!-- 04 · Zero-Drift Portrait Lock -->
           <li class="feature-row"
               data-feature="lock"
               data-preview-img="./assets/02-portrait-detect-slots.png"
@@ -812,16 +672,15 @@
             </div>
             <div class="feature-inline-drawer">
               <div class="drawer-inner">
-                <img src="./assets/02-portrait-detect-slots.png" alt="多人物识别框选与插槽防串脸界面" loading="eager" data-lightbox-src="./assets/02-portrait-detect-slots.png" data-lightbox-caption="识别人物锁脸 · 最多 6 人独立插槽与三层防串脸保护" />
+                <img src="./assets/02-portrait-detect-slots.png" alt="多人物识别框选与插槽防串脸" width="2880" height="1800" data-lightbox-src="./assets/02-portrait-detect-slots.png" data-lightbox-caption="识别人物锁脸 · 最多 6 人独立插槽与三层防串脸保护" />
                 <div class="drawer-meta">
                   <span class="drawer-badge">ZERO-DRIFT · 0 像素串改</span>
-                  <p>512px 代理极速框出最多 6 人并生成独立插槽，画框与插槽联动高亮；Voronoi、人脸硬屏蔽与 NCC 原像素回贴确保旁人丝毫不变。</p>
+                  <p>512px 代理极速框出最多 6 人并生成独立插槽，画框与插槽联动高亮；Voronoi、人脸硬屏蔽与 NCC 原像素回贴守住旁人丝毫不变。</p>
                 </div>
               </div>
             </div>
           </li>
 
-          <!-- 05 · Living Skills Platform -->
           <li class="feature-row"
               data-feature="skills"
               data-preview-img="./assets/05-skill-store-and-nodes.png"
@@ -843,10 +702,10 @@
             </div>
             <div class="feature-inline-drawer">
               <div class="drawer-inner">
-                <img src="./assets/05-skill-store-and-nodes.png" alt="可扩展 Skill 底座商店界面" loading="eager" data-lightbox-src="./assets/05-skill-store-and-nodes.png" data-lightbox-caption="可扩展 Skill 底座 · 免发版云端热拉与按需自载依赖" />
+                <img src="./assets/05-skill-store-and-nodes.png" alt="可扩展 Skill 底座商店" width="2880" height="1800" data-lightbox-src="./assets/05-skill-store-and-nodes.png" data-lightbox-caption="可扩展 Skill 底座 · 免发版云端热拉与按需自载依赖" />
                 <div class="drawer-meta">
                   <span class="drawer-badge">HOT-SYNC · 零环境配置</span>
-                  <p>不止内置 8 项首批能力——可持续生长的可插拔节点底座，支持安全白名单云端热拉，重型依赖首次自动拉取校验缓存，零 Python 配环境。</p>
+                  <p>不止内置首批能力——可持续生长的可插拔节点底座，支持安全白名单云端热拉，重型依赖首次按需自动下载校验缓存，零 Python 配环境。</p>
                 </div>
               </div>
             </div>
@@ -856,33 +715,34 @@
     </section>
 
     <!-- =========================================================
-         ACT 08 · DARK GLASS ENGINE & ARCHITECTURE DECK (3 TABS)
+         ACT 07 · MINIMAL WARM FROSTED FOUNDATION (SINGLE GLASS LAYER)
          ========================================================= -->
-    <section id="act-08" data-act="08" aria-labelledby="spec-deck-title">
+    <section id="act-07" data-act="07" aria-labelledby="spec-deck-title">
       <div class="act-layer spec-shell">
         <div class="spec-head">
-          <p class="eyebrow" data-blur-reveal data-reveal-delay="0">LOCAL ARCHITECTURE &amp; HONESTY</p>
+          <span class="tag" data-blur-reveal data-reveal-delay="0">Local Architecture &amp; Honesty</span>
           <h2 id="spec-deck-title" class="section-title-md" data-blur-reveal data-reveal-delay="70">
-            小白零门槛接入，<span class="nowrap">底层架构全透明。</span>
+            小白零门槛接入，<span class="nowrap">底层逻辑全透明。</span>
           </h2>
         </div>
 
+        <!-- Single clean translucent glass deck (no heavy nested boxes) -->
         <div class="spec-glass-deck">
-          <div id="spec-tabs" class="spec-tabs" role="tablist" aria-label="技术底座详情分类">
+          <div id="spec-tabs" class="spec-tabs" role="tablist" aria-label="技术底座分类">
             <button type="button" role="tab" id="tab-cli" class="spec-tab is-active" data-spec-tab="cli" aria-selected="true" aria-controls="panel-cli">
               <span>5 大本地 CLI · 一键接入</span>
             </button>
             <button type="button" role="tab" id="tab-skills" class="spec-tab" data-spec-tab="skills" aria-selected="false" aria-controls="panel-skills">
-              <span>可扩展 Skill 底座</span>
+              <span>可生长 Skill 底座</span>
             </button>
             <button type="button" role="tab" id="tab-trust" class="spec-tab" data-spec-tab="trust" aria-selected="false" aria-controls="panel-trust">
-              <span>前提边界 · <span class="nowrap">63/63</span> 基线</span>
+              <span>透明前提 · <span class="nowrap">63/63</span> 基线</span>
             </button>
           </div>
 
           <!-- TAB 1: CLI ONE-CLICK CONNECT -->
           <div id="panel-cli" class="spec-panel is-active" role="tabpanel" aria-labelledby="tab-cli" data-spec-panel="cli">
-            <div class="cli-onboarding-strip">
+            <div class="spec-section-block">
               <div class="onboarding-top">
                 <div>
                   <span class="panel-badge">ZERO-FRICTION ONBOARDING</span>
@@ -895,34 +755,36 @@
               </div>
 
               <div id="cli-demo-steps" class="cli-demo-steps">
-                <div class="demo-step-card" data-demo-step="1">
+                <div class="demo-step-item" data-demo-step="1">
                   <div class="demo-step-head">
                     <span class="demo-step-led" aria-hidden="true"></span>
                     <span class="demo-step-num">STEP 01</span>
                   </div>
                   <h4>自动修复 PATH &amp; 探测状态</h4>
-                  <p>自动补全 Homebrew / nvm / fnm / Volta / mise / scoop 与受管 npm 路径，无需敲任何终端命令。</p>
+                  <p>自动补全 Homebrew / nvm / fnm / Volta / mise / scoop 与受管 npm 路径，无需手敲终端命令。</p>
                 </div>
 
-                <div class="demo-step-card demo-step-featured" data-demo-step="2">
+                <div class="demo-step-item demo-step-featured" data-demo-step="2">
                   <div class="demo-step-head">
                     <span class="demo-step-led" aria-hidden="true"></span>
-                    <span class="demo-step-num">STEP 02 · 重点推荐</span>
+                    <span class="demo-step-num">STEP 02 · 零门槛推荐</span>
                   </div>
-                  <h4>一键直装 · 豆包内嵌二维码扫码即连</h4>
-                  <p><strong>豆包 CLI</strong> 借内置运行时免装 Node 直装，并在设置页内嵌高清二维码手机扫码登录；AGY / Codex / Claude / Gemini 自动拉起浏览器授权。</p>
+                  <h4>豆包免装 Node 直装 · 内嵌二维码扫码即连</h4>
+                  <p><strong>豆包 CLI</strong> 借内置运行时免装 Node 直装并在设置页内嵌高清二维码，手机扫码即连；其余引擎自动拉起浏览器 OAuth。</p>
                 </div>
 
-                <div class="demo-step-card" data-demo-step="3">
+                <div class="demo-step-item" data-demo-step="3">
                   <div class="demo-step-head">
                     <span class="demo-step-led" aria-hidden="true"></span>
                     <span class="demo-step-num">STEP 03</span>
                   </div>
-                  <h4>三角色自动路由择优</h4>
-                  <p>生图、识图与画布 Agent 独立路由，分析通道失败自动跨 CLI 回退；Windows 静态绕过 <code>cmd.exe</code> 防中文提示词损毁。</p>
+                  <h4>三角色自动择优路由</h4>
+                  <p>生图、识图与画布 Agent 独立路由，分析失败自动跨 CLI 回退；Windows 静态绕过 <code>cmd.exe</code> 防中文提示词损毁。</p>
                 </div>
               </div>
             </div>
+
+            <div class="hairline-sep" aria-hidden="true"></div>
 
             <div class="cli-table-wrap">
               <table class="cli-truth-table">
@@ -934,7 +796,7 @@
                     <th scope="col">识图</th>
                     <th scope="col">Agent</th>
                     <th scope="col">原生上限</th>
-                    <th scope="col">小白一键接入与授权方式</th>
+                    <th scope="col">小白一键接入与授权</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -987,27 +849,28 @@
               </table>
             </div>
 
+            <div class="hairline-sep" aria-hidden="true"></div>
+
             <div class="spec-ui-footer">
               <button type="button" class="spec-thumb-btn" data-lightbox-src="./assets/06-settings-cli-routing.png" data-lightbox-caption="Anvel 设置页：5 大本地 Agent CLI 一键接入与三角色自动路由">
-                <img src="./assets/06-settings-cli-routing.png" alt="Anvel 设置页 5 大本地 CLI 一键接入实机界面" width="2880" height="1800" loading="eager" />
-                <span class="spec-thumb-label">查看设置页实机界面 ↗</span>
+                <img src="./assets/06-settings-cli-routing.png" alt="Anvel 设置页 5 大本地 CLI 一键接入实机界面" width="2880" height="1800" />
+                <span class="spec-thumb-label">设置页实机界面 ↗</span>
               </button>
               <div class="spec-ui-notes">
-                <p><strong>极速透传 + Early-Capture：</strong>AGY 每 250ms 探测产物稳定即截断废话延迟；Codex 降档低推理并直传参考图；豆包透传流式提取原图并后台自动清会话。</p>
-                <p><strong>分辨率真话机制：</strong>UI 自动隐藏模型不支持的 2K / 4K 档位，真 2K / 4K 统一交由本地 GPU「高清修复」超分引擎完成。</p>
+                <p><strong>极速透传 + Early-Capture：</strong>AGY 每 250ms 探测产物稳定即截断废话延迟；Codex 降档低推理并直传参考图；豆包透传提取原图并自动清会话。</p>
+                <p><strong>分辨率真话机制：</strong>UI 自动隐藏模型不支持的 2K / 4K 档位，真 2K / 4K 统一交给本地 GPU「高清修复」超分完成。</p>
               </div>
             </div>
           </div>
 
-          <!-- TAB 2: LIVING EXTENSIBLE SKILLS PLATFORM (NO 8-ITEM LIST!) -->
+          <!-- TAB 2: LIVING EXTENSIBLE SKILLS PLATFORM (NO 8-ITEM LIST) -->
           <div id="panel-skills" class="spec-panel" role="tabpanel" aria-labelledby="tab-skills" data-spec-panel="skills" hidden>
             <div class="skills-pillars-grid">
-              <!-- Pillar 1: Cloud Hot-Sync Extensible Ecosystem -->
-              <article class="skill-arch-card">
+              <article class="skill-arch-col">
                 <span class="panel-badge">PILLAR 01 · CONTINUOUS GROWTH</span>
                 <h3 class="panel-heading">不止首批能力：可生长底座 + 免发版云端热拉</h3>
                 <p class="arch-copy">
-                  当前开箱内置的本地 4K 超分、0 变色去噪锁色与四轴表情只是首批起点。Anvel 将 Skill 设计为可持续生长的可插拔节点生态，无需客户端升级即可从 GitHub Raw / jsDelivr 双源热拉最新声明式清单；同时硬编码 <code>AUDITED_LOCAL_SCRIPT_IDS</code> 安全白名单，严禁远程注入未审计本地脚本。
+                  当前内置的本地 4K 超分、0 变色去噪锁色与四轴表情只是首批开箱起点。Anvel 将 Skill 设计为可持续生长的可插拔扩展生态，免客户端升级即可从双源云端热拉最新声明式清单；同时硬编码 <code>AUDITED_LOCAL_SCRIPT_IDS</code> 安全白名单，严禁远程注入未审计脚本。
                 </p>
                 <div class="arch-demo-box">
                   <button id="btn-skill-hotsync" type="button" class="demo-action-btn">
@@ -1015,17 +878,16 @@
                     <span>模拟云端热拉与白名单校验</span>
                   </button>
                   <div id="skill-hotsync-status" class="demo-status-readout" aria-live="polite">
-                    待命 · 基线能力 100% 离线可用，可随时免发版云端热刷新声明式 Skill
+                    待命 · 基线能力 100% 离线可用，可随时免发版热刷新声明式 Skill
                   </div>
                 </div>
               </article>
 
-              <!-- Pillar 2: Zero-Env On-Demand Auto-Bootstrap -->
-              <article class="skill-arch-card">
+              <article class="skill-arch-col skill-arch-col-right">
                 <span class="panel-badge">PILLAR 02 · ZERO-ENV AUTO-BOOTSTRAP</span>
                 <h3 class="panel-heading">重型依赖按需自动下载、校验与永久离线缓存</h3>
                 <p class="arch-copy">
-                  全程零 Python、零命令行配环境。首次触发本地 2K / 4K Real-ESRGAN 超分等重型能力时，客户端自主下载对应 MIT 运行时、完成 SHA-256 完整性校验并缓存至本地；内置 <code>&lt;2ms</code> 黑图检测与 GPU / FP32 / CPU 四级自愈，缓存后永久离线零额度。
+                  全程零 Python、零命令行配环境。首次触发本地 2K / 4K Real-ESRGAN 超分等重型能力时，客户端自主下载对应 MIT 运行时、执行 SHA-256 完整性校验并缓存至本地；内置 <code>&lt;2ms</code> 黑图检测与 GPU / FP32 / CPU 四级自愈，缓存后永久离线零额度。
                 </p>
                 <div class="arch-demo-box">
                   <button id="btn-skill-bootstrap" type="button" class="demo-action-btn">
@@ -1042,14 +904,16 @@
               </article>
             </div>
 
+            <div class="hairline-sep" aria-hidden="true"></div>
+
             <div class="spec-ui-footer">
               <button type="button" class="spec-thumb-btn" data-lightbox-src="./assets/05-skill-store-and-nodes.png" data-lightbox-caption="Anvel Skill 扩展生态商店与画布连线节点实景">
-                <img src="./assets/05-skill-store-and-nodes.png" alt="Anvel Skill 扩展商店与节点实机界面" width="2880" height="1800" loading="eager" />
-                <span class="spec-thumb-label">查看 Skill 商店实机界面 ↗</span>
+                <img src="./assets/05-skill-store-and-nodes.png" alt="Anvel Skill 扩展商店实机界面" width="2880" height="1800" />
+                <span class="spec-thumb-label">Skill 商店实机界面 ↗</span>
               </button>
               <div class="spec-ui-notes">
-                <p><strong>三轨统一编排：</strong>同时兼容纯 JS 离线像素引擎（<code>local-script</code>）、识图频率分离重构（<code>analyze-then-generate</code>）与声明式模板节点（<code>prompt</code>），新工具随插即用。</p>
-                <p><strong>极简安全边界：</strong>仅加载受审计内置算法与白名单声明式规则，绝不静默扫描用户磁盘无关目录。</p>
+                <p><strong>三轨统一编排：</strong>兼容纯 JS 离线像素修复（<code>local-script</code>）、识图频率分离重构（<code>analyze-then-generate</code>）与声明式模板（<code>prompt</code>），未来新工具随插即用。</p>
+                <p><strong>清晰安全边界：</strong>仅加载受审计内置算法与白名单声明式规则，绝不扫描用户磁盘无关目录。</p>
               </div>
             </div>
           </div>
@@ -1057,35 +921,35 @@
           <!-- TAB 3: HONEST BOUNDARIES & 63/63 TEST BASELINE -->
           <div id="panel-trust" class="spec-panel" role="tabpanel" aria-labelledby="tab-trust" data-spec-panel="trust" hidden>
             <div class="trust-split-grid">
-              <div class="trust-boundaries">
+              <div class="trust-col">
                 <span class="panel-badge">HONEST BOUNDARIES</span>
-                <h3 class="panel-heading">5 条坦诚前提与能力边界</h3>
+                <h3 class="panel-heading">5 条坦诚前提与边界</h3>
                 <ol class="boundary-list">
                   <li>
-                    <strong>复用本机已购 CLI 会员</strong>：Anvel 不提供云端算力或免费额度，生图至少需接入 <code>doubao</code> / <code>agy</code> / <code>codex</code> 之一。
+                    <strong>复用本机已购 CLI 账号</strong>：Anvel 不提供云端算力或免费额度，生图至少需接入 <code>doubao</code> / <code>agy</code> / <code>codex</code> 之一。
                   </li>
                   <li>
-                    <strong>原生 1K–1.5K，真 2K / 4K 走本地超分</strong>：3 款生图 CLI 原生输出在 1K–1.5K 区间，高分辨率成品由内置本地 GPU 超分完成。
+                    <strong>原生 1K–1.5K，真 2K / 4K 走本地超分</strong>：生图 CLI 原生输出在 1K–1.5K 区间，高分辨率成片由内置本地 GPU 超分完成。
                   </li>
                   <li>
-                    <strong>首次超分需联网拉取 ~46MB 运行时</strong>：经校验缓存后永久离线可用；若无可用 Vulkan 显卡降级多核 CPU，4K 耗时高于 GPU。
+                    <strong>首次超分需联网拉取 ~46MB 运行时</strong>：校验缓存后永久离线可用；无 Vulkan 显卡时自动降级多核 CPU，4K 耗时高于 GPU。
                   </li>
                   <li>
-                    <strong>Node 依赖与开源签名提示</strong>：一键安装 Codex / Gemini 需本机 Node.js（豆包 / AGY / Claude 免自装）；开源 CI 产物未购商业签名，首次打开可能需系统安全放行。
+                    <strong>Node 依赖与开源签名提示</strong>：一键安装 Codex / Gemini 需本机 Node.js（豆包 / AGY / Claude 免自装）；开源构建未购商业签名，首次打开可能需系统放行。
                   </li>
                   <li>
-                    <strong>像素引擎与单图规格边界</strong>：纯 JS 像素修复仅支持 PNG / JPEG（单图 ≤25MB），去背输出纯白 / 浅灰 / 深灰纯色底；外壳大版本变更需覆盖安装完整包。
+                    <strong>像素引擎与单图规格边界</strong>：纯 JS 像素修复支持 PNG / JPEG（单图 ≤25MB），去背输出纯白 / 浅灰 / 深灰纯色底；外壳大版本跃升需覆盖安装完整包。
                   </li>
                 </ol>
               </div>
 
-              <div class="trust-baseline">
-                <div class="baseline-hero-card">
+              <div class="trust-col trust-col-right">
+                <div class="baseline-hero-row">
                   <div>
                     <span class="panel-badge">VERIFIED TEST BASELINE</span>
                     <div class="baseline-big-num">
                       <span class="nowrap">63/63</span>
-                      <span class="baseline-status-pill"><span class="pulse-dot-green"></span>全绿通过</span>
+                      <span class="baseline-status-pill"><span class="pulse-dot-sage"></span>全通过</span>
                     </div>
                   </div>
                   <span class="baseline-cmd">node --test tests/*.test.mjs</span>
@@ -1131,9 +995,11 @@
     </section>
 
     <!-- =========================================================
-         ACT 09 · SCULPTURAL FINALE FOOTER (ELVA FINAL_STEP_122)
+         ACT 08 · WARM SUNLIT FINALE FOOTER (12 CRYSTAL ORBS)
          ========================================================= -->
-    <footer id="act-09" data-act="09" aria-labelledby="footer-giant-top">
+    <footer id="act-08" data-act="08" aria-labelledby="footer-giant-top">
+      <div class="footer-sunset-halo" aria-hidden="true"></div>
+
       <div class="footer-top-wrap">
         <h2 id="footer-giant-top" class="footer-giant-top" data-blur-reveal data-reveal-delay="0">
           灵感归本地。<br class="mobile-br" />画布无边界。
@@ -1147,7 +1013,7 @@
           <p class="duality-zh">灵感归硬盘，创作零锁死</p>
         </div>
 
-        <!-- Center anchor for 18-orb 3D gravitational cluster -->
+        <!-- Center Anchor for 12 Serene Crystal Memory Orbs -->
         <div id="footer-orb-anchor" class="footer-orb-anchor" aria-hidden="true"></div>
 
         <div class="footer-duality footer-duality-right" data-blur-reveal data-reveal-delay="120">
@@ -1156,25 +1022,22 @@
           <p class="duality-zh">连线即混搭，突破线性束缚</p>
         </div>
 
-        <!-- High-contrast frosted dark dock (z-index: 22, crystal clear above fg-orbs) -->
+        <!-- Translucent Warm Frosted Download Dock -->
         <div class="footer-cta-dock">
           <div class="footer-dock-actions">
-            <a id="btn-footer-download" class="btn-draw btn-primary-lg" href="https://github.com/heyMeons/meon-canvas/releases/latest" target="_blank" rel="noopener noreferrer">
-              <svg class="btn-draw-svg" aria-hidden="true" focusable="false">
-                <rect x="1" y="1" rx="15" pathLength="100" stroke="url(#anvel-prism-grad)" />
-              </svg>
+            <a id="btn-footer-download" class="btn-sheen btn-hero-lg" href="https://github.com/heyMeons/meon-canvas/releases/latest" target="_blank" rel="noopener noreferrer">
               <span class="btn-label">下载 Anvel · <span class="nowrap">v1.19.2</span></span>
               <span class="cta-dot" aria-hidden="true"></span>
             </a>
 
-            <a id="btn-footer-github" class="btn-ghost btn-primary-lg" href="https://github.com/heyMeons/meon-canvas" target="_blank" rel="noopener noreferrer">
+            <a id="btn-footer-github" class="btn-glass-ghost btn-hero-lg" href="https://github.com/heyMeons/meon-canvas" target="_blank" rel="noopener noreferrer">
               <span>GitHub 源码</span>
-              <span class="btn-arrow" aria-hidden="true">↗</span>
+              <span aria-hidden="true">↗</span>
             </a>
           </div>
 
           <p class="footer-platform-truth">
-            <span class="nowrap">macOS .dmg (Apple Silicon)</span>
+            <span class="nowrap">macOS .dmg</span> (<span class="nowrap">Apple Silicon</span>)
             <span class="truth-sep" aria-hidden="true">·</span>
             <span class="nowrap">Windows .exe &amp; .zip</span>
             <span class="truth-sep" aria-hidden="true">·</span>
@@ -1182,7 +1045,7 @@
           </p>
 
           <button id="btn-story-open" type="button" class="story-trigger-link" data-open-story>
-            <span>An + v + el · 品牌命名与《来自天堂的魔鬼》舞台注脚</span>
+            <span>An + v + el · 品牌命名与《来自天堂的魔鬼》<span class="nowrap">舞台注脚</span></span>
             <span aria-hidden="true">↗</span>
           </button>
         </div>
@@ -1190,16 +1053,16 @@
 
       <div class="footer-bottom-bar">
         <a href="https://github.com/heyMeons/meon-canvas/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">MIT License</a>
-        <span class="truth-sep" aria-hidden="true">·</span>
+        <span aria-hidden="true">·</span>
         <a href="https://github.com/heyMeons/meon-canvas/releases/latest" target="_blank" rel="noopener noreferrer">Releases ↗</a>
-        <span class="truth-sep" aria-hidden="true">·</span>
+        <span aria-hidden="true">·</span>
         <a href="https://meon.uno" target="_blank" rel="noopener noreferrer">Made by Meon · meon.uno ↗</a>
-        <span class="truth-sep" aria-hidden="true">·</span>
-        <span class="nowrap">anvel.meon.uno</span>
+        <span aria-hidden="true">·</span>
+        <span>anvel.meon.uno</span>
       </div>
 
-      <!-- Bottom chromatic-dispersion blurred giant ghost reflection -->
-      <div id="footer-giant-ghost" class="ghost-text footer-giant-ghost" aria-hidden="true">
+      <!-- Bottom Pure Warm-White Blurred Ghost Reflection (Zero Purple!) -->
+      <div id="footer-giant-ghost" class="ghost-echo footer-giant-ghost" aria-hidden="true">
         灵感归本地。画布无边界。
       </div>
     </footer>
@@ -1214,10 +1077,10 @@
 
       <div class="story-head">
         <div class="story-emblem-box">
-          <img src="./assets/anvel-emblem.png" alt="Anvel 徽标" width="44" height="44" />
+          <img src="./assets/anvel-emblem.png" alt="Anvel 徽标" width="42" height="42" />
         </div>
         <div>
-          <p class="eyebrow">BRAND ETYMOLOGY · /ˈÆN.VEL/</p>
+          <p class="panel-badge">BRAND ETYMOLOGY · /ˈÆN.VEL/</p>
           <h3 id="story-modal-title" class="story-title">An + v + el · 来自天堂的魔鬼</h3>
         </div>
       </div>
@@ -1226,19 +1089,19 @@
         <strong>Anvel</strong> 由 <strong>Angel（天使）</strong> 与 <strong>Devil（恶魔）</strong> 提炼重组而成。将 Devil 中最具锐度的字母 <code>v</code> 精准嵌入 Angel 的首尾结构之中（<code>An</code> + <code>v</code> + <code>el</code>），在文字结构上直接呼应徽标里「恶魔双角嵌入天使光环」的互锁构成。
       </p>
 
-      <div class="story-duality-cards">
-        <div class="story-mini-card">
+      <div class="story-duality-row">
+        <div class="story-mini-col">
           <h4>Angel · 秩序与守护</h4>
           <p>纯本地明文文件夹、零云端锁死、节点级上下文隔离，以及复用本机已有会员避免重复付费的克制理性。</p>
         </div>
-        <div class="story-mini-card">
+        <div class="story-mini-col">
           <h4>Devil · 直觉与破界</h4>
-          <p>打破线性对话框束缚，用自由节点连线把不同人物、服装、光影与 Skill 大胆碰撞混搭，释放跳出常规的视觉张力。</p>
+          <p>打破线性对话框束缚，用自由节点连线把不同人物、光影、氛围与 Skill 大胆碰撞混搭，释放自然真实的视觉张力。</p>
         </div>
       </div>
 
       <a class="story-stage-card" href="https://www.bilibili.com/video/BV1h1kcBfEuJ/" target="_blank" rel="noopener noreferrer">
-        <img src="./assets/inspiration-video-cover.jpg" alt="《来自天堂的魔鬼》舞台灵感封面" width="480" height="270" loading="eager" />
+        <img src="./assets/inspiration-video-cover.jpg" alt="《来自天堂的魔鬼》舞台灵感封面" width="480" height="270" />
         <div class="story-stage-meta">
           <span class="panel-badge">STAGE INSPIRATION · BV1H1KCBFEUJ</span>
           <h4>【TF家族】2026 新年音乐会「荣耀」：《来自天堂的魔鬼》纯享版</h4>
@@ -1255,8 +1118,8 @@
     <div class="modal-dialog lightbox-dialog">
       <button id="btn-lightbox-close" type="button" class="modal-close" aria-label="关闭大图预览">✕</button>
       <figure class="lightbox-figure">
-        <img id="lightbox-img" src="./assets/01-hero-canvas-mix-dark.png" alt="Anvel 实机界面高清预览" />
-        <figcaption id="lightbox-caption">Anvel 节点式无限画布 · 多图 Mix 工作台</figcaption>
+        <img id="lightbox-img" src="./assets/life-smile.jpg" alt="Anvel 高清画面预览" />
+        <figcaption id="lightbox-caption">Anvel — 温暖人文视觉灵感与无界节点画布</figcaption>
       </figure>
     </div>
   </div>

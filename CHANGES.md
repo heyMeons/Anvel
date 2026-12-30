@@ -1,5 +1,15 @@
 # 变更记录 (CHANGES.md)
 
+## 2026-12-30 13:56 — V3 温暖人文电影质感全面重塑独立官网与实机资产（彻底清零 AI 霓虹荧光、换装黄金时段人文摄影、玻璃球收敛为 2 处克制点睛）
+- **改动步骤**：
+  1. **实勘 `elvalabs.ai` 首屏真实光影并替换全部冷调商业样图**：精选并优化 6 张 Unsplash 免费授权的黄金时段人文实拍图（逆光微笑人像、清晨阳光木桌与可颂鲜花、林间欢笑、暖阳双人好友、希腊金色日落海面、暖橙夕阳大丽花，落盘为 `site/assets/life-*.jpg` 并基于纯 JS 像素引擎生成冷/暖对照原图，移除旧冷调 `orb-*.jpg`）。
+  2. **隔离重拍 6 张温暖版 `Anvel v1.19.2` 实机界面（`docs/assets/` & `site/assets/`）**：以温暖人文实拍图重建隔离演示工作区（`Sunday Light` / `Morning Desk` / `Summer Coast` / `Golden Portraits`），重拍 `01-hero-canvas-mix-dark/light.png`、`02-portrait-detect-slots.png`（双人暖阳好友精准框选）、`03-lightbox-annotate-compare.png`、`04-gallery-inspector.png` 与 `07-project-hub-folders.png`，双目录字节级同步并清空临时区。
+  3. **彻底清零 AI 霓虹并重构 8 幕温暖克制官网（`site/index.html`、`site/styles.css`、`site/engine.js`）**：全量清除蓝紫霓虹荧光（`#0989D8 / #5E46F6 / #850DEE`）与前景遮字球画布，改用温润炭褐暗房渐变 + 暖香槟金/清透日光柔晕 + 极细纯暖白玻璃高光边 + 无色偏柔白模糊背景字；玻璃球收敛为单一背景通透水晶球画布 `#orbs-canvas`（仅在 Act 02 右侧开放区 7 颗与 Act 08 Footer 中心 12 颗静谧点睛，Hero 与中段工作台 100% 零漂浮球）；Hero 致敬 `elvalabs.ai` 光学玻璃视窗并支持框外底部切钮无缝切换「暖阳灵感 ⇄ 实机画布」；保留 `https://anvel.meon.uno/` 元信息预设与全站 `https://github.com/heyMeons/meon-canvas/releases/latest` 下载直达。
+  - **自主假设**：GitHub 远端改名 `heyMeons/Anvel` 仍待你在设置页点 Rename（`gh` 通道持续受 `api.github.com` x509 代理证书阻塞），因此本轮继续维持有效 `heyMeons/meon-canvas` 链接避免 404，待改名生效后一次全仓切换；仅打本地检查点提交，未 `git push`。
+- **涉及范围**：`site/index.html`、`site/styles.css`、`site/engine.js`、`site/assets/life-*.jpg`（新增，移除旧 `orb-*.jpg`）、`docs/assets/{01*,02*,03*,04*,07*}` 与 `site/assets/{01*,02*,03*,04*,07*}`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `5894e2e`（本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`node --check site/engine.js` 0 语法错误；零 AI 霓虹色值正则审计 0 命中；全站 **34/34** `<img>` 磁盘核验 0 破图；`npm test` **63/63** 全通过；无头 Chrome 全 8 幕（`1440×900` & `390×844`）目视验收 0 报错、0 横向溢出，并完成 Hero 切钮外移、Step 4 红圈避让手柄与滚动显影兜底终修。
+
 ## 2026-12-29 23:08 — 对标 Elva Labs 推倒重构 Anvel 9 幕动态独立产品官网（双核心「灵感库 × 无限画布」、Skill 扩展热拉、小白一键接入与 `anvel.meon.uno` 域名预设）
 - **改动步骤**：
   1. **逆向实勘 `https://elvalabs.ai/` 并重构双核心产品蓝图**：通过浏览器实勘提取暗房纵向渐变噪点、双层 3D 色散玻璃球群、超紧致 `7vw–8.5vw` 失焦显影排印、48px 磨砂顶栏与 SVG 蓝紫流光描边（`btn-draw`）、右侧 `1/4→4/4` SVG 进度环、3D 弧形视差画廊与巨字 2D 弹簧预览窗等核心设计语言；同步将产品定位升级为「**本地文件夹灵感库 × 节点式无限画布**」双核心（强调拿掉画布亦是完整本地视觉灵感库）。
