@@ -63,7 +63,14 @@ html {
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
   scroll-behavior: smooth;
+  scrollbar-gutter: stable;
+  caret-color: var(--sun-gold);
   overflow-x: clip;
+}
+
+::selection {
+  background: rgba(244, 184, 118, 0.28);
+  color: var(--ink);
 }
 
 html.is-modal-open {
@@ -314,7 +321,6 @@ code {
 .btn-sheen:focus-visible {
   background: rgba(255, 250, 244, 0.21);
   border-color: rgba(255, 238, 214, 0.56);
-  transform: translateY(-1px);
   box-shadow:
     inset 0 1px 0 rgba(255, 253, 248, 0.50),
     0 14px 36px rgba(244, 184, 118, 0.16),
@@ -368,7 +374,6 @@ code {
   background: rgba(255, 250, 244, 0.13);
   border-color: rgba(255, 250, 244, 0.44);
   color: var(--ink);
-  transform: translateY(-1px);
 }
 
 .btn-hero-md {
@@ -383,13 +388,12 @@ code {
   font-size: 14.5px;
 }
 
-.pulse-dot-sage {
+.status-dot-sage {
   display: inline-block;
   width: 7px;
   height: 7px;
   border-radius: 999px;
   background: var(--ok-sage);
-  box-shadow: 0 0 8px rgba(125, 211, 168, 0.7);
   flex-shrink: 0;
 }
 
@@ -524,7 +528,6 @@ code {
 #brand-home-link:hover {
   background: rgba(34, 31, 28, 0.76);
   border-color: var(--glass-specular);
-  transform: translateY(-1px);
 }
 
 .header-actions {
@@ -1268,10 +1271,7 @@ code {
 }
 
 .manifesto-line-warm {
-  background: linear-gradient(96deg, #FDFBF7 18%, #F9DEC0 88%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  color: #F9DEC0;
 }
 
 /* ==========================================================================
@@ -1713,7 +1713,6 @@ code {
 
 .lightbox-mini-card:hover {
   border-color: var(--glass-specular);
-  transform: translateY(-2px);
 }
 
 .lightbox-mini-card:hover img {
@@ -1855,7 +1854,6 @@ code {
 
 .ribbon-card:hover {
   border-color: var(--glass-specular);
-  transform: translateY(-3px);
 }
 
 .ribbon-card:hover img {
@@ -2034,11 +2032,11 @@ code {
 
 .feature-row:hover .trigger-arrow,
 .feature-row.is-active .trigger-arrow {
-  transform: translate(2px, -2px);
+  transform: none;
 }
 
 .feature-row.is-expanded .trigger-arrow {
-  transform: rotate(90deg);
+  transform: rotate(45deg);
 }
 
 .feature-inline-drawer {
@@ -2804,7 +2802,6 @@ code {
 .footer-video-card:hover {
   background: rgba(255, 250, 244, 0.08);
   border-color: var(--glass-specular);
-  transform: translateY(-2px);
 }
 
 .footer-video-thumb {
@@ -3421,15 +3418,55 @@ code {
    PREFERS-REDUCED-MOTION ACCESSIBILITY
    ========================================================================== */
 
+@keyframes reducedPanelFade {
+  from { opacity: 0; }
+  to   { opacity: 1; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html {
     scroll-behavior: auto;
   }
 
+  /* True degradation: drop movement/float/pulse/scale, keep ~140ms opacity & color fades */
   *, *::before, *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    transition-property: opacity, color, background-color, border-color, box-shadow, fill, stroke, visibility !important;
+    transition-duration: 140ms !important;
+    transition-delay: 0s !important;
+    transition-timing-function: ease !important;
+  }
+
+  .warm-wire-trace {
+    animation: none !important;
+    opacity: 0;
+  }
+
+  .sunlight-sweep,
+  .red-ring-stroke {
+    animation: none !important;
+  }
+
+  .spec-panel:not([hidden]) {
+    animation: reducedPanelFade 140ms ease !important;
+  }
+
+  .btn-sheen::before {
+    display: none;
+  }
+
+  .feature-row:hover .feature-giant-name,
+  .feature-row.is-active .feature-giant-name,
+  .ribbon-card:hover img,
+  .lightbox-mini-card:hover img,
+  .spec-thumb-btn:hover img,
+  .footer-video-card:hover .footer-video-thumb img,
+  .btn-sheen:hover .cta-dot,
+  #btn-back-top:hover .back-top-dot {
+    transform: none !important;
+  }
+
+  .footer-video-card:hover .video-play-badge {
+    transform: translate(-50%, -50%) !important;
   }
 
   [data-blur-reveal] {
