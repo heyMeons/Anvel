@@ -339,3 +339,6 @@ npm run dev:desktop
 [MIT](./LICENSE)（内置调用的本地 Real-ESRGAN v2 运行时同为 MIT 许可）。
 
 Made by Meon · [meon.uno](https://meon.uno)
+---
+
+Made by **[Meon (吴迪)](https://meon.uno/)** · [Meon Lab](https://meon.uno/lab/) · [Clients](https://meon.uno/clients/)
