@@ -1,5 +1,14 @@
 # 变更记录 (CHANGES.md)
 
+## 2027-01-02 17:19 — 重构「新建文件夹」卡片位置与 Foldap 原地表单视觉（移至末尾、去噪与连续虚实轮廓）
+- **改动步骤**：
+  1. `src/components/ProjectHub.tsx`：将 `FolderCreateCard` 移至所有文件夹末尾（位于 `regularFolders.map(...)` 之后），移除 `allowPickBaseDir`/`defaultBaseDir` 传参，占位符精简为「文件夹名称」。
+  2. `src/components/FolderCreateCard.tsx`：彻底移除顶部「输入名称后回车创建」引导文案、右上角溢出的「默认目录」标签及静息态副文案；静息态还原 `+` 垂直叠于「新建文件夹」上方；将轮廓拆分至底层填充/实边 SVG（`z-index: 1`）与顶层连续虚线轮廓 SVG（`z-index: 7; pointer-events: none`），根治展开态半虚半实断层。
+  3. `src/styles/app.css`：重写 `.mc-fold-create-*` 样式（前袋 `min-height: 58%` 与相邻文件夹齐平、`42px` 无边框柔灰凹槽输入框、`40px` 等宽圆角双按钮、`22px/14px/12px` 同心圆角、浅色禁用态 `#C8C8C8` 配白字、输入后虚线淡出并点亮纯黑/纯白主按钮）。
+- **涉及范围**：`src/components/ProjectHub.tsx`、`src/components/FolderCreateCard.tsx`、`src/styles/app.css`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `223b43e`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 通过（0 报错，`dist/app.html` 1,504.42 kB）；临时 `os.tmpdir()` 工作区 `1440×900` 实拍浅色末尾静息、浅色空输入连续虚线（前袋占比 `58.00%`、无溢出/引导文案）、浅色与深色已输入态全部目视通过；随后重新打包并重启本地 `release/mac-arm64/Anvel.app`。
+
 ## 2027-01-02 17:08 — 重构 Anvel 文件夹管理页（Foldap 3 画板扇形封面、原地新建与画板封面全入口）
 - **改动步骤**：
   1. 后端升级 `.meon-folder.json` 为 `version: 2` 的 `coverBoards: string[]`（最多 3 个子画板、兼容旧版 `cover.board`）；取消文件夹独立封面（`coverUrl: null`），改为动态解析画板当前封面图，未设满 3 个时按最新更新时间自动补足 3 张画板/文件封面；`/api/fs/set-folder-cover` 支持 `toggle / add / remove / promote` 与 FIFO 轮换，并在重命名/移动/删除时同步清理。

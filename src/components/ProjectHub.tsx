@@ -635,11 +635,9 @@ export function ProjectHub() {
       open={inlineCreateOpen}
       onOpenChange={setInlineCreateOpen}
       existingNames={siblingEntries.map((item) => item.name)}
-      allowPickBaseDir={isRoot}
-      defaultBaseDir={workspaceDir}
       label="新建文件夹"
-      placeholder="输入文件夹名称"
-      onSubmit={(name, baseDir) => createFolder(name, currentDirPath, baseDir)}
+      placeholder="文件夹名称"
+      onSubmit={(name) => createFolder(name, currentDirPath)}
       onCreated={(createdPath) => {
         if (createdPath) setRecentlyCreatedPath(createdPath);
       }}
@@ -947,8 +945,8 @@ export function ProjectHub() {
                   </div>
                 )}
                 <div className="mc-folder-grid">
-                  {renderInlineCreateCard()}
                   {regularFolders.map(renderFolderCard)}
+                  {renderInlineCreateCard()}
                 </div>
               </section>
             )}
