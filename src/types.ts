@@ -242,6 +242,14 @@ export interface FsBreadcrumb {
   path: string;
 }
 
+export interface FolderPreviewItem {
+  kind: 'board' | 'image';
+  path: string;
+  name: string;
+  coverUrl: string | null;
+  isPinnedCover?: boolean;
+}
+
 export interface FolderSummary {
   kind: 'folder';
   path: string;
@@ -255,6 +263,8 @@ export interface FolderSummary {
   looseImageCount: number;
   coverUrl?: string | null;
   coverBoardPath?: string | null;
+  coverBoardPaths?: string[];
+  coverPreviews?: FolderPreviewItem[];
   previewUrls: string[];
   updatedAt: string;
 }
@@ -290,6 +300,8 @@ export interface WorkspaceTreeNode {
   looseImageCount?: number;
   coverUrl?: string | null;
   coverBoardPath?: string | null;
+  coverBoardPaths?: string[];
+  coverPreviews?: FolderPreviewItem[];
   previewUrls?: string[];
   children?: WorkspaceTreeNode[];
   // board fields
@@ -494,6 +506,7 @@ export interface FsListPayload {
   boards: BoardSummary[];
   looseImagesCount: number;
   folderCoverBoardPath?: string | null;
+  folderCoverBoardPaths?: string[];
   config: AppConfig;
   providers: ProviderInfo[];
   runtimeInfo: RuntimeInfo;

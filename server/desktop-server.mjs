@@ -989,7 +989,8 @@ export async function startDesktopServer({
         const body = await readJsonBody(req);
         const updated = workspaceFs.setParentFolderCoverFromBoard(
           body.boardPath || body.path,
-          formatBoardAssetUrl
+          formatBoardAssetUrl,
+          { mode: typeof body.mode === 'string' ? body.mode : 'toggle' }
         );
         emitWorkspaceUpdated('folder-cover');
         sendJson(req, res, 200, {

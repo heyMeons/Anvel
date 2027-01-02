@@ -1,6 +1,6 @@
 import { useRef, useState, type ChangeEvent, type DragEvent } from 'react';
 import { Handle, Position, type NodeProps } from '@xyflow/react';
-import { Image as ImageIcon, MessageSquare, Star, Upload } from 'lucide-react';
+import { Bookmark, Image as ImageIcon, MessageSquare, Star, Upload } from 'lucide-react';
 import { useClickVsDrag } from '../../lib/pointer-click';
 import { useCanvasStore } from '../../store/canvas-store';
 import type { ImageNodeData, ImageRole } from '../../types';
@@ -23,6 +23,8 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
 
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
+  const setBoardCover = useCanvasStore((s) => s.setBoardCover);
+  const activeBoardCoverFile = useCanvasStore((s) => s.activeBoard?.coverFile || null);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const openLightbox = useCanvasStore((s) => s.openLightbox);
   const openChatWithNode = useCanvasStore((s) => s.openChatWithNode);
@@ -57,6 +59,8 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
 
   const hasImage = Boolean(data.url);
   const isStarred = Boolean(data.starred);
+  const coverFileRef = data.assetId || null;
+  const isBoardCover = Boolean(coverFileRef && activeBoardCoverFile === coverFileRef);
 
   return (
     <div className="nc-artboard-wrap" onDragOver={(e) => e.preventDefault()} onDrop={handleDrop}>
@@ -112,12 +116,18 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
           </div>
         )}
 
-        {/* Top-Left Star Button: pinned visible when starred, revealed on hover when unstarred */}
+        {/* Top-Left Star & Board Cover Buttons */}
         {hasImage && (
-          <div className={`nc-corner-slot nc-corner-tl ${isStarred ? 'is-pinned' : 'nc-corner-hover-only'}`}>
+          <div
+            className={`nc-corner-slot nc-corner-tl nc-corner-tl-group ${
+              isStarred || isBoardCover ? 'is-pinned' : ''
+            }`}
+          >
             <button
               type="button"
-              className={`nc-star-corner-btn nc-glass nodrag ${isStarred ? 'is-starred' : ''}`}
+              className={`nc-star-corner-btn nc-glass nodrag ${
+                isStarred ? 'is-starred' : 'nc-corner-hover-only'
+              }`}
               data-action="toggle-node-star"
               data-starred={isStarred ? 'true' : 'false'}
               aria-pressed={isStarred}
@@ -131,6 +141,26 @@ export function ImageNode({ id, data, selected }: NodeProps & { data: ImageNodeD
             >
               <Star size={13} fill={isStarred ? 'currentColor' : 'none'} />
             </button>
+            {coverFileRef && (
+              <button
+                type="button"
+                className={`nc-cover-corner-btn nc-glass nodrag ${
+                  isBoardCover ? 'is-cover' : 'nc-corner-hover-only'
+                }`}
+                data-action="set-node-board-cover"
+                data-is-cover={isBoardCover ? 'true' : 'false'}
+                aria-pressed={isBoardCover}
+                aria-label={isBoardCover ? '已是当前画板封面' : '设为画板封面'}
+                title={isBoardCover ? '当前已是画板封面' : '设为画板封面'}
+                onMouseDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void setBoardCover(coverFileRef);
+                }}
+              >
+                <Bookmark size={12.5} fill={isBoardCover ? 'currentColor' : 'none'} />
+              </button>
+            )}
           </div>
         )}
 

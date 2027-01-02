@@ -245,6 +245,7 @@ interface CanvasStoreState {
   boards: BoardSummary[];
   looseImagesCount: number;
   folderCoverBoardPath: string | null;
+  folderCoverBoardPaths: string[];
   activeBoard: BoardSummary | null;
   siblingBoards: BoardSummary[];
   projectsLoading: boolean;
@@ -341,14 +342,21 @@ interface CanvasStoreState {
   focusCanvasNode: (nodeId: string) => void;
   clearPendingFocusNode: () => void;
   openFolderInHub: (folderPath?: string) => Promise<void>;
-  createFolder: (name: string, parentPath?: string, baseDir?: string) => Promise<ActionResult>;
+  createFolder: (
+    name: string,
+    parentPath?: string,
+    baseDir?: string
+  ) => Promise<ActionResult & { createdPath?: string }>;
   createBoard: (name: string, parentPath?: string, baseDir?: string) => Promise<ActionResult>;
   importRoot: (dirPath?: string) => Promise<ActionResult & { alreadyExisted?: boolean }>;
   convertFolderToBoard: (dirPath?: string) => Promise<ActionResult>;
   openBoard: (boardPath: string, options?: { skipFlush?: boolean }) => Promise<void>;
   syncBoardFiles: () => Promise<void>;
   setBoardCover: (file: string) => Promise<void>;
-  setFolderCoverFromBoard: (boardPath: string) => Promise<void>;
+  setFolderCoverFromBoard: (
+    boardPath: string,
+    mode?: 'toggle' | 'add' | 'remove' | 'promote'
+  ) => Promise<void>;
   renameEntry: (entryPath: string, name: string) => Promise<ActionResult>;
   moveEntry: (
     sourcePath: string,
@@ -1184,6 +1192,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
   boards: [],
   looseImagesCount: 0,
   folderCoverBoardPath: null,
+  folderCoverBoardPaths: [],
   activeBoard: null,
   siblingBoards: [],
   projectsLoading: false,
@@ -1618,6 +1627,11 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       boards: payload.boards || [],
       looseImagesCount: payload.looseImagesCount || 0,
       folderCoverBoardPath: payload.folderCoverBoardPath ?? null,
+      folderCoverBoardPaths: Array.isArray(payload.folderCoverBoardPaths)
+        ? payload.folderCoverBoardPaths
+        : payload.folderCoverBoardPath
+          ? [payload.folderCoverBoardPath]
+          : [],
       config: payload.config,
       providers: payload.providers || [],
       runtimeInfo: payload.runtimeInfo,
@@ -1798,7 +1812,7 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
       );
       get().applyFsListPayload(payload);
       get().pushToast('success', `已创建文件夹「${payload.created?.name || name.trim()}」`);
-      return { ok: true };
+      return { ok: true, createdPath: payload.created?.path };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       get().pushToast('error', `新建文件夹失败: ${msg}`);
@@ -2034,16 +2048,30 @@ export const useCanvasStore = create<CanvasStoreState>((set, get) => ({
     }
   },
 
-  setFolderCoverFromBoard: async (boardPath) => {
+  setFolderCoverFromBoard: async (boardPath, mode = 'toggle') => {
     const cleanPath = String(boardPath || '').trim();
     if (!cleanPath) return;
     try {
       const payload = await desktopClient.request<
-        FsListPayload & { parentName?: string }
-      >('POST', '/api/fs/set-folder-cover', { boardPath: cleanPath });
+        FsListPayload & {
+          action?: 'added' | 'removed' | 'promoted';
+          replacedOldest?: boolean;
+          parentName?: string;
+          coverBoardPaths?: string[];
+        }
+      >('POST', '/api/fs/set-folder-cover', { boardPath: cleanPath, mode });
       get().applyFsListPayload(payload);
       const targetName = payload.parentName || '上一层文件夹';
-      get().pushToast('success', `已设为「${targetName}」的封面`);
+      const count = Array.isArray(payload.coverBoardPaths) ? payload.coverBoardPaths.length : 0;
+      if (payload.action === 'removed') {
+        get().pushToast('info', `已从「${targetName}」封面中移除（${count}/3）`);
+      } else if (payload.action === 'promoted') {
+        get().pushToast('success', `已设为「${targetName}」首张封面（${count}/3）`);
+      } else if (payload.replacedOldest) {
+        get().pushToast('success', `已设为「${targetName}」封面，已替换最早一项（${count}/3）`);
+      } else {
+        get().pushToast('success', `已设为「${targetName}」封面（${count}/3）`);
+      }
     } catch (err) {
       get().pushToast('error', `设置文件夹封面失败: ${err instanceof Error ? err.message : String(err)}`);
     }

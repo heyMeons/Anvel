@@ -2,19 +2,19 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useRef,
   useState,
   type DragEvent as ReactDragEvent,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import {
+  Bookmark,
   Check,
   ChevronRight,
   Edit3,
-  Folder,
   FolderInput,
   FolderOpen,
-  FolderPlus,
   Image as ImageIcon,
   Layers,
   Loader2,
@@ -41,30 +41,11 @@ import {
 } from '../lib/entry-dnd';
 import { formatShortcut } from '../lib/shortcuts';
 import { useCanvasStore } from '../store/canvas-store';
-import type { BoardSummary, FolderSummary } from '../types';
-import {
-  GlassFolderCard,
-  hashString,
-  type ArtPreset,
-  type FolderFile,
-} from './GlassFolderCard';
+import type { BoardSummary, FolderPreviewItem, FolderSummary } from '../types';
+import { FolderCreateCard } from './FolderCreateCard';
+import { GlassFolderCard } from './GlassFolderCard';
 import { AnvelMark } from './MeonMark';
 import { MoveEntryModal } from './MoveEntryModal';
-
-const FOLDER_ART_CYCLE_LIGHT: readonly (ArtPreset | 'none')[] = [
-  'aurora',
-  'none',
-  'dusk',
-  'verdant',
-  'ember',
-];
-const FOLDER_ART_CYCLE_DARK: readonly (ArtPreset | 'none')[] = [
-  'ember',
-  'dusk',
-  'aurora',
-  'verdant',
-  'none',
-];
 
 type EntrySummary = FolderSummary | BoardSummary;
 
@@ -105,7 +86,7 @@ function CoverImage({ src, alt, className }: { src: string; alt: string; classNa
   if (failed) {
     return (
       <div className="mc-project-cover-empty">
-        <ImageIcon size={18} strokeWidth={1.5} />
+        <ImageIcon size={20} strokeWidth={1.5} />
       </div>
     );
   }
@@ -117,12 +98,33 @@ function BoardCover({ board }: { board: BoardSummary }) {
   if (!board.coverUrl) {
     return (
       <div className="mc-project-cover-empty">
-        <ImageIcon size={24} strokeWidth={1.4} />
+        <Layers size={22} strokeWidth={1.4} />
       </div>
     );
   }
 
   return <CoverImage src={board.coverUrl} alt={board.name} className="mc-project-cover-img" />;
+}
+
+function buildFolderMetaText(folder: FolderSummary): string {
+  const parts: string[] = [];
+  if (folder.folderCount > 0) parts.push(`${folder.folderCount} 文件夹`);
+  if (folder.boardCount > 0) parts.push(`${folder.boardCount} 画板`);
+  if (folder.looseImageCount > 0) parts.push(`${folder.looseImageCount} 图`);
+  if (parts.length === 0) return '空文件夹';
+  return parts.join(' · ');
+}
+
+function resolveFolderPreviews(folder: FolderSummary): FolderPreviewItem[] {
+  if (Array.isArray(folder.coverPreviews) && folder.coverPreviews.length > 0) {
+    return folder.coverPreviews.slice(0, 3);
+  }
+  return (folder.previewUrls || []).slice(0, 3).map((url, idx) => ({
+    kind: 'image' as const,
+    path: `${folder.path}#${idx}`,
+    name: `${folder.name} #${idx + 1}`,
+    coverUrl: url,
+  }));
 }
 
 export function ProjectHub() {
@@ -132,7 +134,7 @@ export function ProjectHub() {
   const folders = useCanvasStore((s) => s.folders);
   const boards = useCanvasStore((s) => s.boards);
   const looseImagesCount = useCanvasStore((s) => s.looseImagesCount);
-  const folderCoverBoardPath = useCanvasStore((s) => s.folderCoverBoardPath);
+  const folderCoverBoardPaths = useCanvasStore((s) => s.folderCoverBoardPaths);
   const projectsLoading = useCanvasStore((s) => s.projectsLoading);
   const providers = useCanvasStore((s) => s.providers);
   const updateState = useCanvasStore((s) => s.updateState);
@@ -158,19 +160,21 @@ export function ProjectHub() {
   const toggleTheme = useCanvasStore((s) => s.toggleTheme);
   const toggleFullscreen = useCanvasStore((s) => s.toggleFullscreen);
 
-  const [modalMode, setModalMode] = useState<
-    'create-root' | 'create-folder' | 'create-board' | 'import-root' | 'rename' | 'delete' | null
-  >(null);
-  const [rootKind, setRootKind] = useState<'folder' | 'board'>('folder');
-  const [baseDirDraft, setBaseDirDraft] = useState('');
+  const hubBodyRef = useRef<HTMLElement | null>(null);
+
+  const [inlineCreateOpen, setInlineCreateOpen] = useState(false);
+  const [recentlyCreatedPath, setRecentlyCreatedPath] = useState<string | null>(null);
+  const [modalMode, setModalMode] = useState<'create-board' | 'import-root' | 'rename' | 'delete' | null>(
+    null
+  );
   const [importPathDraft, setImportPathDraft] = useState('');
   const [deleteFromDisk, setDeleteFromDisk] = useState(false);
   const [targetEntry, setTargetEntry] = useState<EntrySummary | null>(null);
   const [nameInput, setNameInput] = useState('');
   const [modalError, setModalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
-  const [boardContextMenu, setBoardContextMenu] = useState<{
-    board: BoardSummary;
+  const [contextMenu, setContextMenu] = useState<{
+    entry: EntrySummary;
     screenX: number;
     screenY: number;
   } | null>(null);
@@ -188,14 +192,27 @@ export function ProjectHub() {
     setDropTargetPath(null);
   }, []);
 
+  // Reset inline creation when switching directories
   useEffect(() => {
-    if (!boardContextMenu) return;
-    const close = () => setBoardContextMenu(null);
+    setInlineCreateOpen(false);
+    setContextMenu(null);
+  }, [currentDirPath]);
+
+  // Clear just-created entrance highlight after animation finishes
+  useEffect(() => {
+    if (!recentlyCreatedPath) return;
+    const t = window.setTimeout(() => setRecentlyCreatedPath(null), 900);
+    return () => window.clearTimeout(t);
+  }, [recentlyCreatedPath]);
+
+  useEffect(() => {
+    if (!contextMenu) return;
+    const close = () => setContextMenu(null);
     const onKeyDown = (e: globalThis.KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        setBoardContextMenu(null);
+        setContextMenu(null);
       }
     };
     window.addEventListener('click', close);
@@ -206,7 +223,7 @@ export function ProjectHub() {
       window.removeEventListener('scroll', close, true);
       window.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [boardContextMenu]);
+  }, [contextMenu]);
 
   useEffect(() => {
     if (!modalMode) return;
@@ -227,23 +244,20 @@ export function ProjectHub() {
   const siblingEntries: EntrySummary[] = [...folders, ...boards];
 
   const isRoot = !currentDirPath;
-  const normalizedBaseDir = (baseDirDraft.trim() || workspaceDir).replace(/[\\/]+$/, '');
+  const rootParentDirs = isRoot
+    ? new Set(
+        folders.map((f) => parentDirOfAbs(f.dirPath).replace(/[\\/]+$/, '').toLowerCase())
+      )
+    : new Set<string>();
+  const showFolderSubmeta = isRoot && rootParentDirs.size > 1;
   const isDuplicateName =
     Boolean(trimmedName) &&
-    (modalMode === 'create-folder' || modalMode === 'create-board' || modalMode === 'rename'
-      ? siblingEntries.some(
-          (item) =>
-            item.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
-            (modalMode !== 'rename' || item.path !== targetEntry?.path)
-        )
-      : modalMode === 'create-root'
-        ? siblingEntries.some(
-            (item) =>
-              item.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
-              parentDirOfAbs(item.dirPath).replace(/[\\/]+$/, '').toLowerCase() ===
-                normalizedBaseDir.toLowerCase()
-          )
-        : false);
+    (modalMode === 'create-board' || modalMode === 'rename') &&
+    siblingEntries.some(
+      (item) =>
+        item.name.trim().toLowerCase() === trimmedName.toLowerCase() &&
+        (modalMode !== 'rename' || item.path !== targetEntry?.path)
+    );
 
   const resolvedCurrentAbs = isRoot
     ? workspaceDir
@@ -261,7 +275,9 @@ export function ProjectHub() {
   const hasFolders = folders.length > 0;
   const hasBoards = boards.length > 0;
   const hasItems = hasFolders || hasBoards;
+  const showFolderCreateSlot = isRoot || !hasItems || hasFolders || inlineCreateOpen;
   const settingsShortcut = formatShortcut(['mod', ',']);
+  const explicitCoverCount = folderCoverBoardPaths.length;
 
   const countWorkingUnderPath = (prefixPath: string) => {
     let total = 0;
@@ -276,20 +292,24 @@ export function ProjectHub() {
     return total;
   };
 
-  const openCreateRootModal = (defaultKind: 'folder' | 'board' = 'folder') => {
-    setTargetEntry(null);
-    setModalError(null);
-    setRootKind(defaultKind);
-    setBaseDirDraft(workspaceDir);
-    setNameInput(defaultKind === 'board' ? `画板 ${boards.length + 1}` : `项目 ${folders.length + 1}`);
-    setModalMode('create-root');
-  };
+  const openEntryMenu = useCallback(
+    (entry: EntrySummary, anchor: { screenX: number; screenY: number }, alignRight = false) => {
+      const menuW = 212;
+      const menuH = 264;
+      const rawX = alignRight ? anchor.screenX - menuW : anchor.screenX;
+      const screenX = Math.max(12, Math.min(rawX, window.innerWidth - menuW - 12));
+      const screenY = Math.max(12, Math.min(anchor.screenY, window.innerHeight - menuH - 12));
+      setContextMenu({ entry, screenX, screenY });
+    },
+    []
+  );
 
-  const openCreateFolderModal = () => {
-    setTargetEntry(null);
-    setModalError(null);
-    setNameInput(`子文件夹 ${folders.length + 1}`);
-    setModalMode('create-folder');
+  const triggerInlineCreateFolder = () => {
+    setInlineCreateOpen(true);
+    window.requestAnimationFrame(() => {
+      const el = hubBodyRef.current?.querySelector<HTMLElement>('[data-testid="folder-create-card"]');
+      el?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    });
   };
 
   const openCreateBoardModal = () => {
@@ -307,18 +327,6 @@ export function ProjectHub() {
     setModalError(null);
     setImportPathDraft('');
     setModalMode('import-root');
-  };
-
-  const handlePickBaseDir = async () => {
-    if (!desktopClient.isElectron) return;
-    const picked = await desktopClient.pickDirectory({
-      title: '选择项目保存位置',
-      defaultPath: baseDirDraft.trim() || workspaceDir || undefined,
-    });
-    if (picked) {
-      setBaseDirDraft(picked);
-      if (modalError) setModalError(null);
-    }
   };
 
   const openRenameModal = (entry: EntrySummary) => {
@@ -342,25 +350,7 @@ export function ProjectHub() {
     if (submitting) return;
     setModalError(null);
 
-    if (modalMode === 'create-root') {
-      if (!trimmedName) {
-        setModalError(rootKind === 'board' ? '请输入画板名称' : '请输入项目文件夹名称');
-        return;
-      }
-      if (isDuplicateName) {
-        setModalError('该保存位置下已存在同名项，请换一个名称');
-        return;
-      }
-      setSubmitting(true);
-      const targetBase = baseDirDraft.trim() || undefined;
-      const res =
-        rootKind === 'board'
-          ? await createBoard(trimmedName, '', targetBase)
-          : await createFolder(trimmedName, '', targetBase);
-      setSubmitting(false);
-      if (res.ok) setModalMode(null);
-      else setModalError(res.error || '新建失败');
-    } else if (modalMode === 'import-root') {
+    if (modalMode === 'import-root') {
       const cleanPath = importPathDraft.trim();
       if (!cleanPath) {
         setModalError('请输入本地文件夹路径');
@@ -371,20 +361,6 @@ export function ProjectHub() {
       setSubmitting(false);
       if (res.ok) setModalMode(null);
       else setModalError(res.error || '导入失败');
-    } else if (modalMode === 'create-folder') {
-      if (!trimmedName) {
-        setModalError('请输入文件夹名称');
-        return;
-      }
-      if (isDuplicateName) {
-        setModalError('当前目录已存在同名项，请换一个名称');
-        return;
-      }
-      setSubmitting(true);
-      const res = await createFolder(trimmedName, currentDirPath);
-      setSubmitting(false);
-      if (res.ok) setModalMode(null);
-      else setModalError(res.error || '新建文件夹失败');
     } else if (modalMode === 'create-board') {
       if (!trimmedName) {
         setModalError('请输入画板名称');
@@ -424,72 +400,35 @@ export function ProjectHub() {
 
   const renderFolderCard = (folder: FolderSummary) => {
     const entryIsRoot = Boolean(folder.isRoot || isRoot);
-    const previews = (folder.previewUrls || []).slice(0, 4);
-    const coverUrl = folder.coverUrl || previews[0] || undefined;
-    const orderedPreviews = coverUrl
-      ? [...previews.filter((u) => u !== coverUrl), coverUrl]
-      : previews;
-    const seed = (hashString(folder.path || folder.name) % 97) + 1;
-    const cycle = theme === 'light' ? FOLDER_ART_CYCLE_LIGHT : FOLDER_ART_CYCLE_DARK;
-    const art = cycle[hashString(folder.name) % cycle.length];
-
-    const files: FolderFile[] =
-      orderedPreviews.length > 0
-        ? orderedPreviews.map((url, idx) => ({
-            name: `${folder.name} #${idx + 1}`,
-            image: url,
-          }))
-        : [
-            ...(folder.boardCount > 0
-              ? [{ name: `${folder.boardCount} 个画板`, meta: '画板' }]
-              : []),
-            ...(folder.folderCount > 0
-              ? [{ name: `${folder.folderCount} 个子文件夹`, meta: '目录' }]
-              : []),
-            ...(folder.boardCount === 0 && folder.folderCount === 0
-              ? [{ name: '空文件夹', meta: '点击进入' }]
-              : []),
-          ];
-
-    const statsParts: string[] = [];
-    if (folder.folderCount > 0) statsParts.push(`${folder.folderCount} 文件夹`);
-    if (folder.boardCount > 0) statsParts.push(`${folder.boardCount} 画板`);
-    if (folder.looseImageCount > 0) statsParts.push(`${folder.looseImageCount} 图`);
-    const metaText =
-      statsParts.length > 0
-        ? `${statsParts.join(' · ')} · ${formatRelativeTime(folder.updatedAt)}`
-        : `空文件夹 · ${formatRelativeTime(folder.updatedAt)}`;
-
     const workingCount = countWorkingUnderPath(folder.path);
     const isDraggingThis = draggingEntry?.path === folder.path;
     const isDropTargetThis = dropTargetPath === folder.path;
+    const isMenuOpen = contextMenu?.entry.path === folder.path;
 
     return (
       <GlassFolderCard
         key={`folder:${folder.path}`}
         folderPath={folder.path}
         label={folder.name}
-        meta={metaText}
-        submeta={entryIsRoot ? compactLocation(folder.dirPath) : undefined}
-        submetaTitle={entryIsRoot ? folder.dirPath : undefined}
+        meta={buildFolderMetaText(folder)}
+        submeta={showFolderSubmeta ? compactLocation(folder.dirPath) : undefined}
+        submetaTitle={showFolderSubmeta ? folder.dirPath : undefined}
         tone={theme}
-        art={coverUrl ? 'none' : art}
-        image={coverUrl}
-        seed={seed}
-        files={files}
-        action="more"
+        previews={resolveFolderPreviews(folder)}
         pinned={Boolean(entryIsRoot && folder.pinned)}
         onTogglePin={entryIsRoot ? () => void togglePinRoot(folder.path) : undefined}
         workingCount={workingCount}
-        draggable={!modalMode && !moveModalSource}
+        justCreated={recentlyCreatedPath === folder.path}
+        menuOpen={isMenuOpen}
+        draggable={!modalMode && !moveModalSource && !inlineCreateOpen}
         isDragging={isDraggingThis}
         isDropTarget={isDropTargetThis}
         onDragStart={(e) => {
-          if (modalMode || moveModalSource) {
+          if (modalMode || moveModalSource || inlineCreateOpen) {
             e.preventDefault();
             return;
           }
-          setBoardContextMenu(null);
+          setContextMenu(null);
           const entry: DraggedWorkspaceEntry = {
             path: folder.path,
             kind: 'folder',
@@ -525,35 +464,13 @@ export function ProjectHub() {
             void moveEntry(dragged.path, folder.path);
           }
         }}
-        width={276}
-        appear={false}
         onOpen={() => void listDir(folder.path)}
-        menu={[
-          { label: '打开文件夹', onSelect: () => void listDir(folder.path) },
-          ...(entryIsRoot
-            ? [
-                {
-                  label: folder.pinned ? '取消置顶' : '置顶到最顶部',
-                  onSelect: () => void togglePinRoot(folder.path),
-                },
-              ]
-            : []),
-          {
-            label: '移动到…',
-            onSelect: () =>
-              setMoveModalSource({ path: folder.path, name: folder.name, kind: 'folder' }),
-          },
-          {
-            label: desktopClient.platform === 'darwin' ? '在访达中显示' : '打开本地目录',
-            onSelect: () => void openInFileManager(folder.dirPath),
-          },
-          { label: '重命名', onSelect: () => openRenameModal(folder) },
-          {
-            label: entryIsRoot ? '从列表移除 / 删除' : '删除文件夹',
-            danger: true,
-            onSelect: () => openDeleteModal(folder),
-          },
-        ]}
+        onOpenMenu={(anchor) => openEntryMenu(folder, anchor, true)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          openEntryMenu(folder, { screenX: e.clientX, screenY: e.clientY }, false);
+        }}
       />
     );
   };
@@ -561,33 +478,34 @@ export function ProjectHub() {
   const handleBoardContextMenu = (e: ReactMouseEvent<HTMLElement>, board: BoardSummary) => {
     e.preventDefault();
     e.stopPropagation();
-    const menuW = 208;
-    const menuH = 220;
-    const screenX = Math.max(12, Math.min(e.clientX, window.innerWidth - menuW - 12));
-    const screenY = Math.max(12, Math.min(e.clientY, window.innerHeight - menuH - 12));
-    setBoardContextMenu({ board, screenX, screenY });
+    openEntryMenu(board, { screenX: e.clientX, screenY: e.clientY }, false);
   };
 
   const renderBoardCard = (board: BoardSummary) => {
     const entryIsRoot = Boolean(board.isRoot || isRoot);
-    const isParentFolderCover = Boolean(!entryIsRoot && folderCoverBoardPath === board.path);
+    const coverSlotIndex = !entryIsRoot ? folderCoverBoardPaths.indexOf(board.path) : -1;
+    const isParentFolderCover = coverSlotIndex >= 0;
+    const canToggleFolderCover = !entryIsRoot && Boolean(currentDirPath);
+    const hasBoardCover = Boolean(board.coverUrl);
     const boardAct = boardActivities[board.path];
     const isWorking = Boolean(boardAct && boardAct.totalActive > 0);
     const isDraggingThis = draggingEntry?.path === board.path;
+
     return (
       <article
         key={`board:${board.path}`}
         className={`mc-project-card ${board.pinned ? 'is-pinned' : ''} ${
-          isDraggingThis ? 'is-dragging' : ''
-        }`}
-        draggable={!modalMode && !moveModalSource}
+          isParentFolderCover ? 'is-folder-cover' : ''
+        } ${isDraggingThis ? 'is-dragging' : ''}`}
+        draggable={!modalMode && !moveModalSource && !inlineCreateOpen}
         data-board-path={board.path}
+        data-folder-cover-slot={isParentFolderCover ? String(coverSlotIndex + 1) : undefined}
         onDragStart={(e: ReactDragEvent<HTMLElement>) => {
-          if (modalMode || moveModalSource) {
+          if (modalMode || moveModalSource || inlineCreateOpen) {
             e.preventDefault();
             return;
           }
-          setBoardContextMenu(null);
+          setContextMenu(null);
           const entry: DraggedWorkspaceEntry = {
             path: board.path,
             kind: 'board',
@@ -603,16 +521,21 @@ export function ProjectHub() {
         <div className="mc-project-cover">
           <BoardCover board={board} />
 
-          <div className="mc-entry-badges-left">
-            <span className="mc-entry-kind-badge is-board">
-              <Layers size={11} /> {isParentFolderCover ? '画板 · 封面' : '画板'}
-            </span>
-            {isWorking && (
-              <span className="mc-entry-working-badge">
-                <Loader2 size={10} className="nc-spin" /> 工作中 · {boardAct!.totalActive}
-              </span>
-            )}
-          </div>
+          {(isParentFolderCover || isWorking) && (
+            <div className="mc-entry-badges-left">
+              {isParentFolderCover && (
+                <span className="mc-entry-cover-badge" data-testid="board-folder-cover-badge">
+                  <Bookmark size={10.5} fill="currentColor" />
+                  <span>封面 {coverSlotIndex + 1}</span>
+                </span>
+              )}
+              {isWorking && (
+                <span className="mc-entry-working-badge">
+                  <Loader2 size={10} className="nc-spin" /> 工作中 · {boardAct!.totalActive}
+                </span>
+              )}
+            </div>
+          )}
 
           {entryIsRoot && (
             <button
@@ -632,6 +555,26 @@ export function ProjectHub() {
           )}
 
           <div className="mc-project-card-tools" onClick={(e) => e.stopPropagation()}>
+            {canToggleFolderCover && (
+              <button
+                type="button"
+                className={`mc-card-icon-btn nc-tip ${isParentFolderCover ? 'is-active' : ''}`}
+                data-action="board-toggle-folder-cover"
+                data-tip={
+                  isParentFolderCover
+                    ? `取消文件夹封面（第 ${coverSlotIndex + 1} 张）`
+                    : !hasBoardCover
+                      ? '暂无图片，无法设为封面'
+                      : `设为文件夹封面（已选 ${explicitCoverCount}/3）`
+                }
+                disabled={!isParentFolderCover && !hasBoardCover}
+                aria-label={isParentFolderCover ? '取消文件夹封面' : '设为文件夹封面'}
+                aria-pressed={isParentFolderCover}
+                onClick={() => void setFolderCoverFromBoard(board.path, 'toggle')}
+              >
+                <Bookmark size={13} fill={isParentFolderCover ? 'currentColor' : 'none'} />
+              </button>
+            )}
             <button
               type="button"
               className="mc-card-icon-btn nc-tip"
@@ -668,11 +611,15 @@ export function ProjectHub() {
           </h2>
           <div className="mc-project-stats">
             <span>
-              {board.nodeCount} 节点 · {board.imageCount} 图片 · {board.promptCount} 提示词
+              {board.imageCount > 0
+                ? `${board.imageCount} 图 · ${board.nodeCount} 节点`
+                : board.nodeCount > 0
+                  ? `${board.nodeCount} 节点`
+                  : '空白画板'}
             </span>
             <span>{formatRelativeTime(board.updatedAt)}</span>
           </div>
-          {entryIsRoot && (
+          {showFolderSubmeta && (
             <div className="mc-project-location" title={board.dirPath}>
               {compactLocation(board.dirPath)}
             </div>
@@ -682,6 +629,23 @@ export function ProjectHub() {
     );
   };
 
+  const renderInlineCreateCard = () => (
+    <FolderCreateCard
+      tone={theme}
+      open={inlineCreateOpen}
+      onOpenChange={setInlineCreateOpen}
+      existingNames={siblingEntries.map((item) => item.name)}
+      allowPickBaseDir={isRoot}
+      defaultBaseDir={workspaceDir}
+      label="新建文件夹"
+      placeholder="输入文件夹名称"
+      onSubmit={(name, baseDir) => createFolder(name, currentDirPath, baseDir)}
+      onCreated={(createdPath) => {
+        if (createdPath) setRecentlyCreatedPath(createdPath);
+      }}
+    />
+  );
+
   const canOpenCurrentDir = Boolean(resolvedCurrentAbs);
 
   return (
@@ -689,7 +653,7 @@ export function ProjectHub() {
       <header className="mc-hub-header">
         <div className="mc-hub-brand-group">
           <div className="mc-hub-brand">
-            <AnvelMark size={22} />
+            <AnvelMark size={20} />
             <span>Anvel</span>
           </div>
 
@@ -757,7 +721,7 @@ export function ProjectHub() {
         <div className="mc-hub-actions">
           <button
             type="button"
-            className={`mc-cli-pill ${connectedCount === 0 ? 'needs-setup' : ''}`}
+            className={`mc-cli-pill mc-cli-status-inline ${connectedCount === 0 ? 'needs-setup' : ''}`}
             onClick={() => openSettingsTab('cli')}
           >
             <span
@@ -776,53 +740,40 @@ export function ProjectHub() {
                 ? `已接入 ${connectedCount} 个 CLI`
                 : installedCount > 0
                   ? `检测到 ${installedCount} 个 CLI`
-                  : '一键接入 CLI'}
+                  : '接入 CLI'}
             </span>
           </button>
 
-          {hasItems && (
-            <>
-              {isRoot ? (
-                <>
-                  <button
-                    type="button"
-                    className="mc-secondary-btn mc-hub-create-btn"
-                    onClick={() => void handleImportClick()}
-                  >
-                    <FolderInput size={14} />
-                    <span>导入文件夹</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mc-primary-btn mc-hub-create-btn"
-                    onClick={() => openCreateRootModal('folder')}
-                  >
-                    <Plus size={14} />
-                    <span>新建项目</span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="mc-secondary-btn mc-hub-create-btn"
-                    onClick={openCreateFolderModal}
-                  >
-                    <FolderPlus size={14} />
-                    <span>新建子文件夹</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mc-primary-btn mc-hub-create-btn"
-                    onClick={openCreateBoardModal}
-                  >
-                    <Plus size={14} />
-                    <span>新建画板</span>
-                  </button>
-                </>
-              )}
-            </>
-          )}
+          {isRoot ? (
+            <button
+              type="button"
+              className="mc-secondary-btn mc-hub-create-btn"
+              onClick={() => void handleImportClick()}
+            >
+              <FolderInput size={14} />
+              <span>导入</span>
+            </button>
+          ) : !showFolderCreateSlot ? (
+            <button
+              type="button"
+              className="mc-secondary-btn mc-hub-create-btn"
+              data-action="header-new-folder"
+              onClick={triggerInlineCreateFolder}
+            >
+              <Plus size={14} />
+              <span>新建文件夹</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            className="mc-primary-btn mc-hub-create-btn"
+            data-action="header-new-board"
+            onClick={openCreateBoardModal}
+          >
+            <Plus size={14} />
+            <span>新建画板</span>
+          </button>
 
           <div className="mc-shell-inline-controls nc-glass">
             <button
@@ -885,7 +836,7 @@ export function ProjectHub() {
         </div>
       </header>
 
-      <main className={`mc-hub-body ${!hasItems && looseImagesCount === 0 ? 'is-empty' : ''}`}>
+      <main ref={hubBodyRef} className="mc-hub-body">
         {looseImagesCount > 0 && !isRoot && (
           <div className="mc-loose-banner">
             <span className="mc-loose-banner-text">
@@ -900,7 +851,7 @@ export function ProjectHub() {
               style={{ height: 28, fontSize: 12 }}
               onClick={() => void convertFolderToBoard(currentDirPath)}
             >
-              <Layers size={13} /> 将此文件夹转为画板（导入 {looseImagesCount} 张图）
+              <Layers size={13} /> 转为画板（导入 {looseImagesCount} 张图）
             </button>
           </div>
         )}
@@ -911,74 +862,63 @@ export function ProjectHub() {
             <span>正在读取本地目录…</span>
           </div>
         ) : !hasItems ? (
-          <section className="mc-hub-empty">
-            <div className="mc-hub-empty-btns">
-              {isRoot ? (
-                <>
+          <div className="mc-hub-sections">
+            <section className="mc-hub-empty-stage" aria-label="开始创建">
+              <div className="mc-folder-grid mc-folder-grid-empty">
+                {renderInlineCreateCard()}
+              </div>
+              <div className="mc-hub-empty-links">
+                {isRoot ? (
+                  <>
+                    <button
+                      type="button"
+                      className="mc-hub-empty-link"
+                      onClick={() => void handleImportClick()}
+                    >
+                      导入已有文件夹
+                    </button>
+                    <span className="mc-hub-empty-dot" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      className="mc-hub-empty-link"
+                      onClick={openCreateBoardModal}
+                    >
+                      新建空白画板
+                    </button>
+                    <span className="mc-hub-empty-dot" aria-hidden="true">·</span>
+                    <button
+                      type="button"
+                      className="mc-hub-empty-link"
+                      onClick={() => void changeWorkspaceDir()}
+                    >
+                      切换默认工作目录
+                    </button>
+                  </>
+                ) : (
                   <button
                     type="button"
-                    className="mc-primary-btn mc-hub-empty-cta"
-                    onClick={() => openCreateRootModal('folder')}
-                  >
-                    <FolderPlus size={16} />
-                    <span>新建项目</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="mc-secondary-btn mc-hub-empty-cta"
-                    onClick={() => void handleImportClick()}
-                  >
-                    <FolderInput size={16} />
-                    <span>导入已有文件夹</span>
-                  </button>
-                </>
-              ) : (
-                <>
-                  <button
-                    type="button"
-                    className="mc-primary-btn mc-hub-empty-cta"
+                    className="mc-hub-empty-link"
                     onClick={openCreateBoardModal}
                   >
-                    <Plus size={16} />
-                    <span>新建画板</span>
+                    直接在此新建画板
                   </button>
-                  <button
-                    type="button"
-                    className="mc-secondary-btn mc-hub-empty-cta"
-                    onClick={openCreateFolderModal}
-                  >
-                    <FolderPlus size={16} />
-                    <span>新建子文件夹</span>
-                  </button>
-                </>
-              )}
-            </div>
-            <p className="mc-hub-empty-note">
-              {isRoot
-                ? '可任选本地位置新建项目，或零拷贝导入他人分享的文件夹（清单保存在 projects.json）'
-                : '可在此文件夹内继续新建子文件夹或画板，或直接放入图片转为画板'}
-            </p>
-            {isRoot && (
-              <button
-                type="button"
-                className="mc-hub-empty-link"
-                onClick={() => void changeWorkspaceDir()}
-              >
-                切换默认工作目录
-              </button>
-            )}
-          </section>
+                )}
+              </div>
+            </section>
+          </div>
         ) : (
           <div className="mc-hub-sections">
             {isRoot && pinnedCount > 0 && (
               <section
-                aria-label="已置顶项目"
+                aria-label="已置顶"
                 className="mc-hub-pinned-section"
                 data-testid="hub-pinned-section"
               >
-                <div className="mc-hub-section-label is-pinned">
-                  <span>已置顶</span>
-                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>{pinnedCount}</span>
+                <div className="mc-hub-section-head">
+                  <div className="mc-hub-section-label is-pinned">
+                    <span>已置顶</span>
+                    <span className="mc-hub-section-count">{pinnedCount}</span>
+                  </div>
                 </div>
                 {pinnedFolders.length > 0 && (
                   <div className="mc-folder-grid">{pinnedFolders.map(renderFolderCard)}</div>
@@ -986,7 +926,7 @@ export function ProjectHub() {
                 {pinnedBoards.length > 0 && (
                   <div
                     className="mc-project-grid"
-                    style={pinnedFolders.length > 0 ? { marginTop: 22 } : undefined}
+                    style={pinnedFolders.length > 0 ? { marginTop: 24 } : undefined}
                   >
                     {pinnedBoards.map(renderBoardCard)}
                   </div>
@@ -994,30 +934,38 @@ export function ProjectHub() {
               </section>
             )}
 
-            {regularFolders.length > 0 && (
+            {showFolderCreateSlot && (
               <section aria-label="文件夹列表" data-testid="hub-folders-section">
-                {(regularBoards.length > 0 || pinnedCount > 0) && (
-                  <div className="mc-hub-section-label">
-                    <span>{pinnedCount > 0 ? '其他文件夹' : '文件夹'}</span>
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      {regularFolders.length}
-                    </span>
+                {(hasBoards || pinnedCount > 0) && (
+                  <div className="mc-hub-section-head">
+                    <div className="mc-hub-section-label">
+                      <span>{pinnedCount > 0 ? '其他文件夹' : '文件夹'}</span>
+                      {regularFolders.length > 0 && (
+                        <span className="mc-hub-section-count">{regularFolders.length}</span>
+                      )}
+                    </div>
                   </div>
                 )}
-                <div className="mc-folder-grid">{regularFolders.map(renderFolderCard)}</div>
+                <div className="mc-folder-grid">
+                  {renderInlineCreateCard()}
+                  {regularFolders.map(renderFolderCard)}
+                </div>
               </section>
             )}
 
             {regularBoards.length > 0 && (
               <section aria-label="画板列表" data-testid="hub-boards-section">
-                {(regularFolders.length > 0 || pinnedCount > 0) && (
+                <div className="mc-hub-section-head">
                   <div className="mc-hub-section-label">
                     <span>{pinnedCount > 0 ? '其他画板' : '画板'}</span>
-                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                      {regularBoards.length}
-                    </span>
+                    <span className="mc-hub-section-count">{regularBoards.length}</span>
                   </div>
-                )}
+                  {!isRoot && explicitCoverCount > 0 && (
+                    <span className="mc-hub-cover-summary" data-testid="folder-cover-count-summary">
+                      已选 {explicitCoverCount}/3 个文件夹封面
+                    </span>
+                  )}
+                </div>
                 <div className="mc-project-grid">{regularBoards.map(renderBoardCard)}</div>
               </section>
             )}
@@ -1025,16 +973,100 @@ export function ProjectHub() {
         )}
       </main>
 
-      {boardContextMenu && (() => {
-        const targetBoard = boardContextMenu.board;
-        const entryIsRoot = Boolean(targetBoard.isRoot || isRoot);
+      {contextMenu && (() => {
+        const entry = contextMenu.entry;
+        const entryIsRoot = Boolean(entry.isRoot || isRoot);
+        if (entry.kind === 'folder') {
+          return (
+            <div
+              className="nc-context-menu nc-glass"
+              style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
+              onClick={(e) => e.stopPropagation()}
+              onContextMenu={(e) => e.preventDefault()}
+            >
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  void listDir(entry.path);
+                }}
+              >
+                <span className="nc-context-item-main">打开文件夹</span>
+              </button>
+              {entryIsRoot && (
+                <button
+                  type="button"
+                  className="nc-context-item"
+                  onClick={() => {
+                    setContextMenu(null);
+                    void togglePinRoot(entry.path);
+                  }}
+                >
+                  <span className="nc-context-item-main">
+                    {entry.pinned ? '取消置顶' : '置顶到最顶部'}
+                  </span>
+                </button>
+              )}
+              <div className="nc-context-sep" />
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  setMoveModalSource({ path: entry.path, name: entry.name, kind: 'folder' });
+                }}
+              >
+                <span className="nc-context-item-main">移动到…</span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  void openInFileManager(entry.dirPath);
+                }}
+              >
+                <span className="nc-context-item-main">
+                  {desktopClient.platform === 'darwin' ? '在访达中显示' : '打开本地目录'}
+                </span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item"
+                onClick={() => {
+                  setContextMenu(null);
+                  openRenameModal(entry);
+                }}
+              >
+                <span className="nc-context-item-main">重命名</span>
+              </button>
+              <button
+                type="button"
+                className="nc-context-item is-danger"
+                onClick={() => {
+                  setContextMenu(null);
+                  openDeleteModal(entry);
+                }}
+              >
+                <span className="nc-context-item-main">
+                  {entryIsRoot ? '从列表移除 / 删除' : '删除文件夹'}
+                </span>
+              </button>
+            </div>
+          );
+        }
+
+        const targetBoard = entry;
         const canSetFolderCover = !entryIsRoot && Boolean(currentDirPath);
         const hasBoardCover = Boolean(targetBoard.coverUrl);
-        const isCurrentFolderCover = folderCoverBoardPath === targetBoard.path;
+        const coverSlotIndex = folderCoverBoardPaths.indexOf(targetBoard.path);
+        const isCurrentFolderCover = coverSlotIndex >= 0;
+
         return (
           <div
             className="nc-context-menu nc-glass"
-            style={{ left: boardContextMenu.screenX, top: boardContextMenu.screenY }}
+            style={{ left: contextMenu.screenX, top: contextMenu.screenY }}
             onClick={(e) => e.stopPropagation()}
             onContextMenu={(e) => e.preventDefault()}
           >
@@ -1042,7 +1074,7 @@ export function ProjectHub() {
               type="button"
               className="nc-context-item"
               onClick={() => {
-                setBoardContextMenu(null);
+                setContextMenu(null);
                 void openBoard(targetBoard.path);
               }}
             >
@@ -1054,7 +1086,7 @@ export function ProjectHub() {
                 type="button"
                 className="nc-context-item"
                 onClick={() => {
-                  setBoardContextMenu(null);
+                  setContextMenu(null);
                   void togglePinRoot(targetBoard.path);
                 }}
               >
@@ -1065,23 +1097,43 @@ export function ProjectHub() {
             )}
 
             {canSetFolderCover && (
-              <button
-                type="button"
-                className="nc-context-item"
-                data-action="set-folder-cover"
-                disabled={!hasBoardCover}
-                onClick={() => {
-                  setBoardContextMenu(null);
-                  void setFolderCoverFromBoard(targetBoard.path);
-                }}
-              >
-                <span className="nc-context-item-main">设为封面</span>
-                {isCurrentFolderCover ? (
-                  <span className="nc-context-shortcut">当前封面</span>
-                ) : !hasBoardCover ? (
-                  <span className="nc-context-shortcut">暂无图片</span>
-                ) : null}
-              </button>
+              <>
+                <button
+                  type="button"
+                  className="nc-context-item"
+                  data-action="set-folder-cover"
+                  disabled={!isCurrentFolderCover && !hasBoardCover}
+                  onClick={() => {
+                    setContextMenu(null);
+                    void setFolderCoverFromBoard(targetBoard.path, 'toggle');
+                  }}
+                >
+                  <span className="nc-context-item-main">
+                    {isCurrentFolderCover ? '取消文件夹封面' : '设为文件夹封面'}
+                  </span>
+                  {isCurrentFolderCover ? (
+                    <span className="nc-context-shortcut">封面 {coverSlotIndex + 1}</span>
+                  ) : !hasBoardCover ? (
+                    <span className="nc-context-shortcut">暂无图片</span>
+                  ) : (
+                    <span className="nc-context-shortcut">{explicitCoverCount}/3</span>
+                  )}
+                </button>
+                {isCurrentFolderCover && coverSlotIndex > 0 && (
+                  <button
+                    type="button"
+                    className="nc-context-item"
+                    data-action="promote-folder-cover"
+                    onClick={() => {
+                      setContextMenu(null);
+                      void setFolderCoverFromBoard(targetBoard.path, 'promote');
+                    }}
+                  >
+                    <span className="nc-context-item-main">置为首张封面</span>
+                    <span className="nc-context-shortcut">封面 1</span>
+                  </button>
+                )}
+              </>
             )}
 
             <div className="nc-context-sep" />
@@ -1090,7 +1142,7 @@ export function ProjectHub() {
               type="button"
               className="nc-context-item"
               onClick={() => {
-                setBoardContextMenu(null);
+                setContextMenu(null);
                 void openInFileManager(targetBoard.dirPath);
               }}
             >
@@ -1104,7 +1156,7 @@ export function ProjectHub() {
               className="nc-context-item"
               data-action="hub-move-board"
               onClick={() => {
-                setBoardContextMenu(null);
+                setContextMenu(null);
                 setMoveModalSource({
                   path: targetBoard.path,
                   name: targetBoard.name,
@@ -1119,7 +1171,7 @@ export function ProjectHub() {
               type="button"
               className="nc-context-item"
               onClick={() => {
-                setBoardContextMenu(null);
+                setContextMenu(null);
                 openRenameModal(targetBoard);
               }}
             >
@@ -1130,7 +1182,7 @@ export function ProjectHub() {
               type="button"
               className="nc-context-item is-danger"
               onClick={() => {
-                setBoardContextMenu(null);
+                setContextMenu(null);
                 openDeleteModal(targetBoard);
               }}
             >
@@ -1170,29 +1222,23 @@ export function ProjectHub() {
             className="nc-lightbox-card nc-glass mc-modal-card"
             role="dialog"
             aria-label={
-              modalMode === 'create-root'
-                ? '新建项目'
-                : modalMode === 'import-root'
-                  ? '导入已有文件夹'
-                  : modalMode === 'create-folder'
-                    ? '新建子文件夹'
-                    : modalMode === 'create-board'
-                      ? '新建画板'
-                      : modalMode === 'rename'
-                        ? '重命名'
-                        : targetIsRoot
-                          ? '移除项目'
-                          : '删除确认'
+              modalMode === 'import-root'
+                ? '导入已有文件夹'
+                : modalMode === 'create-board'
+                  ? '新建画板'
+                  : modalMode === 'rename'
+                    ? '重命名'
+                    : targetIsRoot
+                      ? '移除项目'
+                      : '删除确认'
             }
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleSubmit(e)}
           >
             <div className="nc-row-between">
               <strong style={{ fontSize: 14 }}>
-                {modalMode === 'create-root' && '新建项目'}
                 {modalMode === 'import-root' && '导入已有文件夹'}
-                {modalMode === 'create-folder' && '新建子文件夹'}
-                {modalMode === 'create-board' && '新建画板文件夹'}
+                {modalMode === 'create-board' && '新建画板'}
                 {modalMode === 'rename' &&
                   (targetEntry?.kind === 'board' ? '重命名画板' : '重命名文件夹')}
                 {modalMode === 'delete' &&
@@ -1215,97 +1261,7 @@ export function ProjectHub() {
               </button>
             </div>
 
-            {modalMode === 'create-root' ? (
-              <>
-                <div className="mc-segmented" role="tablist" aria-label="创建类型">
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={rootKind === 'folder'}
-                    className={`mc-segmented-btn ${rootKind === 'folder' ? 'is-active' : ''}`}
-                    onClick={() => {
-                      setRootKind('folder');
-                      if (nameInput.startsWith('画板 ')) setNameInput(`项目 ${folders.length + 1}`);
-                      setModalError(null);
-                    }}
-                  >
-                    <Folder size={13} /> 项目文件夹
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={rootKind === 'board'}
-                    className={`mc-segmented-btn ${rootKind === 'board' ? 'is-active' : ''}`}
-                    onClick={() => {
-                      setRootKind('board');
-                      if (nameInput.startsWith('项目 ')) setNameInput(`画板 ${boards.length + 1}`);
-                      setModalError(null);
-                    }}
-                  >
-                    <Layers size={13} /> 空白画板
-                  </button>
-                </div>
-
-                <label className="mc-field-group">
-                  <span className="mc-field-label">名称</span>
-                  <input
-                    className="nc-input"
-                    autoFocus
-                    value={nameInput}
-                    disabled={submitting}
-                    onChange={(e) => {
-                      setNameInput(e.target.value);
-                      if (modalError) setModalError(null);
-                    }}
-                    placeholder={rootKind === 'board' ? '输入画板名称...' : '输入项目文件夹名称...'}
-                  />
-                </label>
-
-                <label className="mc-field-group">
-                  <span className="mc-field-label">保存位置（任意本地目录）</span>
-                  <div className="mc-path-editor">
-                    <input
-                      className="nc-input"
-                      style={{
-                        height: 30,
-                        fontSize: 11.5,
-                        fontFamily: 'ui-monospace, SFMono-Regular, monospace',
-                      }}
-                      value={baseDirDraft}
-                      disabled={submitting}
-                      onChange={(e) => {
-                        setBaseDirDraft(e.target.value);
-                        if (modalError) setModalError(null);
-                      }}
-                      placeholder={workspaceDir || '输入本地保存目录...'}
-                    />
-                    {desktopClient.isElectron && (
-                      <button
-                        type="button"
-                        className="nc-btn"
-                        style={{ height: 30, fontSize: 11.5, flexShrink: 0 }}
-                        disabled={submitting}
-                        onClick={() => void handlePickBaseDir()}
-                      >
-                        选择位置
-                      </button>
-                    )}
-                  </div>
-                </label>
-
-                {isDuplicateName ? (
-                  <div className="mc-modal-error" role="alert">
-                    该保存位置下已存在同名项，请换一个名称
-                  </div>
-                ) : (
-                  <div className="nc-muted">
-                    {rootKind === 'board'
-                      ? '将在所选目录下创建画板文件夹（含 canvas.json），并登记到 projects.json'
-                      : '将在所选目录下创建项目文件夹，并登记到 projects.json，内部可继续嵌套画板'}
-                  </div>
-                )}
-              </>
-            ) : modalMode === 'import-root' ? (
+            {modalMode === 'import-root' ? (
               <>
                 <label className="mc-field-group">
                   <span className="mc-field-label">文件夹绝对路径</span>
@@ -1323,7 +1279,7 @@ export function ProjectHub() {
                   />
                 </label>
                 <div className="nc-muted">
-                  零拷贝直接挂载原文件夹（不搬家、不复制），立即读取其中的画板、图片与提示词
+                  零拷贝直接挂载原文件夹，立即读取其中的画板、图片与提示词
                 </div>
               </>
             ) : modalMode === 'delete' && targetEntry ? (
@@ -1412,19 +1368,15 @@ export function ProjectHub() {
                     setNameInput(e.target.value);
                     if (modalError) setModalError(null);
                   }}
-                  placeholder={modalMode === 'create-board' ? '输入画板名称...' : '输入文件夹名称...'}
+                  placeholder={modalMode === 'create-board' ? '输入画板名称' : '输入新名称'}
                 />
                 {isDuplicateName ? (
                   <div className="mc-modal-error" role="alert">
                     当前目录已存在同名项，请换一个名称
                   </div>
-                ) : modalMode === 'create-folder' ? (
-                  <div className="nc-muted">
-                    将在当前目录创建子文件夹，内部可继续新建子文件夹或画板
-                  </div>
                 ) : modalMode === 'create-board' ? (
                   <div className="nc-muted">
-                    将在当前目录创建画板文件夹（含 canvas.json），直接进入 0 节点空白画布
+                    将在当前目录创建画板并直接进入空白画布
                   </div>
                 ) : null}
               </>
@@ -1467,15 +1419,9 @@ export function ProjectHub() {
                     : '确认永久删除'
                   : modalMode === 'import-root'
                     ? '导入文件夹'
-                    : modalMode === 'create-root'
-                      ? rootKind === 'board'
-                        ? '创建并进入'
-                        : '创建项目'
-                      : modalMode === 'create-board'
-                        ? '创建并进入'
-                        : modalMode === 'create-folder'
-                          ? '创建文件夹'
-                          : '保存'}
+                    : modalMode === 'create-board'
+                      ? '创建并进入'
+                      : '保存'}
               </button>
             </div>
           </form>

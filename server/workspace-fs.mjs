@@ -148,125 +148,224 @@ function readFolderMeta(absDir) {
 }
 
 function writeFolderMeta(absDir, meta) {
-  atomicWriteJson(path.join(absDir, FOLDER_META_FILENAME), {
-    version: 1,
+  const payload = {
+    version: 2,
     ...(meta || {}),
     updatedAt: new Date().toISOString(),
-  });
-}
-
-function resolveFolderExplicitCover(absDir, relPath, formatAssetUrl) {
-  const meta = readFolderMeta(absDir);
-  const cover = meta?.cover;
-  if (!cover || typeof cover !== 'object') return null;
-  const boardSeg = typeof cover.board === 'string' ? cover.board.trim() : '';
-  if (!boardSeg) return null;
-
-  let normSub;
-  try {
-    normSub = normalizeRelPath(boardSeg);
-  } catch {
-    return null;
-  }
-  if (!normSub) return null;
-
-  const boardAbs = path.resolve(absDir, ...normSub.split('/'));
-  if (!isInsideDir(absDir, boardAbs) || !isRealDirectory(boardAbs) || !isBoardDir(boardAbs)) {
-    return null;
-  }
-
-  const boardRel = relPath ? `${relPath}/${normSub}` : normSub;
-  let coverFile = null;
-  if (typeof cover.file === 'string' && cover.file.trim()) {
-    const asset = readBoardAsset(boardAbs, cover.file);
-    if (asset) coverFile = asset.file;
-  }
-  if (!coverFile) {
-    coverFile = resolveBoardCoverFile(boardAbs);
-  }
-  if (!coverFile) return null;
-
-  return {
-    boardSubPath: normSub,
-    boardPath: boardRel,
-    file: coverFile,
-    url: typeof formatAssetUrl === 'function' ? formatAssetUrl(boardRel, coverFile) : null,
   };
+  delete payload.cover;
+  atomicWriteJson(path.join(absDir, FOLDER_META_FILENAME), payload);
 }
 
-function collectFolderPreviewUrls(absDir, relPath, formatAssetUrl, maxCount = 4, depth = 0) {
-  if (depth > 4 || maxCount <= 0 || typeof formatAssetUrl !== 'function') return [];
-  const urls = [];
+function readRawFolderCoverBoardNames(meta) {
+  const result = [];
   const seen = new Set();
-  const pushUrl = (u) => {
-    if (!u || seen.has(u) || urls.length >= maxCount) return;
-    seen.add(u);
-    urls.push(u);
+  const pushName = (raw) => {
+    if (typeof raw !== 'string') return;
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    let normSub;
+    try {
+      normSub = normalizeRelPath(trimmed);
+    } catch {
+      return;
+    }
+    if (!normSub || seen.has(normSub)) return;
+    seen.add(normSub);
+    result.push(normSub);
   };
 
-  const explicit = resolveFolderExplicitCover(absDir, relPath, formatAssetUrl);
-  if (explicit?.url) {
-    pushUrl(explicit.url);
+  if (Array.isArray(meta?.coverBoards)) {
+    for (const item of meta.coverBoards) {
+      pushName(item);
+      if (result.length >= 3) break;
+    }
+  } else if (meta?.cover && typeof meta.cover === 'object') {
+    pushName(meta.cover.board);
   }
+  return result;
+}
+
+function readBoardDisplayName(boardAbs, fallbackName) {
+  const doc = readJsonSafe(path.join(boardAbs, CANVAS_FILENAME), null);
+  if (typeof doc?.name === 'string' && doc.name.trim()) {
+    return doc.name.trim();
+  }
+  return fallbackName;
+}
+
+function resolveBoardUpdatedAtMs(boardAbs, canvasDoc = null, latestImageMtimeMs = 0) {
+  let updatedMs = Number.isFinite(latestImageMtimeMs) ? latestImageMtimeMs : 0;
+  try {
+    const dirMs = fs.statSync(boardAbs).mtimeMs;
+    if (dirMs > updatedMs) updatedMs = dirMs;
+  } catch {
+    // ignore
+  }
+  const doc = canvasDoc ?? readJsonSafe(path.join(boardAbs, CANVAS_FILENAME), null);
+  if (typeof doc?.updatedAt === 'string' && doc.updatedAt) {
+    const parsed = Date.parse(doc.updatedAt);
+    if (Number.isFinite(parsed) && parsed > updatedMs) {
+      updatedMs = parsed;
+    }
+  }
+  return updatedMs;
+}
+
+function resolveFolderExplicitCoverBoards(absDir, relPath, formatAssetUrl, maxCount = 3) {
+  if (maxCount <= 0) return [];
+  const meta = readFolderMeta(absDir);
+  const rawNames = readRawFolderCoverBoardNames(meta);
+  if (rawNames.length === 0) return [];
+
+  const resolved = [];
+  const seen = new Set();
+  for (const normSub of rawNames) {
+    if (resolved.length >= maxCount || seen.has(normSub)) continue;
+    const boardAbs = path.resolve(absDir, ...normSub.split('/'));
+    if (!isInsideDir(absDir, boardAbs) || !isRealDirectory(boardAbs) || !isBoardDir(boardAbs)) {
+      continue;
+    }
+    const boardRel = relPath ? `${relPath}/${normSub}` : normSub;
+    const canvasDoc = readJsonSafe(path.join(boardAbs, CANVAS_FILENAME), null);
+    const coverFile = resolveBoardCoverFile(boardAbs, canvasDoc);
+    if (!coverFile) continue;
+
+    seen.add(normSub);
+    resolved.push({
+      boardSubPath: normSub,
+      boardPath: boardRel,
+      name: readBoardDisplayName(boardAbs, path.basename(boardAbs)),
+      file: coverFile,
+      url: typeof formatAssetUrl === 'function' ? formatAssetUrl(boardRel, coverFile) : null,
+    });
+  }
+  return resolved;
+}
+
+function scanFolderCandidatePreviews(absDir, relPath, formatAssetUrl, depth = 0) {
+  const candidates = [];
+  if (depth > 4) return candidates;
 
   let entries = [];
   try {
     entries = fs.readdirSync(absDir, { withFileTypes: true });
   } catch {
-    return urls;
+    return candidates;
   }
 
-  const boardDirs = [];
-  const subDirs = [];
   for (const entry of entries) {
     if (entry.name.startsWith('.') || !entry.isDirectory()) continue;
     const childAbs = path.join(absDir, entry.name);
-    const childRel = relPath ? `${relPath}/${entry.name}` : entry.name;
-    let mtimeMs = 0;
     try {
-      mtimeMs = fs.statSync(childAbs).mtimeMs;
+      if (fs.lstatSync(childAbs).isSymbolicLink()) continue;
     } catch {
-      // ignore
+      continue;
     }
+    const childRel = relPath ? `${relPath}/${entry.name}` : entry.name;
     if (isBoardDir(childAbs)) {
-      boardDirs.push({ abs: childAbs, rel: childRel, mtimeMs });
+      const canvasDoc = readJsonSafe(path.join(childAbs, CANVAS_FILENAME), null);
+      const images = listBoardImages(childAbs);
+      const coverFile = resolveBoardCoverFile(childAbs, canvasDoc);
+      const latestImgMs = images[0]?.mtimeMs || 0;
+      const updatedAtMs = resolveBoardUpdatedAtMs(childAbs, canvasDoc, latestImgMs);
+      candidates.push({
+        kind: 'board',
+        path: childRel,
+        name: readBoardDisplayName(childAbs, entry.name),
+        coverUrl:
+          coverFile && typeof formatAssetUrl === 'function'
+            ? formatAssetUrl(childRel, coverFile)
+            : null,
+        updatedAtMs,
+        direct: depth === 0,
+      });
     } else {
-      subDirs.push({ abs: childAbs, rel: childRel, mtimeMs });
+      const nested = scanFolderCandidatePreviews(childAbs, childRel, formatAssetUrl, depth + 1);
+      for (const item of nested) candidates.push(item);
     }
   }
 
-  boardDirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  subDirs.sort((a, b) => b.mtimeMs - a.mtimeMs);
-
-  for (const board of boardDirs) {
-    if (urls.length >= maxCount) return urls;
-    const coverFile = resolveBoardCoverFile(board.abs);
-    if (coverFile) {
-      pushUrl(formatAssetUrl(board.rel, coverFile));
-    }
-  }
-
-  for (const sub of subDirs) {
-    if (urls.length >= maxCount) return urls;
-    const nested = collectFolderPreviewUrls(
-      sub.abs,
-      sub.rel,
-      formatAssetUrl,
-      maxCount - urls.length,
-      depth + 1
-    );
-    for (const u of nested) pushUrl(u);
-  }
-
-  if (urls.length < maxCount) {
+  if (typeof formatAssetUrl === 'function') {
     const loose = listLooseImagesInDir(absDir);
     for (const img of loose) {
-      if (urls.length >= maxCount) break;
-      pushUrl(formatAssetUrl(relPath, img.file));
+      candidates.push({
+        kind: 'image',
+        path: relPath ? `${relPath}/${img.file}` : img.file,
+        name: img.file,
+        coverUrl: formatAssetUrl(relPath, img.file),
+        updatedAtMs: img.mtimeMs || 0,
+        direct: depth === 0,
+      });
     }
   }
 
-  return urls.slice(0, maxCount);
+  return candidates;
+}
+
+function collectFolderPreviews(absDir, relPath, formatAssetUrl, maxCount = 3) {
+  if (maxCount <= 0) {
+    return { coverPreviews: [], previewUrls: [], explicitCovers: [] };
+  }
+
+  const explicitCovers = resolveFolderExplicitCoverBoards(absDir, relPath, formatAssetUrl, maxCount);
+  const coverPreviews = [];
+  const usedPaths = new Set();
+  const usedUrls = new Set();
+
+  for (const cov of explicitCovers) {
+    if (coverPreviews.length >= maxCount) break;
+    usedPaths.add(cov.boardPath);
+    if (cov.url) usedUrls.add(cov.url);
+    coverPreviews.push({
+      kind: 'board',
+      path: cov.boardPath,
+      name: cov.name,
+      coverUrl: cov.url,
+      isPinnedCover: true,
+    });
+  }
+
+  if (coverPreviews.length < maxCount) {
+    const candidates = scanFolderCandidatePreviews(absDir, relPath, formatAssetUrl, 0);
+    candidates.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+
+    // First fill remaining slots with newest visual covers (boards or loose images)
+    for (const cand of candidates) {
+      if (coverPreviews.length >= maxCount) break;
+      if (!cand.coverUrl) continue;
+      if (usedPaths.has(cand.path) || usedUrls.has(cand.coverUrl)) continue;
+      usedPaths.add(cand.path);
+      usedUrls.add(cand.coverUrl);
+      coverPreviews.push({
+        kind: cand.kind,
+        path: cand.path,
+        name: cand.name,
+        coverUrl: cand.coverUrl,
+        isPinnedCover: false,
+      });
+    }
+
+    // If fewer than maxCount visual items exist, fill remaining slots with direct empty boards
+    if (coverPreviews.length < maxCount) {
+      for (const cand of candidates) {
+        if (coverPreviews.length >= maxCount) break;
+        if (cand.kind !== 'board' || cand.coverUrl || !cand.direct) continue;
+        if (usedPaths.has(cand.path)) continue;
+        usedPaths.add(cand.path);
+        coverPreviews.push({
+          kind: 'board',
+          path: cand.path,
+          name: cand.name,
+          coverUrl: null,
+          isPinnedCover: false,
+        });
+      }
+    }
+  }
+
+  const previewUrls = coverPreviews.map((p) => p.coverUrl).filter(Boolean).slice(0, maxCount);
+  return { coverPreviews: coverPreviews.slice(0, maxCount), previewUrls, explicitCovers };
 }
 
 export class WorkspaceFs {
@@ -637,8 +736,13 @@ export class WorkspaceFs {
     }
 
     const looseImageCount = listLooseImagesInDir(absDir).length;
-    const explicitCover = resolveFolderExplicitCover(absDir, relPath, formatAssetUrl);
-    const previewUrls = collectFolderPreviewUrls(absDir, relPath, formatAssetUrl, 4);
+    const { coverPreviews, previewUrls, explicitCovers } = collectFolderPreviews(
+      absDir,
+      relPath,
+      formatAssetUrl,
+      3
+    );
+    const coverBoardPaths = explicitCovers.map((c) => c.boardPath);
 
     return {
       kind: 'folder',
@@ -651,8 +755,10 @@ export class WorkspaceFs {
       folderCount,
       boardCount,
       looseImageCount,
-      coverUrl: explicitCover?.url || previewUrls[0] || null,
-      coverBoardPath: explicitCover?.boardPath || null,
+      coverUrl: null,
+      coverBoardPath: coverBoardPaths[0] || null,
+      coverBoardPaths,
+      coverPreviews,
       previewUrls,
       updatedAt: latestUpdated,
     };
@@ -761,7 +867,8 @@ export class WorkspaceFs {
     boards.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
 
     const looseImagesCount = listLooseImagesInDir(absPath).length;
-    const explicitCover = resolveFolderExplicitCover(absPath, normPath, formatAssetUrl);
+    const explicitCovers = resolveFolderExplicitCoverBoards(absPath, normPath, formatAssetUrl, 3);
+    const folderCoverBoardPaths = explicitCovers.map((c) => c.boardPath);
     return {
       workspaceDir: this.workspaceDir,
       currentPath: normPath,
@@ -769,7 +876,8 @@ export class WorkspaceFs {
       folders,
       boards,
       looseImagesCount,
-      folderCoverBoardPath: explicitCover?.boardPath || null,
+      folderCoverBoardPath: folderCoverBoardPaths[0] || null,
+      folderCoverBoardPaths,
     };
   }
 
@@ -1019,17 +1127,32 @@ export class WorkspaceFs {
     const parentPath = getParentRelPath(normPath);
     const nextPath = `${parentPath}/${targetFolder}`;
 
-    // Keep parent folder's explicit cover pointer synced if this board folder was renamed
+    // Keep parent folder's explicit coverBoards pointers synced if this board folder was renamed
     if (folderRenamed && targetFolder !== currentFolder) {
       const parentMeta = readFolderMeta(parentAbs);
-      if (parentMeta?.cover?.board === currentFolder) {
-        try {
-          writeFolderMeta(parentAbs, {
-            ...parentMeta,
-            cover: { ...parentMeta.cover, board: targetFolder },
-          });
-        } catch {
-          // non-fatal metadata sync
+      if (parentMeta) {
+        const currentNames = readRawFolderCoverBoardNames(parentMeta);
+        let changed = false;
+        const nextNames = currentNames.map((entry) => {
+          if (entry === currentFolder) {
+            changed = true;
+            return targetFolder;
+          }
+          if (entry.startsWith(`${currentFolder}/`)) {
+            changed = true;
+            return `${targetFolder}${entry.slice(currentFolder.length)}`;
+          }
+          return entry;
+        });
+        if (changed) {
+          try {
+            writeFolderMeta(parentAbs, {
+              ...parentMeta,
+              coverBoards: nextNames.slice(0, 3),
+            });
+          } catch {
+            // non-fatal metadata sync
+          }
         }
       }
     }
@@ -1045,15 +1168,17 @@ export class WorkspaceFs {
   #clearParentCoverIfMatches(parentAbs, movedFolderName) {
     if (!parentAbs || !movedFolderName) return;
     const parentMeta = readFolderMeta(parentAbs);
-    const coverBoard = typeof parentMeta?.cover?.board === 'string' ? parentMeta.cover.board : '';
-    if (
-      coverBoard &&
-      (coverBoard === movedFolderName || coverBoard.startsWith(`${movedFolderName}/`))
-    ) {
+    if (!parentMeta) return;
+    const currentNames = readRawFolderCoverBoardNames(parentMeta);
+    const nextNames = currentNames.filter(
+      (entry) => entry !== movedFolderName && !entry.startsWith(`${movedFolderName}/`)
+    );
+    if (nextNames.length !== currentNames.length || parentMeta.cover) {
       try {
-        const nextMeta = { ...parentMeta };
-        delete nextMeta.cover;
-        writeFolderMeta(parentAbs, nextMeta);
+        writeFolderMeta(parentAbs, {
+          ...parentMeta,
+          coverBoards: nextNames,
+        });
       } catch {
         // non-fatal cover cleanup
       }
@@ -1200,9 +1325,9 @@ export class WorkspaceFs {
   }
 
   /**
-   * Set the parent folder's cover using a child board's active cover image.
+   * Toggle, add, remove, or promote a child board among its parent folder's up-to-3 cover boards.
    */
-  setParentFolderCoverFromBoard(boardRelPath, formatAssetUrl = null) {
+  setParentFolderCoverFromBoard(boardRelPath, formatAssetUrl = null, { mode = 'toggle' } = {}) {
     this.ensureWorkspaceDir();
     const { normPath, absPath: boardAbs, isRootEntry } = this.resolvePath(boardRelPath, {
       mustExist: true,
@@ -1221,32 +1346,72 @@ export class WorkspaceFs {
       mustBeDir: true,
       allowRoot: false,
     });
-    const coverFile = resolveBoardCoverFile(boardAbs);
-    if (!coverFile) {
-      throw createHttpError('该画板暂无可用图片，无法设为上级文件夹封面', 400);
-    }
 
     const boardFolderName = path.basename(boardAbs);
     const existingMeta = readFolderMeta(parentAbs) || {};
+    const currentNames = readRawFolderCoverBoardNames(existingMeta).filter((seg) => {
+      const candidateAbs = path.resolve(parentAbs, ...seg.split('/'));
+      return isInsideDir(parentAbs, candidateAbs) && isRealDirectory(candidateAbs) && isBoardDir(candidateAbs);
+    });
+
+    const normalizedMode =
+      mode === 'add' || mode === 'remove' || mode === 'promote' ? mode : 'toggle';
+    const alreadyIndex = currentNames.indexOf(boardFolderName);
+
+    let nextNames = [...currentNames];
+    let action = 'added';
+    let replacedOldest = false;
+    let coverFile = resolveBoardCoverFile(boardAbs);
+
+    if (normalizedMode === 'remove' || (normalizedMode === 'toggle' && alreadyIndex >= 0)) {
+      nextNames = currentNames.filter((seg) => seg !== boardFolderName);
+      action = 'removed';
+    } else {
+      if (!coverFile) {
+        throw createHttpError('该画板暂无可用图片，无法设为上级文件夹封面', 400);
+      }
+      if (normalizedMode === 'promote') {
+        const rest = currentNames.filter((seg) => seg !== boardFolderName);
+        replacedOldest = alreadyIndex < 0 && rest.length >= 3;
+        nextNames = [boardFolderName, ...rest].slice(0, 3);
+        action = 'promoted';
+      } else if (alreadyIndex >= 0) {
+        action = 'added';
+      } else {
+        if (currentNames.length >= 3) {
+          nextNames = [...currentNames.slice(1), boardFolderName];
+          replacedOldest = true;
+        } else {
+          nextNames = [...currentNames, boardFolderName];
+        }
+        action = 'added';
+      }
+    }
+
     writeFolderMeta(parentAbs, {
       ...existingMeta,
-      cover: {
-        board: boardFolderName,
-        file: coverFile,
-      },
+      coverBoards: nextNames,
     });
 
     const crumbs = this.buildBreadcrumbs(parentPath);
     const parentName = crumbs[crumbs.length - 1]?.name || path.basename(parentAbs);
+    const listPayload = this.listDir(parentPath, formatAssetUrl);
+    const coverBoardPaths = listPayload.folderCoverBoardPaths || [];
 
     return {
+      action,
+      replacedOldest,
       parentPath,
       parentName,
-      coverBoardPath: normPath,
-      coverFile,
+      boardPath: normPath,
+      coverBoardPaths,
+      coverBoardPath: coverBoardPaths[0] || null,
+      coverFile: coverFile || null,
       coverUrl:
-        typeof formatAssetUrl === 'function' ? formatAssetUrl(normPath, coverFile) : null,
-      ...this.listDir(parentPath, formatAssetUrl),
+        coverFile && typeof formatAssetUrl === 'function'
+          ? formatAssetUrl(normPath, coverFile)
+          : null,
+      ...listPayload,
     };
   }
 
@@ -1277,7 +1442,10 @@ export class WorkspaceFs {
       throw createHttpError('安全校验失败：路径超出当前项目目录', 400);
     }
     const parentPath = getParentRelPath(normPath);
+    const parentAbs = path.dirname(absPath);
+    const deletedFolderName = path.basename(absPath);
     removeDirSafeSync(absPath);
+    this.#clearParentCoverIfMatches(parentAbs, deletedFolderName);
     return {
       deletedPath: normPath,
       parentPath,

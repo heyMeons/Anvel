@@ -1,5 +1,15 @@
 # 变更记录 (CHANGES.md)
 
+## 2027-01-02 17:08 — 重构 Anvel 文件夹管理页（Foldap 3 画板扇形封面、原地新建与画板封面全入口）
+- **改动步骤**：
+  1. 后端升级 `.meon-folder.json` 为 `version: 2` 的 `coverBoards: string[]`（最多 3 个子画板、兼容旧版 `cover.board`）；取消文件夹独立封面（`coverUrl: null`），改为动态解析画板当前封面图，未设满 3 个时按最新更新时间自动补足 3 张画板/文件封面；`/api/fs/set-folder-cover` 支持 `toggle / add / remove / promote` 与 FIFO 轮换，并在重命名/移动/删除时同步清理。
+  2. 重做 `GlassFolderCard.tsx` 为 Foldap 纯黑白中性灰阶 3 画板扇形毛玻璃文件夹（0/1/2/3 张排布、Hover 动子层不动父框），新增 `FolderCreateCard.tsx` 实现虚线→实线、内置 `<ImeInput>` 防中文误提交、键盘 `Enter/Esc` 与等宽双按钮的原地丝滑新建。
+  3. 焕新 `ProjectHub.tsx` 与 `src/styles/app.css`：画板支持 `封面 1/2/3` 角标与快捷切换/置首；补齐 `ImageNode`、`GenerateNode`、`LightboxModal`（严守四边等距胶囊 `28px` 按钮）与 `CanvasWorkspace` 画板内设封面全入口。
+  4. 依据无源码隔离子代理盲审 Top 3 意见完成 1 轮精修：顶栏统一固定唯一主按钮「新建画板」并对齐 `32px` 工具栏高度、去重根目录重复废路径、虚线卡文案与相邻标题基线齐平、展开新建态统一实线外框并补引导文案、增强浅色白图与禁用按钮对比度、明确 Lightbox「画板封面」作用域。
+- **涉及范围**：`server/{workspace-fs,desktop-server}.mjs`、`src/{types.ts,store/canvas-store.ts,styles/app.css}`、`src/components/{GlassFolderCard,FolderCreateCard,ProjectHub,CanvasWorkspace,LightboxModal}.tsx`、`src/components/nodes/{ImageNode,GenerateNode}.tsx`、`tests/desktop-server.test.mjs`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `5b6e81c`（本次本地检查点 Commit 见最新 `git log -n 1`，未 `git push`）。
+- **验证结果**：`npm run build` 通过（0 TS 错误，`dist/app.html` 1,505.61 kB）；`npm test` 全部 **66/66** 通过（`providers.test.mjs` 首次并发跑偶发超时，单独重跑 12/12 通过）；临时 `os.tmpdir()` 工作区完成深浅双主题、原地新建、3 画板封面切换与 Lightbox 像素量测 + 无源码盲审闭环（零控制台报错、零溢出、顶栏/卡片高度齐平误差 ≤ 1px）。
+
 ## 2026-12-31 19:27 — 设计规范对齐与独立官网 `site/` 无损 UX 精修（DS-027/029、SPEC-011、UX-023–027）
 - **改动步骤**：1) `src/styles/app.css`（DS-027/029）：`.nc-board-media.is-generating` 紫色外阴影改为中性微白光 `rgba(255,255,255,0.07)`、`.nc-busy-timer` 淡紫字改为高对比中性灰白 `rgba(255,255,255,0.78)`、`.nc-btn-active` 冷天蓝描边改为仓内中性 Token `var(--nc-board-border-hover)`（仓内无 `--nc-border-strong` 变量）；`.nc-board-media.has-analysis-panel` 下 4 个内层遮罩改用 `border-radius: inherit` 并保留底边直角（`border-bottom-left/right-radius: 0`）。2) `DESIGN_SYSTEM.md`（SPEC-011）：顶部补充作用域说明，明确纯黑白铁律仅约束桌面应用 `src/`，官网 `site/`（`anvel.meon.uno`）独立采用暖金复古影院风。3) `site/styles.css` & `site/index.html`（UX-023–027，保留暖金复古风与 `#preloader`/`#orbs-canvas`）：将 `prefers-reduced-motion` 的 `0.01ms !important` 改为真降级（禁位移/浮动/脉冲/缩放，留 `140ms` 透明与颜色渐变）；移除 6 处 Hover 父框 `translateY(-…)` 抖动；将 10 处站内放大/展开/弹窗控件的 `↗` 修正为 `⤢`/`+`（7 处真外链保留 `↗`）；移除 2 处静态指标的 `.pulse-dot-sage` 发光点改为纯静态 `.status-dot-sage`、`.manifesto-line-warm` 渐变字改为清晰实色 `#F9DEC0`；功能表提示改触控友好「点一下看实机界面 · 支持全屏放大细看」；补齐 `html { scrollbar-gutter: stable; caret-color: var(--sun-gold); }` 与暖金 `::selection`。
 - **涉及范围**：`src/styles/app.css`、`DESIGN_SYSTEM.md`、`site/index.html`、`site/styles.css`、`CHANGES.md`。

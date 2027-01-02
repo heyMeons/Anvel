@@ -982,7 +982,7 @@ function FlowInner() {
                           setContextMenu(null);
                         }}
                       >
-                        <span className="nc-context-item-main">设为封面</span>
+                        <span className="nc-context-item-main">设为画板封面</span>
                         {isAlreadyBoardCover && (
                           <span className="nc-context-shortcut">当前封面</span>
                         )}

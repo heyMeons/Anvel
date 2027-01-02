@@ -9,6 +9,7 @@ import {
 } from 'react';
 import {
   ArrowUp,
+  Bookmark,
   ChevronDown,
   Columns2,
   Copy,
@@ -78,6 +79,8 @@ export function LightboxModal() {
   const closeLightbox = useCanvasStore((s) => s.closeLightbox);
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
+  const setBoardCover = useCanvasStore((s) => s.setBoardCover);
+  const activeBoard = useCanvasStore((s) => s.activeBoard);
   const deleteNodeVersion = useCanvasStore((s) => s.deleteNodeVersion);
   const runAnnotatedEdit = useCanvasStore((s) => s.runAnnotatedEdit);
   const cancelJob = useCanvasStore((s) => s.cancelJob);
@@ -261,6 +264,15 @@ export function LightboxModal() {
     displayUrl &&
       ((liveNode?.type === 'generate' && activeVersion) ||
         (liveNode?.type === 'image' && liveNode.data.url))
+  );
+  const currentCoverFile =
+    liveNode?.type === 'generate'
+      ? activeVersion?.file || activeVersion?.assetId || null
+      : liveNode?.type === 'image'
+        ? liveNode.data.assetId || null
+        : null;
+  const isCurrentBoardCover = Boolean(
+    currentCoverFile && activeBoard?.coverFile && activeBoard.coverFile === currentCoverFile
   );
   const isCurrentStarred = Boolean(
     liveNode?.type === 'generate'
@@ -1049,6 +1061,19 @@ export function LightboxModal() {
               >
                 <Star size={13} fill={isCurrentStarred ? 'currentColor' : 'none'} />
                 {isCurrentStarred ? '已星标' : '星标'}
+              </button>
+            )}
+            {currentCoverFile && (
+              <button
+                type="button"
+                className={`nc-lightbox-pill-btn ${isCurrentBoardCover ? 'is-active' : ''}`}
+                data-action="lightbox-set-board-cover"
+                aria-pressed={isCurrentBoardCover}
+                onClick={() => void setBoardCover(currentCoverFile)}
+                title={isCurrentBoardCover ? '当前已是此画板封面' : '设为当前画板封面'}
+              >
+                <Bookmark size={13} fill={isCurrentBoardCover ? 'currentColor' : 'none'} />
+                {isCurrentBoardCover ? '当前封面' : '画板封面'}
               </button>
             )}
             {hasCompare && (

@@ -12,6 +12,7 @@ import {
 import { Handle, Position, useStore, type NodeProps } from '@xyflow/react';
 import {
   ArrowLeft,
+  Bookmark,
   Camera,
   Check,
   ChevronDown,
@@ -151,6 +152,8 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
 
   const updateNodeData = useCanvasStore((s) => s.updateNodeData);
   const toggleNodeStar = useCanvasStore((s) => s.toggleNodeStar);
+  const setBoardCover = useCanvasStore((s) => s.setBoardCover);
+  const activeBoardCoverFile = useCanvasStore((s) => s.activeBoard?.coverFile || null);
   const deleteNodeVersion = useCanvasStore((s) => s.deleteNodeVersion);
   const uploadImageFile = useCanvasStore((s) => s.uploadImageFile);
   const removeInlineRef = useCanvasStore((s) => s.removeInlineRef);
@@ -957,10 +960,14 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
         {/* Unified Liquid Glass Corner Controls when image is present */}
         {hasImage && activeVersion && !isBusy && !failure && (() => {
           const isActiveStarred = Boolean(activeVersion.starred);
+          const coverFileRef = activeVersion.file || activeVersion.assetId || null;
+          const isActiveBoardCover = Boolean(
+            coverFileRef && activeBoardCoverFile === coverFileRef
+          );
           const otherStarredCount = versions.filter(
             (v) => v.id !== activeVersion.id && Boolean(v.starred)
           ).length;
-          const pinStarSlot = isActiveStarred || otherStarredCount > 0;
+          const pinStarSlot = isActiveStarred || otherStarredCount > 0 || isActiveBoardCover;
           return (
           <>
             <div className={`nc-corner-slot nc-corner-tl nc-corner-tl-group ${pinStarSlot ? 'is-pinned' : ''}`}>
@@ -992,6 +999,27 @@ export function GenerateNode({ id, data, selected }: NodeProps & { data: Generat
                   <span className="nc-star-other-count">{otherStarredCount}</span>
                 )}
               </button>
+
+              {coverFileRef && (
+                <button
+                  type="button"
+                  className={`nc-cover-corner-btn nc-glass nodrag ${
+                    isActiveBoardCover ? 'is-cover' : 'nc-corner-hover-only'
+                  }`}
+                  data-action="set-node-board-cover"
+                  data-is-cover={isActiveBoardCover ? 'true' : 'false'}
+                  aria-pressed={isActiveBoardCover}
+                  aria-label={isActiveBoardCover ? '已是当前画板封面' : '设为画板封面'}
+                  title={isActiveBoardCover ? '当前已是画板封面' : '设为画板封面'}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    void setBoardCover(coverFileRef);
+                  }}
+                >
+                  <Bookmark size={12.5} fill={isActiveBoardCover ? 'currentColor' : 'none'} />
+                </button>
+              )}
 
               {versions.length > 1 && (
                 <button

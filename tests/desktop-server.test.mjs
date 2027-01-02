@@ -719,7 +719,7 @@ test('GET /api/activity reports live status and reopening board reconciles inter
   }
 });
 
-test('POST /api/board/set-cover and POST /api/fs/set-folder-cover persist board & parent folder covers cleanly', async () => {
+test('POST /api/board/set-cover and POST /api/fs/set-folder-cover manage up to 3 dynamic board covers cleanly', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'meon-cover-test-'));
   const server = await startDesktopServer({
     workspaceDir: tmpDir,
@@ -728,29 +728,24 @@ test('POST /api/board/set-cover and POST /api/fs/set-folder-cover persist board 
     htmlPath: path.join(PROJECT_ROOT, 'dist', 'app.html'),
   });
   try {
-    // 1. Create a root project folder with 2 child boards
+    // 1. Create a root project folder with 4 child boards
     const projRes = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-folder', {
       parentPath: '',
       name: '封面测试项目',
     });
     assert.equal(projRes.status, 200);
     const projPath = projRes.json.created.path;
+    const projAbs = projRes.json.created.dirPath;
 
-    const b1Res = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
-      parentPath: projPath,
-      name: '画板一',
-    });
-    assert.equal(b1Res.status, 200);
-    const b1Path = b1Res.json.board.path;
+    const createChildBoard = async (name) => {
+      const res = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
+        parentPath: projPath,
+        name,
+      });
+      assert.equal(res.status, 200);
+      return res.json.board.path;
+    };
 
-    const b2Res = await apiJson(server.origin, server.token, 'POST', '/api/fs/create-board', {
-      parentPath: projPath,
-      name: '画板二',
-    });
-    assert.equal(b2Res.status, 200);
-    const b2Path = b2Res.json.board.path;
-
-    // Upload 2 images into 画板一 and 1 image into 画板二
     const uploadImg = async (boardPath, filename) => {
       const res = await fetch(
         `${server.origin}/api/board/upload?board=${encodeURIComponent(boardPath)}`,
@@ -768,12 +763,34 @@ test('POST /api/board/set-cover and POST /api/fs/set-folder-cover persist board 
       return res.json();
     };
 
-    const imgA = await uploadImg(b1Path, 'cover-a.png');
-    await new Promise((r) => setTimeout(r, 20));
-    const imgB = await uploadImg(b1Path, 'cover-b.png');
-    const imgC = await uploadImg(b2Path, 'cover-c.png');
+    const b1Path = await createChildBoard('画板一');
+    const b2Path = await createChildBoard('画板二');
+    const b3Path = await createChildBoard('画板三');
+    const b4Path = await createChildBoard('画板四');
 
-    // 2. Set imgA explicitly as 画板一 cover (even though imgB is newer)
+    const imgA = await uploadImg(b1Path, 'cover-a.png');
+    await new Promise((r) => setTimeout(r, 25));
+    const imgB = await uploadImg(b1Path, 'cover-b.png');
+    await new Promise((r) => setTimeout(r, 25));
+    const imgC = await uploadImg(b2Path, 'cover-c.png');
+    await new Promise((r) => setTimeout(r, 25));
+    const imgD = await uploadImg(b3Path, 'cover-d.png');
+    await new Promise((r) => setTimeout(r, 25));
+    const imgE = await uploadImg(b4Path, 'cover-e.png');
+
+    // 2. Folder has no standalone coverUrl and defaults to the 3 newest boards (b4, b3, b2)
+    const defaultRootList = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    assert.equal(defaultRootList.status, 200);
+    const defaultProj = defaultRootList.json.folders.find((f) => f.path === projPath);
+    assert.ok(defaultProj);
+    assert.equal(defaultProj.coverUrl, null);
+    assert.deepEqual(
+      defaultProj.coverPreviews.map((p) => p.path),
+      [b4Path, b3Path, b2Path]
+    );
+    assert.equal(defaultProj.previewUrls.length, 3);
+
+    // 3. Set imgA explicitly as 画板一 cover (even though imgB is newer) & preserve on save
     const setBoardRes = await apiJson(server.origin, server.token, 'POST', '/api/board/set-cover', {
       path: b1Path,
       file: imgA.file,
@@ -782,7 +799,6 @@ test('POST /api/board/set-cover and POST /api/fs/set-folder-cover persist board 
     assert.equal(setBoardRes.json.board.coverFile, imgA.file);
     assert.ok(setBoardRes.json.board.coverUrl.includes(encodeURIComponent(imgA.file)));
 
-    // Subsequent board save must preserve coverFile
     const saveRes = await apiJson(server.origin, server.token, 'POST', '/api/board/save', {
       path: b1Path,
       nodes: [],
@@ -791,49 +807,99 @@ test('POST /api/board/set-cover and POST /api/fs/set-folder-cover persist board 
     assert.equal(saveRes.status, 200);
     assert.equal(saveRes.json.board.coverFile, imgA.file);
 
-    // 3. Set 画板一's cover as parent folder (封面测试项目) cover
-    const setFolderRes = await apiJson(
-      server.origin,
-      server.token,
-      'POST',
-      '/api/fs/set-folder-cover',
-      { boardPath: b1Path }
-    );
-    assert.equal(setFolderRes.status, 200);
-    assert.equal(setFolderRes.json.folderCoverBoardPath, b1Path);
-    assert.equal(setFolderRes.json.coverFile, imgA.file);
-    assert.equal(setFolderRes.json.parentName, '封面测试项目');
+    // 4. Pin 画板一 as folder cover #1 -> remaining 2 slots auto-fill with newest boards
+    const pin1 = await apiJson(server.origin, server.token, 'POST', '/api/fs/set-folder-cover', {
+      boardPath: b1Path,
+    });
+    assert.equal(pin1.status, 200);
+    assert.equal(pin1.json.action, 'added');
+    assert.deepEqual(pin1.json.folderCoverBoardPaths, [b1Path]);
+    assert.equal(pin1.json.folderCoverBoardPath, b1Path);
 
-    // Listing root shows 封面测试项目 with imgA as its coverUrl & previewUrls[0]
-    const rootList = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
-    assert.equal(rootList.status, 200);
-    const projSummary = rootList.json.folders.find((f) => f.path === projPath);
-    assert.ok(projSummary);
-    assert.equal(projSummary.coverBoardPath, b1Path);
-    assert.ok(projSummary.coverUrl.includes(encodeURIComponent(imgA.file)));
-    assert.equal(projSummary.previewUrls[0], projSummary.coverUrl);
+    const listAfter1 = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    const projAfter1 = listAfter1.json.folders.find((f) => f.path === projPath);
+    assert.equal(projAfter1.coverUrl, null);
+    assert.equal(projAfter1.coverPreviews[0].path, b1Path);
+    assert.equal(projAfter1.coverPreviews[0].isPinnedCover, true);
+    assert.ok(projAfter1.coverPreviews[0].coverUrl.includes(encodeURIComponent(imgA.file)));
+    assert.equal(projAfter1.coverPreviews.length, 3);
+    assert.equal(projAfter1.coverPreviews[1].isPinnedCover, false);
 
-    // Renaming 画板一 keeps parent folder's cover pointing to renamed board seamlessly
-    const renameRes = await apiJson(server.origin, server.token, 'POST', '/api/fs/rename', {
+    // 5. Dynamic board cover propagation: changing 画板一 cover to imgB immediately updates parent folder
+    const swapBoardCover = await apiJson(server.origin, server.token, 'POST', '/api/board/set-cover', {
       path: b1Path,
-      name: '画板一-精选',
+      file: imgB.file,
+    });
+    assert.equal(swapBoardCover.status, 200);
+    const listAfterSwap = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
+    const projAfterSwap = listAfterSwap.json.folders.find((f) => f.path === projPath);
+    assert.ok(projAfterSwap.coverPreviews[0].coverUrl.includes(encodeURIComponent(imgB.file)));
+
+    // 6. Add b2 and b3 -> exact order [b1, b2, b3]
+    await apiJson(server.origin, server.token, 'POST', '/api/fs/set-folder-cover', {
+      boardPath: b2Path,
+    });
+    const pin3 = await apiJson(server.origin, server.token, 'POST', '/api/fs/set-folder-cover', {
+      boardPath: b3Path,
+    });
+    assert.deepEqual(pin3.json.folderCoverBoardPaths, [b1Path, b2Path, b3Path]);
+
+    // 7. Adding b4 when 3 already pinned replaces oldest (FIFO -> [b2, b3, b4])
+    const pin4 = await apiJson(server.origin, server.token, 'POST', '/api/fs/set-folder-cover', {
+      boardPath: b4Path,
+    });
+    assert.equal(pin4.json.replacedOldest, true);
+    assert.deepEqual(pin4.json.folderCoverBoardPaths, [b2Path, b3Path, b4Path]);
+
+    // 8. Promote b4 to slot #1 -> [b4, b2, b3]
+    const promote4 = await apiJson(server.origin, server.token, 'POST', '/api/fs/set-folder-cover', {
+      boardPath: b4Path,
+      mode: 'promote',
+    });
+    assert.equal(promote4.json.action, 'promoted');
+    assert.deepEqual(promote4.json.folderCoverBoardPaths, [b4Path, b2Path, b3Path]);
+
+    // 9. Renaming b2 keeps parent coverBoards pointer synced
+    const renameRes = await apiJson(server.origin, server.token, 'POST', '/api/fs/rename', {
+      path: b2Path,
+      name: '画板二-精选',
     });
     assert.equal(renameRes.status, 200);
-    assert.equal(renameRes.json.folderCoverBoardPath, renameRes.json.nextPath);
+    const b2Renamed = renameRes.json.nextPath;
+    assert.deepEqual(renameRes.json.folderCoverBoardPaths, [b4Path, b2Renamed, b3Path]);
 
-    // Switching parent folder cover to 画板二 updates coverUrl to imgC
-    const switchRes = await apiJson(
+    // 10. Toggling b4 removes it from coverBoards -> [b2Renamed, b3Path]
+    const remove4 = await apiJson(server.origin, server.token, 'POST', '/api/fs/set-folder-cover', {
+      boardPath: b4Path,
+      mode: 'toggle',
+    });
+    assert.equal(remove4.json.action, 'removed');
+    assert.deepEqual(remove4.json.folderCoverBoardPaths, [b2Renamed, b3Path]);
+
+    // 11. Deleting b3 cleans it from coverBoards -> [b2Renamed]
+    const del3 = await apiJson(server.origin, server.token, 'POST', '/api/fs/delete', {
+      path: b3Path,
+      deleteFromDisk: true,
+    });
+    assert.equal(del3.status, 200);
+    assert.deepEqual(del3.json.folderCoverBoardPaths, [b2Renamed]);
+
+    // 12. Legacy .meon-folder.json ({ cover: { board, file } }) stays backward compatible
+    const legacyFolderName = path.basename(b4Path);
+    fs.writeFileSync(
+      path.join(projAbs, '.meon-folder.json'),
+      JSON.stringify({ version: 1, cover: { board: legacyFolderName, file: imgE.file } }),
+      'utf8'
+    );
+    const legacyList = await apiJson(
       server.origin,
       server.token,
-      'POST',
-      '/api/fs/set-folder-cover',
-      { boardPath: b2Path }
+      'GET',
+      `/api/fs/list?path=${encodeURIComponent(projPath)}`
     );
-    assert.equal(switchRes.status, 200);
-    assert.equal(switchRes.json.folderCoverBoardPath, b2Path);
-    const rootList2 = await apiJson(server.origin, server.token, 'GET', '/api/fs/list?path=');
-    const projSummary2 = rootList2.json.folders.find((f) => f.path === projPath);
-    assert.ok(projSummary2.coverUrl.includes(encodeURIComponent(imgC.file)));
+    assert.equal(legacyList.status, 200);
+    assert.deepEqual(legacyList.json.folderCoverBoardPaths, [b4Path]);
+    assert.ok(imgC.file && imgD.file && imgE.file);
   } finally {
     await server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
