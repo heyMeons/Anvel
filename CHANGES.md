@@ -1,5 +1,11 @@
 # 变更记录 (CHANGES.md)
 
+## 2027-01-02 17:23 — 发布 Anvel `v1.19.4`（更新版本日志并推送 `main` 与发版标签）
+- **改动步骤**：① 同步递增 `package.json` 与 `package-lock.json` 版本号至 `1.19.4`；② 在 `release-notes.json` 顶部追加 `1.19.4` 更新说明（Foldap 3 画板毛玻璃文件夹、动态三封面、画板内设封面全入口与末尾原地新建）；③ 构建测试通过后提交并推送 `origin/main` 与标签 `v1.19.4`，触发 GitHub Actions 跨平台安装包与热更新包构建。
+- **涉及范围**：`package.json`、`package-lock.json`、`release-notes.json`、`CHANGES.md`。
+- **回档锚点**：Git 分支 `main`，修改前基线 Commit `953e3a0`；发版标签 `v1.19.4`（发版提交见最新 `git log -n 1`）。
+- **验证结果**：`npm run build`、`npm test`（含 `release-notes.json` 嵌入校验）与 `git ls-remote` 远端核验通过后推送。
+
 ## 2027-01-02 17:19 — 重构「新建文件夹」卡片位置与 Foldap 原地表单视觉（移至末尾、去噪与连续虚实轮廓）
 - **改动步骤**：
   1. `src/components/ProjectHub.tsx`：将 `FolderCreateCard` 移至所有文件夹末尾（位于 `regularFolders.map(...)` 之后），移除 `allowPickBaseDir`/`defaultBaseDir` 传参，占位符精简为「文件夹名称」。
